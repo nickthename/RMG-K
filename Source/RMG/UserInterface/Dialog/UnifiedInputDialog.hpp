@@ -5,6 +5,7 @@
 
 #include <common.hpp>
 #include <RMG-Core/Plugins.hpp>
+#include <RMG-Input/UsbStickRange.hpp>
 #include <RMG-Input/UserInterface/OptionsDialog.hpp>
 #include <RMG-Input/UserInterface/HotkeysDialog.hpp>
 
@@ -205,6 +206,7 @@ class UnifiedInputDialog : public QDialog
         QVector<BindingValue> usbBindings;
         QVector<int> gamecubeBindings;
         QSlider* usbDeadzoneSlider = nullptr;
+        UsbStickRange usbRange;
         QSlider* usbRangeSlider = nullptr;
         QCheckBox* realN64RangeCheckBox = nullptr;
         QLabel* usbDeadzoneValueLabel = nullptr;
@@ -242,7 +244,8 @@ class UnifiedInputDialog : public QDialog
         UsbDeviceChoice device;
         bool enabled = false;
         int deadzone = 0;
-        int range = 100;
+        UsbStickRange usbRange;
+        int gamecubeSensitivity = 100;
         bool n64Range = true;
         int triggerThreshold = 50;
         int cButtonThreshold = 40;

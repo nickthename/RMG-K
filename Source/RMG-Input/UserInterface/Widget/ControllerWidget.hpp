@@ -17,6 +17,7 @@
 #include "UserInterface/HotkeysDialog.hpp"
 #include "UserInterface/EventFilter.hpp"
 #include "Utilities/InputProfileDB.hpp"
+#include "UsbStickRange.hpp"
 
 using namespace UserInterface::Widget;
 
@@ -40,6 +41,7 @@ class ControllerWidget : public QWidget, Ui::ControllerWidget
 
 private:
     bool initialized = false;
+    UsbStickRange stickRange;
     QString settingsSection;
     QString gameSection;
 
@@ -88,6 +90,7 @@ private:
 
     void initializeMappingButtons();
     void initializeProfileButtons();
+    void updateStickRangeLabel();
     void initializeMiscButtons();
 
     bool isCurrentDeviceKeyboard();

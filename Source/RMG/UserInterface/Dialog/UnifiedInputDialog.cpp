@@ -12,7 +12,6 @@
 #include <RMG-Input-GCA/GCInput.hpp>
 #include <RMG-Input-GCA/PlayerSettings.hpp>
 #include <RMG-Input/DeviceIdentity.hpp>
-#include <RMG-Input/UsbStickRange.hpp>
 #include <3rdParty/mupen64plus-input-raphnetraw/src/polling_mode.h>
 
 #include <SDL3/SDL.h>
@@ -1607,13 +1606,21 @@ QWidget* UnifiedInputDialog::createControllerPage(int playerIndex)
         this->updateSliderLabels(playerIndex);
     };
     connect(page->usbDeadzoneSlider, &QSlider::valueChanged, this, updateSliders);
-    connect(page->usbRangeSlider, &QSlider::valueChanged, this, updateSliders);
+    connect(page->usbRangeSlider, &QSlider::valueChanged, this, [page, updateSliders](int value)
+    {
+        page->usbRange = {value};
+        updateSliders(value);
+    });
     connect(page->realN64RangeCheckBox, &QCheckBox::toggled, this, [this, playerIndex](bool checked)
     {
         ControllerPage* page = this->controllerPages[playerIndex];
         page->usbRangeSlider->setEnabled(!checked);
         if (this->settingsLoaded) page->usbDirty = true;
-        if (checked) page->usbRangeSlider->setValue(USB_STICK_REAL_N64_RANGE);
+        if (checked)
+        {
+            page->usbRange = {};
+            page->usbRangeSlider->setValue(USB_STICK_REAL_N64_RANGE);
+        }
         this->updateSliderLabels(playerIndex);
     });
     connect(page->gamecubeDeadzoneSlider, &QSlider::valueChanged, this, updateSliders);
@@ -2092,7 +2099,7 @@ void UnifiedInputDialog::updateSliderLabels(int pageIndex)
     {
         page->usbDeadzoneValueLabel->setText(tr("%1%").arg(page->usbDeadzoneSlider->value()));
         const int range = page->usbRangeSlider->value();
-        const int percent = GetUsbStickRangePercent(range);
+        const int percent = page->usbRange.percent();
         // the percentage, then the value sent in the app's muted text
         // (changeEvent redoes it for a new theme)
         QString value = tr("(%1)").arg(range);
@@ -2150,7 +2157,7 @@ UnifiedInputDialog::ProfileState UnifiedInputDialog::readProfile(bool usb, const
         state.enabled = player == 0 || (exists && CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section));
         state.deadzone = exists ? CoreSettingsGetIntValue(SettingsID::Input_Deadzone, section) :
             CoreSettingsGetDefaultIntValue(SettingsID::Input_Deadzone);
-        state.range = exists ? LoadUsbStickRange(section) : USB_STICK_REAL_N64_RANGE;
+        if (exists) state.usbRange = LoadUsbStickRange(section);
         state.n64Range = !exists || CoreSettingsGetBoolValue(SettingsID::Input_RealN64Range, section);
         state.options.ControllerPak = exists ? CoreSettingsGetIntValue(SettingsID::Input_Pak, section) : int(N64ControllerPak::MemoryPak);
         state.options.GameboyRom = exists ? CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section) : "";
@@ -2194,7 +2201,7 @@ UnifiedInputDialog::ProfileState UnifiedInputDialog::readProfile(bool usb, const
         const auto integer = [&](SettingsID id) { return exists ? CoreSettingsGetIntValue(id, section) : CoreSettingsGetIntValue(id); };
         const auto boolean = [&](SettingsID id) { return exists ? CoreSettingsGetBoolValue(id, section) : CoreSettingsGetBoolValue(id); };
         state.deadzone = integer(SettingsID::GCAInput_Deadzone);
-        state.range = integer(SettingsID::GCAInput_Sensitivity);
+        state.gamecubeSensitivity = integer(SettingsID::GCAInput_Sensitivity);
         state.triggerThreshold = integer(SettingsID::GCAInput_TriggerTreshold);
         state.cButtonThreshold = integer(SettingsID::GCAInput_CButtonTreshold);
         state.leftAnalog = boolean(SettingsID::GCAInput_LeftTriggerAnalog);
@@ -2217,7 +2224,7 @@ UnifiedInputDialog::ProfileState UnifiedInputDialog::captureProfile(int player, 
         state.device = page->usbDevice;
         state.enabled = player == 0 || page->usbEnabled;
         state.deadzone = page->usbDeadzoneSlider->value();
-        state.range = page->usbRangeSlider->value();
+        state.usbRange = page->usbRange;
         state.n64Range = page->realN64RangeCheckBox->isChecked();
         state.options = page->usbOptions;
         state.options.FilterEventsForButtons = page->usbFilterButtons;
@@ -2228,7 +2235,7 @@ UnifiedInputDialog::ProfileState UnifiedInputDialog::captureProfile(int player, 
     {
         state.gamecubeBindings = page->gamecubeBindings;
         state.deadzone = page->gamecubeDeadzoneSlider->value();
-        state.range = page->gamecubeSensitivitySlider->value();
+        state.gamecubeSensitivity = page->gamecubeSensitivitySlider->value();
         state.triggerThreshold = page->gamecubeTriggerThresholdSlider->value();
         state.cButtonThreshold = page->gamecubeCButtonThreshold;
         state.leftAnalog = page->gamecubeLeftTriggerAnalogRadioButton->isChecked();
@@ -2247,7 +2254,8 @@ void UnifiedInputDialog::applyProfile(int player, bool usb, const ProfileState& 
         page->usbDevice = state.device;
         page->usbEnabled = player == 0 || state.enabled;
         page->usbDeadzoneSlider->setValue(state.deadzone);
-        page->usbRangeSlider->setValue(state.n64Range ? USB_STICK_REAL_N64_RANGE : state.range);
+        page->usbRange = state.usbRange;
+        page->usbRangeSlider->setValue(state.usbRange.axisMax);
         page->realN64RangeCheckBox->setChecked(state.n64Range);
         page->usbRangeSlider->setEnabled(!state.n64Range);
         page->usbOptions = state.options;
@@ -2261,7 +2269,7 @@ void UnifiedInputDialog::applyProfile(int player, bool usb, const ProfileState& 
         QSignalBlocker rightA(page->gamecubeRightTriggerAnalogRadioButton), rightD(page->gamecubeRightTriggerDigitalRadioButton);
         page->gamecubeBindings = state.gamecubeBindings;
         page->gamecubeDeadzoneSlider->setValue(state.deadzone);
-        page->gamecubeSensitivitySlider->setValue(state.range);
+        page->gamecubeSensitivitySlider->setValue(state.gamecubeSensitivity);
         page->gamecubeTriggerThresholdSlider->setValue(state.triggerThreshold);
         page->gamecubeCButtonThreshold = state.cButtonThreshold;
         page->gamecubeLeftTriggerAnalogRadioButton->setChecked(state.leftAnalog);
@@ -2282,7 +2290,7 @@ void UnifiedInputDialog::writeProfile(bool usb, const std::string& section, cons
         CoreSettingsSetValue(SettingsID::Input_DeviceSerial, section, state.device.serial.toStdString());
         CoreSettingsSetValue(SettingsID::Input_DeviceGUID, section, state.device.guid.toStdString());
         CoreSettingsSetValue(SettingsID::Input_Deadzone, section, state.deadzone);
-        CoreSettingsSetValue(SettingsID::Input_AxisRange, section, state.n64Range ? USB_STICK_REAL_N64_RANGE : state.range);
+        SaveUsbStickRange(section, state.usbRange);
         CoreSettingsSetValue(SettingsID::Input_RealN64Range, section, state.n64Range);
         CoreSettingsSetValue(SettingsID::Input_Pak, section, state.options.ControllerPak);
         CoreSettingsSetValue(SettingsID::Input_GameboyRom, section, state.options.GameboyRom);
@@ -2309,7 +2317,7 @@ void UnifiedInputDialog::writeProfile(bool usb, const std::string& section, cons
     else
     {
         CoreSettingsSetValue(SettingsID::GCAInput_Deadzone, section, state.deadzone);
-        CoreSettingsSetValue(SettingsID::GCAInput_Sensitivity, section, state.range);
+        CoreSettingsSetValue(SettingsID::GCAInput_Sensitivity, section, state.gamecubeSensitivity);
         CoreSettingsSetValue(SettingsID::GCAInput_TriggerTreshold, section, state.triggerThreshold);
         CoreSettingsSetValue(SettingsID::GCAInput_CButtonTreshold, section, state.cButtonThreshold);
         CoreSettingsSetValue(SettingsID::GCAInput_LeftTriggerAnalog, section, state.leftAnalog);
@@ -2666,6 +2674,7 @@ void UnifiedInputDialog::restoreCurrentPageDefaults(void)
         page->usbDirty = true;
         page->pluggedInCheckBox->setChecked(pageIndex == 0);
         page->usbDeadzoneSlider->setValue(CoreSettingsGetDefaultIntValue(SettingsID::Input_Deadzone));
+        page->usbRange = {};
         page->usbRangeSlider->setValue(USB_STICK_REAL_N64_RANGE);
         page->realN64RangeCheckBox->setChecked(true);
         for (BindingValue& binding : page->usbBindings)
@@ -3817,12 +3826,11 @@ bool UnifiedInputDialog::pollUsbPreview(void)
     }
 
     const double deadzone = static_cast<double>(page->usbDeadzoneSlider->value()) / 100.0;
-    const int n64Max = page->usbRangeSlider->value();
-    const int xValue = ScaleUsbStickAxis(inputX, deadzone, n64Max);
-    const int yValue = ScaleUsbStickAxis(inputY, deadzone, n64Max);
+    const int xValue = ScaleUsbStickAxis(inputX, deadzone, page->usbRange);
+    const int yValue = ScaleUsbStickAxis(inputY, deadzone, page->usbRange);
 
-    page->controllerImageWidget->SetXAxisState(n64Max > 0 ? static_cast<int>(-xValue * 100.0 / 127.0) : 0);
-    page->controllerImageWidget->SetYAxisState(n64Max > 0 ? static_cast<int>(yValue * 100.0 / 127.0) : 0);
+    page->controllerImageWidget->SetXAxisState(-xValue * 100 / USB_STICK_RANGE_MAX);
+    page->controllerImageWidget->SetYAxisState(yValue * 100 / USB_STICK_RANGE_MAX);
     page->controllerImageWidget->UpdateImage();
     page->axisXLabel->setText(QString::number(xValue));
     page->axisYLabel->setText(QString::number(yValue));

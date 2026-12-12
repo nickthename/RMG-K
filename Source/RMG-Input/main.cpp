@@ -91,7 +91,7 @@ struct InputProfile
     std::string SettingsSection;
     bool PluggedIn    = false;
     double DeadzoneValue = 0.0;
-    int StickAxisMax = USB_STICK_REAL_N64_RANGE;
+    UsbStickRange StickRange;
 
     N64ControllerPak ControllerPak = N64ControllerPak::None;
 
@@ -420,7 +420,7 @@ static void load_settings(void)
         profile->DeviceType = static_cast<InputDeviceType>(CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section));
         profile->GameboyRom = CoreSettingsGetStringValue(SettingsID::Input_GameboyRom, section);
         profile->GameboySave = CoreSettingsGetStringValue(SettingsID::Input_GameboySave, section);
-        profile->StickAxisMax = LoadUsbStickRange(section);
+        profile->StickRange = LoadUsbStickRange(section);
 
 #define LOAD_INPUT_MAPPING(mapping, setting) \
         load_inputmapping_settings(&profile->mapping, section, SettingsID::setting##_Name, SettingsID::setting##_InputType, SettingsID::setting##_Data, SettingsID::setting##_ExtraData)
@@ -1506,12 +1506,10 @@ static void read_keys(int Control, BUTTONS* Keys, bool fireHotkeys)
     if (leftPressed && rightPressed) inputX = 0;
 
     // Scale each axis independently (like USBtoN64v2)
-    // Range determines the maximum output: 100% = 127 (linear scale)
     const double deadzone = profile->DeadzoneValue;
-    const int n64Max = profile->StickAxisMax;
 
-    Keys->X_AXIS = ScaleUsbStickAxis(inputX, deadzone, n64Max);
-    Keys->Y_AXIS = ScaleUsbStickAxis(inputY, deadzone, n64Max);
+    Keys->X_AXIS = ScaleUsbStickAxis(inputX, deadzone, profile->StickRange);
+    Keys->Y_AXIS = ScaleUsbStickAxis(inputY, deadzone, profile->StickRange);
 
     // NOTE: Kaillera netplay synchronization moved to PIF RAM level
     // (See kaillera_update_input() in mupen64plus-core/src/main/kaillera.c)
