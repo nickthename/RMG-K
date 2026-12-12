@@ -199,7 +199,26 @@ int main()
     assert(restores == 1); // held button
     frame(3);
     frame(3);
+    assert(restores == 1 && status().elapsed == 2); // timer expired in hitlag
+    word(0x40040) = 0;
+    word(0x4018c) = 1; // is_hitstun
+    word(0x40b18) = 1; // hitstun counter
+    for (int i = 0; i < 40; ++i) frame(3);
+    assert(restores == 1);
+    word(0x4018c) = word(0x40b18) = 0;
+    word(0x40024) = 10;
+    for (int i = 0; i < 29; ++i) frame(3);
+    assert(restores == 1);
+    // A follow-up on the final grace frame starts a fresh window, even if
+    // damage registers before the opponent enters the damage animation.
+    word(0x4002c) = 6;
+    word(0x20074) = 2;
+    frame(3);
+    for (int i = 0; i < 29; ++i) frame(3);
+    assert(restores == 1);
+    frame(3); // a stale combo counter cannot hold the loop open
     assert(restores == 2 && status().attempt == 3);
+    word(0x4002c) = word(0x20074) = 0;
     retry();
     frame(3);
     assert(restores == 3 && n02::playbackGetCurrentFrame() == 3);
@@ -225,6 +244,11 @@ int main()
     openMenu({0, 0x08000000, 0, 0x08000000, 0x80000000, 0x10000000});
     assert(status().music && word(0x9d97c) == 0x46f00000 && restores == 3);
     assert(overrideInput(values, 2)); // held Start must not reopen
+    frame(3);
+    assert(restores == 3 && status().elapsed == 2);
+    // Explicit retry must still take effect immediately in hitlag.
+    pad = 0x02000000;
+    assert(overrideInput(values, 2));
     frame(3);
     assert(restores == 4 && status().music && word(0x9d97c) == 0x46f00000);
     pad = 0;
@@ -252,6 +276,28 @@ int main()
     assert(overrideInput(values, 2));
     frame(3); // player never entered the expected hitlag state
     assert(status().phase == Phase::Error && !overrideInput(values, 2) && saves == 2);
+    endFile();
+    d.handoff = d.start;
+    assert(queue(&d));
+    beginFile();
+    frame(3);
+    frame(3);
+    assert(status().attempt == 1 && status().elapsed == 1);
+    frame(3);
+    assert(status().attempt == 2 && status().elapsed == 0); // neutral resets on time
+    frame(3);
+    word(0x40024) = 0xac; // grabbed on the timer boundary
+    for (int i = 0; i < 40; ++i) frame(3);
+    assert(status().attempt == 2);
+    word(0x40024) = 10;
+    for (int i = 0; i < 30; ++i) frame(3);
+    assert(status().attempt == 3);
+    frame(3);
+    word(0x40024) = 0x33;
+    word(0x40040) = 4; // hit on the timer boundary
+    frame(3);
+    assert(status().attempt == 3 && status().elapsed == 2);
+    cancel();
     endFile();
     n02::playbackBeginStream();
     assert(!queue(&d));

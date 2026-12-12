@@ -53,6 +53,7 @@ struct Run
     float originalVolume = 0;
     bool muted = false, checkpointMuted = false;
     int cursor = 0, attempt = 0, elapsed = 0, lastRecord = -1;
+    int comboGrace = 0;
     Frame live;
     Defender defender;
     CoreRollbackState snapshot;
@@ -166,15 +167,33 @@ CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int recor
 
 namespace
 {
+// Wait half a second after the last hit, including gaps between hits.
+// Hitstun shares storage with other moves, so only read it in damage states.
+// The combo counter itself can linger after the opponent regains control.
+void trackCombo(const Fighter& before, const Fighter& now)
+{
+    constexpr int graceFrames = 30;
+    const bool stunned = now.action >= 0x25 && now.action <= 0x39 && (now.hitlag || now.stun);
+    const bool captured = now.action >= 0xab && now.action <= 0xbc;
+    const bool hit = before.present && before.stocks == now.stocks &&
+                     (now.damage > before.damage || now.hits > before.hits);
+    if (now.present && (stunned || captured || hit))
+        run.comboGrace = graceFrames;
+    else if (run.comboGrace > 0)
+        --run.comboGrace;
+}
+
 void resetAttempt()
 {
     const auto& d = *run.drill;
     run.live = d.start;
+    run.comboGrace = 0;
+    trackCombo({}, run.live.ports[d.opponent]);
     run.cursor = d.start.record;
     run.elapsed = run.cursor - d.handoff.record;
     run.muted = run.checkpointMuted;
     ++run.attempt;
-    run.defender.reset(d.defense, uint32_t(run.cursor) ^ (d.defense.reroll ? run.attempt : 0));
+    run.defender.reset(d.defense, uint32_t(run.cursor) ^ uint32_t(run.attempt));
 }
 
 // syAudioSetBGMVolumeFade uses three consecutive words (timer, volume,
@@ -299,25 +318,26 @@ void boundary(const uint32_t* words, size_t bytes)
             if (run.failed || mailbox.cancel || mailbox.stopping) return;
             if (run.leave) return publish();
         }
-        if (mailbox.retry.exchange(false) || (run.elapsed >= 0 && ++run.elapsed >= d.duration))
+        // Sample before testing the deadline so a hit on the last frame counts.
+        auto next = run.sampler.sample(words, bytes, run.cursor);
+        trackCombo(run.live.ports[d.opponent], next.ports[d.opponent]);
+        run.live = next;
+        const bool expired = run.elapsed >= 0 && ++run.elapsed >= d.duration;
+        if (mailbox.retry.exchange(false) || (expired && !run.comboGrace))
         {
             if (!CoreRollbackLoadGameState(run.snapshot))
                 return fail("Could not restore the practice checkpoint.");
             resetAttempt();
         }
-        else
+        else if (run.elapsed < 0)
         {
-            run.live = run.sampler.sample(words, bytes, run.cursor);
-            if (run.elapsed < 0)
-            {
-                // A VI need not consume exactly one input record. Pauses also
-                // consume pads without advancing the match frame counter.
-                run.elapsed = run.cursor - d.handoff.record;
-                if (run.elapsed > 0 || (run.elapsed == 0 &&
-                    (!samePosition(run.live, d.handoff, d.player, d.opponent) ||
-                     !run.live.ports[d.player].human || !run.live.ports[d.opponent].human)))
-                    return fail("The recorded lead-in diverged before takeover. Try an earlier moment.");
-            }
+            // A VI need not consume exactly one input record. Pauses also
+            // consume pads without advancing the match frame counter.
+            run.elapsed = run.cursor - d.handoff.record;
+            if (run.elapsed > 0 || (run.elapsed == 0 &&
+                (!samePosition(run.live, d.handoff, d.player, d.opponent) ||
+                 !run.live.ports[d.player].human || !run.live.ports[d.opponent].human)))
+                return fail("The recorded lead-in diverged before takeover. Try an earlier moment.");
         }
     }
     updateMusic(words, bytes);
@@ -419,7 +439,7 @@ void menuInput(uint32_t pad)
     run.held = nav;
     auto& drill = *run.drill;
     auto& d = drill.defense;
-    constexpr int last = 9;
+    constexpr int last = returnToViewerRow;
     const bool resume = press & (start | bButton);
     if (resume || (run.menu == last && (press & aButton)))
     {
@@ -442,9 +462,8 @@ void menuInput(uint32_t pad)
         case 3: d.strength = cycle(d.strength, 3); break;
         case 4: d.firstHit = 1 + cycle(d.firstHit-1, 10); break;
         case 5: d.escape = cycle(d.escape, 16); break;
-        case 6: d.reroll = !d.reroll; break;
-        case 7: drill.duration = 60 * (1 + cycle(drill.duration/60 - 1, 30)); break;
-        case 8: drill.music = !drill.music; break;
+        case 6: drill.duration = 60 * (1 + cycle(drill.duration/60 - 1, 30)); break;
+        case 7: drill.music = !drill.music; break;
         }
     }
 }

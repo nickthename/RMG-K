@@ -15,6 +15,8 @@ struct Sampler
     Frame sample(const uint32_t* words, size_t bytes, int record);
 };
 
+constexpr int returnToViewerRow = 8;
+
 enum class Phase { Idle, Waiting, Scanning, Seeking, Playing, Done, Error };
 struct Status
 {

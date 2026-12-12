@@ -13,7 +13,7 @@ Add the matching .z64 to the ROM browser before converting or taking over. The m
 
 ## Take over
 
-Set **Start control** to the cursor or a few frames earlier, then click **Take over**. Up to 45 frames of recorded play lead into each attempt. Physical controller 1 takes over your chosen port. Both selected slots must be human. The other ports follow the original inputs. The default loop lasts four seconds after handoff.
+Set **Start control** to the cursor or a few frames earlier, then click **Take over**. Up to 45 frames of recorded play lead into each attempt. Physical controller 1 takes over your chosen port. Both selected slots must be human. The other ports follow the original inputs. The loop timer defaults to four seconds after handoff. If you’re still landing hits when it runs out, practice waits until the opponent has been clear of hitlag, hitstun, grabs and throws for half a second. Each new hit restarts that grace period.
 
 | Controller 1 | Action |
 | --- | --- |
@@ -25,7 +25,7 @@ Set **Start control** to the cursor or a few frames earlier, then click **Take o
 
 Music starts off in practice. Turn **Music** on to hear the soundtrack. Sound effects keep their normal volume.
 
-**Random choices** controls random techs, DI and DI direction. **New each try** rolls again on each retry, so the same result can still come up twice. **Repeat** uses the same sequence of rolls for the same events. Fixed responses are unaffected.
+Random techs, DI and DI direction roll again on each retry. The same result can still come up twice.
 
 Choose tech direction, DI, response after hitstun and loop length. These are controller inputs, so timing and the game state determine whether an action succeeds. Select **Return to viewer** in the menu or press Escape to go back to the timeline. The emulator draws this menu over the game. No patched ROM is needed.
 
