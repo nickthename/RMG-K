@@ -285,7 +285,10 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     if (!options.preview.isEmpty())
     {
         QString reason;
-        if (!preview.open(QString::fromStdU32String(options.krecPath.u32string()),reason))
+        const auto path = QString::fromStdU32String(options.krecPath.u32string());
+        const bool opened = qEnvironmentVariableIsSet("RMG_PRACTICE_GROWING")
+            ? preview.openGrowing(path,reason,true) : preview.open(path,reason);
+        if (!opened)
         {
             if (errorMessage) *errorMessage = reason.toStdString();
             return false;

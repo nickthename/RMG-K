@@ -33,6 +33,7 @@ const QByteArray legacy("RMGR\x80" "LAB", 8);
 const QByteArray magic("RMGR\x81" "LAB", 8);
 constexpr int maxInput = 64 << 20;
 constexpr int maxIndex = 96 << 20;
+constexpr int entryBytes = 172;
 constexpr int maxPicture = 512 << 10;
 constexpr int maxState = 17 << 20;
 
@@ -149,6 +150,10 @@ struct Capture
     EmulatorProxy* core;
     practice::Sampler sampler;
     QSaveFile output, cache;
+    // Keep the atomic RMGR/cache writers intact. The GUI also gets a temporary
+    // copy of the header and thumbnails plus an append-only index and seek log.
+    QFile pictures, batches, checkpoints;
+    int published = 0, publishedIcons = 0, lastIcon = -1;
     QByteArray index;
     QDataStream entries{&index, QIODevice::WriteOnly};
     QImage screen;
@@ -166,9 +171,37 @@ struct Capture
         core->stop();
     }
 
+    void publish()
+    {
+        // A new game's first four frames point at its first thumbnail. Wait
+        // for the JPEG before making any of those offsets visible.
+        if (!batches.isOpen() || count == published || pictureStart == output.pos()) return;
+        QDataStream out(&batches);
+        configure(out);
+        out << count << output.pos() << int(icons.size() - publishedIcons);
+        for (auto i = icons.upperBound(lastIcon); i != icons.cend(); ++i)
+        {
+            out << i.key();
+            for (auto pixel : i.value()) out << quint16(pixel);
+            lastIcon = i.key();
+        }
+        publishedIcons = int(icons.size());
+        const auto bytes = (count - published) * entryBytes;
+        out.writeRawData(index.constData() + published * entryBytes, bytes);
+        if (out.status() != QDataStream::Ok || !batches.flush() || !pictures.flush() ||
+            !checkpoints.flush() || pictures.pos() != output.pos())
+        {
+            batches.close(); // A live preview failure must not spoil the conversion.
+            return;
+        }
+        published = count;
+        fprintf(stderr, "LABREADY %d\n", published);
+        fflush(stderr);
+    }
+
     void checkpoint(int record, bool first)
     {
-        if (!cache.isOpen() || (!first && record-lastSave<600)) return;
+        if ((!cache.isOpen() && !checkpoints.isOpen()) || (!first && record-lastSave<600)) return;
         lastSave = record;
         buffer.resize(maxState);
         Snapshot state{buffer.data(), maxState, 0x46554c4c, record};
@@ -197,10 +230,15 @@ struct Capture
             }
             compressed = qCompress(delta,1);
         }
-        QDataStream stream(&cache);
-        configure(stream);
-        stream << record << (full ? 1 : -1)*int(compressed.size());
-        cache.write(compressed);
+        auto write = [&](QFileDevice& dest) {
+            if (!dest.isOpen()) return;
+            QDataStream stream(&dest);
+            configure(stream);
+            stream << record << (full ? 1 : -1)*int(compressed.size());
+            dest.write(compressed);
+        };
+        write(cache);
+        write(checkpoints);
     }
 
     void step(const uint32_t* words, size_t bytes)
@@ -210,6 +248,7 @@ struct Capture
         last = record;
         if (record % 120 == 0)
         {
+            publish();
             fprintf(stderr, "LAB %d %d %d\n", record, total, sampler.game);
             fflush(stderr);
         }
@@ -234,6 +273,7 @@ struct Capture
             const auto jpg = thumbnailJpeg(core,screen);
             if (jpg.isEmpty() || output.write(jpg)!=jpg.size())
                 return fail("Cannot write the preview. Check free disk space and the JPEG plugin.");
+            if (pictures.isOpen()) pictures.write(jpg);
             thumbnail = count+60;
             video(core,false);
         }
@@ -241,6 +281,7 @@ struct Capture
         entries << pictureStart << frame;
         ++count;
         checkpoint(record,first);
+        if (!published && count == 5) publish();
     }
 };
 
@@ -250,7 +291,7 @@ struct Preview
 {
     EmulatorProxy* core = nullptr;
     QLocalSocket socket;
-    QString cache;
+    QString cache, workingCache;
     int first = 0, end = -1, last = -1, total = 0;
     bool drawing = true;
     QByteArray boot;
@@ -325,7 +366,8 @@ struct Preview
             if (first<record || first>record+150)
             {
                 int saved = -1;
-                auto bytes = restore(cache,first-5,saved);
+                auto bytes = workingCache.isEmpty() ? QByteArray{} : restore(workingCache,first-5,saved);
+                if (bytes.isEmpty()) bytes = restore(cache,first-5,saved);
                 if (bytes.isEmpty())
                 {
                     bytes = boot;
@@ -443,6 +485,7 @@ bool ExportPractice(EmulatorProxy& core, const KrecData& data, const std::filesy
         live.core = &core;
         live.total = c.total;
         live.cache = cachePath(raw,digest);
+        if (preview->growing()) live.workingCache = preview->workingDirectory()+"/live.seek";
         live.pixels.setKey(pipe+"-rgb");
         if (!live.pixels.attach() || live.pixels.size()<PracticeVideo::sharedBytes)
             return fail("Cannot attach to the viewer's video buffers.");
@@ -461,13 +504,29 @@ bool ExportPractice(EmulatorProxy& core, const KrecData& data, const std::filesy
     }
     c.output.setFileName(QString::fromStdU32String(destination.u32string()));
     if (!c.output.open(QIODevice::WriteOnly)) return fail("Cannot create practice file in the selected folder.");
-    c.output.write(magic);
-    c.output.write(digest);
     auto compressed = qCompress(raw, 4);
+    auto header = [&](QFileDevice& dest) {
+        dest.write(magic);
+        dest.write(digest);
+        QDataStream out(&dest);
+        configure(out);
+        out << int(compressed.size());
+        dest.write(compressed);
+    };
+    header(c.output);
+    if (qEnvironmentVariableIsSet("RMG_PRACTICE_GROWING"))
+    {
+        const auto dir = QFileInfo(c.output.fileName()).absolutePath();
+        c.pictures.setFileName(dir+"/live.pictures");
+        c.checkpoints.setFileName(dir+"/live.seek");
+        c.batches.setFileName(dir+"/live.index");
+        if (c.pictures.open(QIODevice::WriteOnly | QIODevice::NewOnly) &&
+            c.checkpoints.open(QIODevice::WriteOnly | QIODevice::NewOnly) &&
+            c.batches.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            header(c.pictures);
+    }
     QDataStream stream(&c.output);
     configure(stream);
-    stream << int(compressed.size());
-    c.output.write(compressed);
     configure(c.entries);
     c.cache.setFileName(cachePath(raw,digest));
     QDir().mkpath(QFileInfo(c.cache.fileName()).absolutePath());
@@ -504,9 +563,11 @@ bool ExportPractice(EmulatorProxy& core, const KrecData& data, const std::filesy
     return true;
 }
 
-bool PracticeArchive::open(const QString& path, QString& error)
+bool PracticeArchive::openHeader(const QString& path, QString& error)
 {
     file.close();
+    batches.close();
+    workingCache.clear();
     file.setFileName(path);
     error = "Cannot read this practice recording.";
     if (!file.open(QIODevice::ReadOnly)) return false;
@@ -521,7 +582,7 @@ bool PracticeArchive::open(const QString& path, QString& error)
     romHash = file.read(16);
     QDataStream stream(&file);
     configure(stream);
-    int size = 0, count = 0;
+    int size = 0;
     stream >> size;
     if (size <= 0 || size > maxInput + 65536) return false;
     inputs = decompress(file.read(size), maxInput);
@@ -529,14 +590,85 @@ bool PracticeArchive::open(const QString& path, QString& error)
         (inputs.startsWith("KRC1") && inputs.size() >= 400))) return false;
     const auto players = qFromLittleEndian<qint32>(inputs.constData()+268);
     if (players < 2 || players > 4 || !inputs.mid(132,128).contains('\0')) return false;
+    return true;
+}
+
+QString PracticeArchive::workingDirectory() const
+{
+    return QFileInfo(file.fileName()).absolutePath();
+}
+
+bool PracticeArchive::openGrowing(const QString& directory, QString& error, bool headerOnly)
+{
+    if (!openHeader(directory+"/live.pictures", error) || !sparse) return false;
+    workingCache = directory+"/live.seek";
+    if (headerOnly)
+    {
+        error.clear();
+        file.close(); // The HD renderer needs just the original inputs and ROM digest.
+        return true;
+    }
+    batches.setFileName(directory+"/live.index");
+    offsets = {file.pos()};
+    frames.clear();
+    if (!batches.open(QIODevice::ReadOnly)) return false;
+    error.clear();
+    return true;
+}
+
+bool PracticeArchive::appendThrough(int published)
+{
+    if (!growing() || published <= int(frames.size()) || published > int(practice::maxFrames)) return false;
+    QDataStream in(&batches);
+    configure(in);
+    const int original = int(frames.size());
+    const auto oldEnd = offsets.back();
+    auto fail = [&] {
+        frames.resize(original);
+        offsets.resize(original+1);
+        offsets.back() = oldEnd;
+        return false;
+    };
+    while (int(frames.size()) < published)
+    {
+        int count = 0, n = 0;
+        qint64 end = 0;
+        in >> count >> end >> n;
+        const int from = int(frames.size());
+        if (count <= from || count > published || end < offsets.back() || end > file.size() ||
+            n < 0 || n > 4*(count-from) || !readIcons(in,n)) return fail();
+        offsets.pop_back();
+        for (int i = from; i < count; ++i)
+        {
+            qint64 pos = 0;
+            practice::Frame frame;
+            in >> pos >> frame;
+            if (in.status()!=QDataStream::Ok || pos >= end ||
+                pos < (i ? offsets.back() : oldEnd) || frame.record <= (i ? frames.back().record : 0) ||
+                frame.record > inputs.size() || frame.game < 1 || frame.game > int(practice::maxFrames) ||
+                (i && frame.game < frames.back().game)) return fail();
+            offsets.push_back(pos);
+            frames.push_back(frame);
+        }
+        offsets.push_back(end);
+    }
+    return true;
+}
+
+bool PracticeArchive::open(const QString& path, QString& error)
+{
+    if (!openHeader(path,error)) return false;
     const auto start = file.pos();
+    QDataStream stream(&file);
+    configure(stream);
+    int size = 0, count = 0;
     if (!file.seek(file.size()-8)) return false;
     stream >> size >> count;
     if (size <= 0 || size > maxIndex || count < 1 || count > int(practice::maxFrames)) return false;
     const qint64 end = file.size()-8-size;
     if (end <= start || !file.seek(end)) return false;
     const auto index = decompress(file.read(size), maxIndex);
-    if (index.size() < count * 172) return false;
+    if (index.size() < count * entryBytes) return false;
     QDataStream in(index);
     configure(in);
     offsets.resize(count+1);
@@ -557,29 +689,35 @@ bool PracticeArchive::open(const QString& path, QString& error)
     {
         int n = 0;
         in >> n;
-        if (n<0 || n>4*count || index.size()!=count*172+4+164*n) return false;
-        for (int i=0;i<n;++i)
-        {
-            int key = 0;
-            in >> key;
-            QImage icon(8,10,QImage::Format_ARGB32);
-            bool visible = false;
-            for (int y=0;y<10;++y)
-                for (int x=0;x<8;++x)
-                {
-                    quint16 v = 0;
-                    in >> v;
-                    if (v&1) visible = true;
-                    icon.setPixel(x,y,qRgba((v>>11)*255/31,((v>>6)&31)*255/31,
-                                             ((v>>1)&31)*255/31,(v&1)*255));
-                }
-            if (visible) icons.insert(key,icon);
-        }
+        if (n<0 || n>4*count || index.size()!=count*entryBytes+4+164*n) return false;
+        if (!readIcons(in,n)) return false;
     }
     offsets.back() = end;
     if (!in.atEnd() || end-offsets[count-1] > maxPicture || image(0).isNull()) return false;
     error.clear();
     return true;
+}
+
+bool PracticeArchive::readIcons(QDataStream& in, int n)
+{
+    for (int i=0;i<n;++i)
+    {
+        int key = 0;
+        in >> key;
+        QImage icon(8,10,QImage::Format_ARGB32);
+        bool visible = false;
+        for (int y=0;y<10;++y)
+            for (int x=0;x<8;++x)
+            {
+                quint16 v = 0;
+                in >> v;
+                if (v&1) visible = true;
+                icon.setPixel(x,y,qRgba((v>>11)*255/31,((v>>6)&31)*255/31,
+                                         ((v>>1)&31)*255/31,(v&1)*255));
+            }
+        if (visible) icons.insert(key,icon);
+    }
+    return in.status()==QDataStream::Ok;
 }
 
 QImage PracticeArchive::image(int i)
@@ -601,7 +739,8 @@ void PracticeArchive::resumePoint(practice::Drill& drill) const
     drill.resume.reset();
     drill.resumeRecord = -1;
     const int target = drill.start.record - (drill.music ? 0 : practice::musicLeadRecords);
-    const auto bytes = restore(cachePath(inputs,romHash),target,drill.resumeRecord);
+    auto bytes = growing() ? restore(workingCache,target,drill.resumeRecord) : QByteArray{};
+    if (bytes.isEmpty()) bytes = restore(cachePath(inputs,romHash),target,drill.resumeRecord);
     if (!bytes.isEmpty()) drill.resume = std::make_shared<std::vector<unsigned char>>(bytes.begin(),bytes.end());
 }
 

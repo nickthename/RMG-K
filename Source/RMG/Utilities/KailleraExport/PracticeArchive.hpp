@@ -18,6 +18,11 @@ class PracticeArchive
 {
 public:
     bool open(const QString& path, QString& error);
+    // Only for the private staging directory shared by a conversion and its viewer.
+    bool openGrowing(const QString& directory, QString& error, bool headerOnly = false);
+    bool appendThrough(int published);
+    bool growing() const { return !workingCache.isEmpty(); }
+    QString workingDirectory() const;
     QImage image(int index);
     QImage stock(int game, int port) const { return icons.value(game*4+port); }
     QString path() const { return file.fileName(); }
@@ -29,6 +34,10 @@ public:
     int localPort() const;
     QString name(int port) const;
 private:
+    bool openHeader(const QString& path, QString& error);
+    bool readIcons(QDataStream& stream, int count);
+    QFile batches;
+    QString workingCache;
     bool sparse = false;
     QHash<int,QImage> icons;
     QFile file;

@@ -20,7 +20,7 @@ public:
     std::function<void(int)> ready;
     std::function<void()> failed;
 
-    PracticePreview(const QString& file,const QString& rom)
+    PracticePreview(const QString& file,const QString& rom,bool growing)
     {
         debounce.setSingleShot(true);
         connect(&debounce,&QTimer::timeout,this,[this]{ request(); });
@@ -36,10 +36,15 @@ public:
             socket = server.nextPendingConnection();
             server.close();
             connect(socket,&QLocalSocket::readyRead,this,[this]{ receive(); });
+            debounce.stop();
             request();
         });
         connect(&worker,&QProcess::errorOccurred,this,[this](auto){ unavailable(); });
         connect(&worker,&QProcess::finished,this,[this]{ unavailable(); });
+        auto env = QProcessEnvironment::systemEnvironment();
+        if (growing) env.insert("RMG_PRACTICE_GROWING","1");
+        else env.remove("RMG_PRACTICE_GROWING");
+        worker.setProcessEnvironment(env);
         worker.setWorkingDirectory(QCoreApplication::applicationDirPath());
         worker.setStandardOutputFile(QProcess::nullDevice());
         worker.setStandardErrorFile(QProcess::nullDevice());
@@ -81,6 +86,7 @@ public:
         auto* frame = images.object(record);
         return frame ? *frame : QImage{};
     }
+    bool connected() const { return available && socket; }
     bool waiting(int record) const
     {
         return available && !images.contains(record);
@@ -109,10 +115,14 @@ private:
     void request()
     {
         if (!socket || !target || !available) return;
-        const bool extend = target>=from && target<=to && to<limit;
+        const int through = std::min(limit,target+ahead);
+        const bool extend = target>=from && target<=to;
+        // Conversion can move the end of the game while the same paused
+        // frame is requested again. Never send an empty extension.
+        if (extend && through<=to) return;
         const int first = extend ? to+1 : std::max(start,target-history);
         from = extend ? std::max(from,target-history) : first;
-        to = std::min(limit,target+ahead);
+        to = through;
         if (!PracticeVideo::send(*socket,first,to)) unavailable();
     }
 

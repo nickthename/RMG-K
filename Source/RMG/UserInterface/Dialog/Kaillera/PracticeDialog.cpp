@@ -20,6 +20,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QShortcut>
+#include <QScrollBar>
 #include <QRegularExpression>
 #include <QTimer>
 #include <QTemporaryDir>
@@ -278,7 +279,7 @@ class PracticeTrack final : public QWidget
 {
 public:
     struct Game { int start, end, character; QString label; QPixmap icons; };
-    struct Mark { int frame; bool opponent = false; };
+    struct Mark { int frame; bool opponent = false; int row = -1; };
     std::vector<Game> games;
     std::vector<Mark> stocks, results;
     int index = 0, current = 0;
@@ -330,6 +331,7 @@ public:
         const auto& g = games[current];
         auto x = [&](int at) { return 5+qRound(double(span)*(at-g.start)/std::max(1,g.end-g.start)); };
         auto global = [&](int at) { return 5+qRound(double(span)*at/(games.back().end+1)); };
+        const bool compact = span < int(games.size())*56;
         for (const auto& item : games)
         {
             int l = global(item.start), r = global(item.end+1);
@@ -338,18 +340,33 @@ public:
             QRect tile(l,4,std::max(1,r-l-2),31);
             p.fillRect(tile,color);
             p.setPen(t.ink);
-            if (tile.width()>100 && !item.icons.isNull())
+            auto number = item.label.section(' ',0,0);
+            if (p.fontMetrics().horizontalAdvance(number)>tile.width()) number.remove(0,1);
+            const int textWidth = p.fontMetrics().horizontalAdvance(number);
+            const int room = tile.width() - textWidth - 9;
+            // Scale the two stock icons together. Never squeeze a partial
+            // fighter name into a short game or paint into its neighbour.
+            const int icons = compact || item.icons.isNull() || room<22 ? 0 : std::min(43,room);
+            const int gap = icons ? (room<32 ? 3 : 5) : 0;
+            const int start = tile.x() + (tile.width()-textWidth-gap-icons)/2;
+            if (tile.width()>=textWidth)
+                p.drawText(QRect(start,4,textWidth+1,29),Qt::AlignVCenter,number);
+            if (icons)
             {
-                p.drawText(tile.adjusted(10,0,0,0),Qt::AlignVCenter,item.label.section(' ',0,0));
-                p.drawPixmap(l+47,9,item.icons);
+                const int h = qRound(icons*20./43);
+                p.drawPixmap(QRect(start+textWidth+gap,19-h/2,icons,h),item.icons);
             }
-            else if (tile.width()>32)
-                p.drawText(tile.adjusted(6,0,-2,0),Qt::AlignVCenter,
-                           p.fontMetrics().elidedText(item.label,Qt::ElideRight,tile.width()-8));
+            if (r-l>4 && item.start) p.fillRect(l-2,7,1,24,t.line2);
+            if (&item==&g) p.fillRect(l,3,tile.width(),2,t.accent);
         }
         for (const auto& mark : results)
             p.fillRect(global(mark.frame)-1,32,3,4,t.ok);
-        p.fillRect(global(index)-1,1,2,38,t.ink);
+        // Keep the set playhead clear of the game numbers and faces.
+        const int playhead = global(index);
+        p.setBrush(t.ink);
+        p.setPen(Qt::NoPen);
+        p.drawPolygon(QPolygon({{playhead-5,0},{playhead+5,0},{playhead,7}}));
+        p.fillRect(playhead-1,29,2,10,t.ink);
         p.fillRect(5,60,span,5,t.line2);
         p.fillRect(5,60,x(index)-5,5,t.accent);
         for (const auto& m : stocks)
@@ -508,7 +525,8 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     clock->setTimerType(Qt::PreciseTimer);
     clock->setInterval(8);
     connect(clock,&QTimer::timeout,this,[this] {
-        if (preview && preview->waiting(archive->frames[cursor].record))
+        if ((worker && archive->growing() && cursor == int(archive->frames.size())-1) ||
+            (preview && preview->waiting(archive->frames[cursor].record)))
         {
             elapsed.restart();
             return;
@@ -517,7 +535,7 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
         const int step = int(fraction);
         fraction -= step;
         if (step) seek(cursor+step);
-        if (cursor == int(archive->frames.size())-1) pause();
+        if (!worker && cursor == int(archive->frames.size())-1) pause();
     });
     connect(openButton,&QPushButton::clicked,this,&PracticeDialog::choose);
     connect(cancelButton,&QPushButton::clicked,this,[this] { if (worker) worker->kill(); });
@@ -598,7 +616,9 @@ void PracticeDialog::busy(bool converting)
     openButton->setEnabled(!converting);
     cancelButton->setVisible(converting);
     progress->setVisible(converting);
-    body->setVisible(!converting && archive != nullptr);
+    body->setVisible(converting || archive != nullptr);
+    body->setEnabled(archive != nullptr);
+    if (converting && !archive) count->setText("MOMENTS");
     if (converting)
     {
         progress->setRange(0,0);
@@ -655,25 +675,37 @@ void PracticeDialog::convert(const QString& source, const QString& target, const
 {
     auto staging = std::make_shared<QTemporaryDir>(library()+"/.convert-XXXXXX");
     if (!staging->isValid()) return report("Cannot write to "+library());
+    pause();
     busy(true);
+    if (archive) body->setEnabled(false);
     report("Preparing "+QFileInfo(source).fileName()+"…");
     worker = new QProcess(this);
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("RMG_PRACTICE_GROWING","1");
+    worker->setProcessEnvironment(env);
     worker->setWorkingDirectory(QCoreApplication::applicationDirPath());
     worker->setReadChannel(QProcess::StandardError);
-    connect(worker,&QProcess::readyReadStandardError,this,[this] {
+    connect(worker,&QProcess::readyReadStandardError,this,[this,source,staging] {
+        int latest = 0;
         while (worker->canReadLine())
         {
             const auto line = worker->readLine().trimmed();
             const auto parts = line.split(' ');
-            if (parts.size()==4 && parts[0]=="LAB")
+            if (parts.size()==2 && parts[0]=="LABREADY")
+                latest = parts[1].toInt();
+            else if (parts.size()==4 && parts[0]=="LAB")
             {
                 const int at = parts[1].toInt(), total = std::max(1,parts[2].toInt());
                 progress->setRange(0,total);
                 progress->setValue(at);
-                report(QString("Converting   %1%     ·     %2 games found").arg(100LL*at/total).arg(parts[3].toInt()));
+                const int games = parts[3].toInt();
+                const auto found = games == 0 ? QString("Finding first game") :
+                                   games == 1 ? QString("1 game") : QString("%1 games").arg(games);
+                report(QString("Converting   %1%     ·     %2").arg(100LL*at/total).arg(found));
             }
             else if (!line.isEmpty()) worker->setProperty("detail",QString::fromUtf8(line));
         }
+        if (latest && !worker->property("previewFailed").toBool()) publishFrames(latest,source,staging);
     });
     connect(worker,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
         if (e!=QProcess::FailedToStart) return;
@@ -691,22 +723,59 @@ void PracticeDialog::convert(const QString& source, const QString& target, const
         if (code) return report("Conversion failed. "+detail);
         if (!QFile::rename(staging->filePath("session.rmgr"),target) && !QFile::exists(target))
             return report("Could not finish saving the recording in "+library());
-        openRecording(target);
+        if (partial != staging) return openRecording(target);
+        auto complete = std::make_unique<PracticeArchive>();
+        QString reason;
+        if (!complete->open(target,reason)) return report(reason);
+        const int from = int(archive->frames.size());
+        if (complete->inputs != archive->inputs || complete->digest()!=archive->digest() ||
+            int(complete->frames.size()) < from) return report("Recording changed during conversion.");
+        // Keep the playhead, filters, selected moment and hot HD frame cache.
+        archive = std::move(complete);
+        report({});
+        fileName->setToolTip(QDir::toNativeSeparators(target));
+        if (!preview || !preview->connected()) startPreview();
+        partial.reset();
+        indexGames(from);
     });
     worker->start(QCoreApplication::applicationFilePath(),{"--export-practice","--export-krec",source,
         "--export-rom",rom,"--export-output",staging->filePath("session.rmgr")});
 }
 
-void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& path)
+void PracticeDialog::publishFrames(int count, const QString& source, const std::shared_ptr<QTemporaryDir>& staging)
+{
+    if (partial != staging)
+    {
+        auto data = std::make_unique<PracticeArchive>();
+        QString reason;
+        if (!data->openGrowing(staging->path(),reason) || !data->appendThrough(count))
+        {
+            worker->setProperty("previewFailed",true);
+            return;
+        }
+        load(std::move(data),source);
+        partial = staging;
+        return;
+    }
+    const int from = int(archive->frames.size());
+    if (!archive->appendThrough(count))
+    {
+        worker->setProperty("previewFailed",true);
+        return;
+    }
+    indexGames(from);
+}
+
+void PracticeDialog::startPreview()
 {
     preview.reset();
-    archive = std::move(data);
     if (archive->compact())
     {
         const auto rom = host->ResolvePracticeRom({},archive->digest());
         if (!rom.isEmpty())
         {
-            preview = std::make_unique<PracticePreview>(archive->path(),rom);
+            const bool live = archive->growing();
+            preview = std::make_unique<PracticePreview>(live ? archive->workingDirectory() : archive->path(),rom,live);
             preview->ready = [this](int record) {
                 if (archive->frames[cursor].record==record) updatePicture();
             };
@@ -717,6 +786,14 @@ void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& 
         }
         else report("Showing one-second previews. Add the matching ROM for full playback and takeover.");
     }
+}
+
+void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& path)
+{
+    preview.reset();
+    archive = std::move(data);
+    partial.reset();
+    startPreview();
     auto label = QFileInfo(path).completeBaseName();
     label.remove(QRegularExpression("-[0-9a-f]{12}$"));
     fileName->setText(label);
@@ -734,21 +811,25 @@ void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& 
     rival->setCurrentIndex(player()==0 ? 1 : 0);
     kind->setCurrentIndex(Highlights);
     moveFilter->setCurrentIndex(0);
-    busy(false);
+    if (worker) body->setEnabled(true);
+    else busy(false);
     indexGames();
 }
 
 int PracticeDialog::player() const { return you->currentData().toInt(); }
 int PracticeDialog::opponent() const { return rival->currentData().toInt(); }
 
-void PracticeDialog::indexGames()
+void PracticeDialog::indexGames(int from)
 {
     const auto& frames = archive->frames;
     auto& games = timeline->games;
-    games.clear();
-    game->clear();
+    if (!from)
+    {
+        games.clear();
+        game->clear();
+    }
     std::set<int> mine, theirs;
-    for (int i=0; i<int(frames.size()); ++i)
+    for (int i=from; i<int(frames.size()); ++i)
     {
         const auto& f = frames[i];
         const auto& p = f.ports[player()];
@@ -763,11 +844,16 @@ void PracticeDialog::indexGames()
         games.push_back({i,int(frames.size())-1,o.character,label,icons});
         game->addItem(QIcon(icons),label);
     }
+    games.back().end = int(frames.size())-1;
     auto fill = [&](QComboBox* c,const std::set<int>& ids,int port) {
-        c->clear();
-        c->addItem("All fighters",-1);
+        if (!from)
+        {
+            c->clear();
+            c->addItem("All fighters",-1);
+        }
         for (int id : ids)
         {
+            if (c->findData(id)>=0) continue;
             QPixmap icon;
             for (const auto& g : games)
             {
@@ -783,11 +869,19 @@ void PracticeDialog::indexGames()
     };
     fill(yourCharacter,mine,player());
     fill(theirCharacter,theirs,opponent());
-    seek(cursor);
-    search();
+    if (!from || !worker)
+        seek(cursor);
+    else
+    {
+        // Appending shouldn't restart the paused seek debounce or repaint
+        // the same video frame. Only the displayed duration has changed.
+        const auto& g = games[timeline->current];
+        updateStamp(g.start,g.end);
+    }
+    search(from);
 }
 
-void PracticeDialog::search()
+void PracticeDialog::search(int from)
 {
     using practice::Event;
     const int filter = kind->currentIndex(), me = player(), them = opponent();
@@ -795,10 +889,27 @@ void PracticeDialog::search()
     const bool byMove = filter>=Hits && filter<=Shield;
     moveFilter->setVisible(byMove);
     updating = true;
-    moments->clear();
-    headers.clear();
-    timeline->stocks.clear();
-    timeline->results.clear();
+    const int scroll = moments->verticalScrollBar()->value();
+    // Re-evaluate the unfinished combo at a batch boundary. Everything
+    // before it, including the selected QListWidgetItem, stays in place.
+    if (from)
+    {
+        while (from>1 && frames[from-1].game==frames[from-2].game &&
+               (frames[from-1].ports[me].hits || frames[from-1].ports[them].hits))
+            --from;
+        auto& stocks = timeline->stocks;
+        stocks.erase(std::remove_if(stocks.begin(),stocks.end(),
+            [from](const auto& mark){ return mark.frame>=from; }),stocks.end());
+        while (!timeline->results.empty() && timeline->results.back().frame>=from)
+            timeline->results.pop_back();
+    }
+    else
+    {
+        moments->clear();
+        headers.clear();
+        timeline->stocks.clear();
+        timeline->results.clear();
+    }
     struct Entry { int index; QString title; };
     std::vector<Entry> found;
     const int mine = yourCharacter->currentData().toInt(), theirs = theirCharacter->currentData().toInt();
@@ -820,7 +931,7 @@ void PracticeDialog::search()
             peak = 0;
             start = -1;
         };
-        for (int i=1; i<int(frames.size()); ++i)
+        for (int i=std::max(1,from); i<int(frames.size()); ++i)
         {
             const auto& a = frames[i-1].ports[port];
             const auto& b = frames[i].ports[port];
@@ -844,6 +955,11 @@ void PracticeDialog::search()
         }
         endCombo();
     }
+    // These event queries only need one prior frame to detect a transition.
+    const int base = std::max(0,from-1);
+    practice::Timeline tail;
+    if (base && (filter==Highlights || filter>=Hits)) tail.assign(frames.begin()+base,frames.end());
+    const auto& range = tail.empty() ? frames : tail;
     // Include tech chases even in short clips with no multi-hit strings.
     if (filter==Highlights)
     {
@@ -854,8 +970,8 @@ void PracticeDialog::search()
         for (auto event : {Event::Tech,Event::Miss})
         {
             q.event = event;
-            for (const auto& hit : practice::search(frames,q))
-                add(int(hit.index),event==Event::Tech ? "Opponent tech" : "Missed tech");
+            for (const auto& hit : practice::search(range,q))
+                add(base+int(hit.index),event==Event::Tech ? "Opponent tech" : "Missed tech");
         }
     }
     if (filter>=Hits)
@@ -873,14 +989,26 @@ void PracticeDialog::search()
             q.firstAction = move.first;
             q.lastAction = move.last;
         }
-        for (const auto& hit : practice::search(frames,q))
+        for (const auto& hit : practice::search(range,q))
         {
             const auto name = actionName(hit.action);
-            add(int(hit.index),byMove && !name.startsWith("0x") ? name : kind->currentText());
+            add(base+int(hit.index),byMove && !name.startsWith("0x") ? name : kind->currentText());
         }
     }
     std::stable_sort(found.begin(),found.end(),[](auto& a,auto& b){return a.index<b.index;});
-    int section = -1;
+    int section = timeline->results.empty() ? -1 : frames[timeline->results.back().frame].game;
+    int row = timeline->results.empty() ? 0 : timeline->results.back().row+1;
+    auto nextRow = [&](int at, bool header) {
+        auto* item = moments->item(row);
+        if (!item || item->data(Header).toBool()!=header || item->data(FrameIndex).toInt()!=at)
+        {
+            item = new QListWidgetItem;
+            moments->insertItem(row,item);
+            item->setData(FrameIndex,at);
+        }
+        ++row;
+        return item;
+    };
     for (const auto& entry : found)
     {
         const auto& f = frames[entry.index];
@@ -888,8 +1016,9 @@ void PracticeDialog::search()
         if (section!=f.game)
         {
             section = f.game;
-            headers.insert(section,moments->count());
-            auto* header = new QListWidgetItem(QString("GAME %1").arg(section),moments);
+            headers.insert(section,row);
+            auto* header = nextRow(g.start,true);
+            header->setText(QString("GAME %1").arg(section));
             header->setFlags(Qt::ItemIsEnabled);
             header->setData(Header,true);
             header->setData(FrameIndex,g.start);
@@ -899,19 +1028,23 @@ void PracticeDialog::search()
             header->setData(SecondStock,portrait(archive->stock(section,them),3));
             header->setToolTip(g.label);
         }
-        auto* item = new QListWidgetItem(entry.title,moments);
+        auto* item = nextRow(entry.index,false);
+        item->setText(entry.title);
         item->setData(FrameIndex,entry.index);
         item->setData(Time,timecode(entry.index-g.start));
         const auto pct = QString("%1%   %2%").arg(f.ports[me].damage).arg(f.ports[them].damage);
         item->setData(Percent,QString::number(f.ports[me].damage)+"%");
         item->setData(OtherPercent,QString::number(f.ports[them].damage)+"%");
         item->setData(Qt::AccessibleTextRole,entry.title+"  "+timecode(entry.index-g.start)+"  "+pct);
-        timeline->results.push_back({entry.index});
+        timeline->results.push_back({entry.index,false,row-1});
     }
-    if (headers.contains(frames[cursor].game))
+    while (moments->count()>row) delete moments->takeItem(row);
+    if (from) moments->verticalScrollBar()->setValue(scroll);
+    else if (headers.contains(frames[cursor].game))
         moments->scrollToItem(moments->item(headers.value(frames[cursor].game)),QAbstractItemView::PositionAtTop);
     updating = false;
-    count->setText(found.empty() ? "No matching moments" : QString("MOMENTS    %1").arg(found.size()));
+    count->setText(timeline->results.empty() ? (worker ? "MOMENTS    0" : "No matching moments")
+                                              : QString("MOMENTS    %1").arg(timeline->results.size()));
     timeline->update();
 }
 
@@ -972,9 +1105,14 @@ void PracticeDialog::seek(int i)
         paint.end();
         headline->setPixmap(hud);
     }
-    stamp->setText(QString("%1  /  %2     ·     Frame %3").arg(timecode(cursor-g.start),
-                    timecode(g.end-g.start+1)).arg(f.number+1));
+    updateStamp(g.start,g.end);
     practiceButton->setEnabled(training || (p.present && p.human && o.present && o.human));
+}
+
+void PracticeDialog::updateStamp(int start,int end)
+{
+    stamp->setText(QString("%1  /  %2     ·     Frame %3").arg(timecode(cursor-start),
+                    timecode(end-start+1)).arg(archive->frames[cursor].number+1));
 }
 
 void PracticeDialog::pause()
@@ -988,7 +1126,7 @@ void PracticeDialog::toggle()
 {
     if (clock->isActive()) return pause();
     if (!archive) return;
-    if (cursor==int(archive->frames.size())-1) seek(0);
+    if (!worker && cursor==int(archive->frames.size())-1) seek(0);
     fraction = 0;
     elapsed.start();
     clock->start();

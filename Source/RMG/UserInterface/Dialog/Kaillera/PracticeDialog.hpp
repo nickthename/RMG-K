@@ -13,6 +13,7 @@ class QProcess;
 class QProgressBar;
 class QPushButton;
 class QTimer;
+class QTemporaryDir;
 class ReplayScreen;
 class PracticeTrack;
 class PracticePreview;
@@ -31,10 +32,13 @@ private:
     void openRecording(const QString& path);
     void convert(const QString& source, const QString& target, const QString& rom);
     void load(std::unique_ptr<KailleraExport::PracticeArchive> data, const QString& path);
-    void indexGames();
-    void search();
+    void startPreview();
+    void publishFrames(int count, const QString& source, const std::shared_ptr<QTemporaryDir>& staging);
+    void indexGames(int from = 0);
+    void search(int from = 0);
     void seek(int index);
     void updatePicture();
+    void updateStamp(int start,int end);
     void toggle();
     void pause();
     void takeOver();
@@ -48,6 +52,8 @@ private:
     UserInterface::MainWindow* host;
     Play play;
     std::function<void()> stop;
+    // Destroy open files and the preview before cleaning up a cancelled conversion.
+    std::shared_ptr<QTemporaryDir> partial;
     std::unique_ptr<KailleraExport::PracticeArchive> archive;
     std::unique_ptr<PracticePreview> preview;
     QProcess* worker = nullptr;

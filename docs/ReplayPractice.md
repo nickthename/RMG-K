@@ -6,10 +6,12 @@ Add the matching .z64 to the ROM browser before converting or taking over. The m
 
 Practice opens in the main RMG-K window. **Replays** goes back to your recordings and **ROM browser** goes straight to the games list.
 
+You can scrub, play, filter moments and take over as soon as the first playable frames appear. The timeline grows as conversion continues. Playback waits if it reaches the newest available frame. A combo’s hit count can increase as more hits arrive. The finished file keeps your place in the viewer. Cancelling leaves the available portion open for this session only.
+
 ## Find a situation
 
 - **You** defaults to the local port from the recording. Pick the two ports of interest. The two fighter filters apply across games, so you can isolate matches against one character.
-- The upper strip shows the entire session, split by game and colored by opponent. The game selector lists every matchup. The lower strip zooms into the current game. Stock losses appear above it and search results below.
+- The upper strip shows the entire session, split by game and colored by opponent. Hover over a game for its matchup and time. The game selector lists every matchup. The lower strip zooms into the current game. Stock losses appear above it and search results below.
 - Each game has one matchup header. The percentages on each event follow the same left-to-right order as the fighters. Select a moment to jump to it. Try **My combos**, **Hits landed** with a move filter, or **Opponent missed techs**. The combo list tracks the victim's in-game combo counter. Hits use damage and nearby attack animations. Treat attribution as approximate, especially with items, projectiles or more than two fighters.
 - Drag either strip or press Space to play or pause. Left and Right jump five seconds. Shift with Left or Right steps one frame, as do comma and period. Time and frame numbers are relative to the current game. Only sampled VS gameplay is included. The preview is silent.
 
