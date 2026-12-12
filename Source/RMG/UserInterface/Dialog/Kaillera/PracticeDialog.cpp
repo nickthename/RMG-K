@@ -278,7 +278,7 @@ public:
 class PracticeTrack final : public QWidget
 {
 public:
-    struct Game { int start, end, character; QString label; QPixmap icons; };
+    struct Game { int start, end, character; QString number, label; QPixmap icons; };
     struct Mark { int frame; bool opponent = false; int row = -1; };
     std::vector<Game> games;
     std::vector<Mark> stocks, results;
@@ -326,8 +326,10 @@ public:
         if (games.empty()) return;
         QPainter p(this);
         const auto& t = Theme::tokens();
-        p.setFont(Theme::uiFont(12,QFont::DemiBold));
-        int span = width()-10;
+        const int span = width()-10;
+        const bool dense = span < int(games.size())*36;
+        const int diameter = dense ? 16 : 22;
+        p.setFont(Theme::uiFont(dense ? 10 : 12,QFont::Bold));
         const auto& g = games[current];
         auto x = [&](int at) { return 5+qRound(double(span)*(at-g.start)/std::max(1,g.end-g.start)); };
         auto global = [&](int at) { return 5+qRound(double(span)*at/(games.back().end+1)); };
@@ -339,22 +341,30 @@ public:
             const auto color = Theme::mix(hue,t.panel,&item==&g ? 0.34 : 0.14);
             QRect tile(l,4,std::max(1,r-l-2),31);
             p.fillRect(tile,color);
-            p.setPen(t.ink);
-            auto number = item.label.section(' ',0,0);
-            if (p.fontMetrics().horizontalAdvance(number)>tile.width()) number.remove(0,1);
-            const int textWidth = p.fontMetrics().horizontalAdvance(number);
-            const int room = tile.width() - textWidth - 9;
-            // Scale the two stock icons together. Never squeeze a partial
-            // fighter name into a short game or paint into its neighbour.
+            const int textWidth = p.fontMetrics().horizontalAdvance(item.number);
+            const bool badge = tile.width()>=diameter && textWidth<=diameter-4;
+            const int numberWidth = badge ? diameter : textWidth;
+            const int room = tile.width() - numberWidth - 9;
             const int icons = compact || item.icons.isNull() || room<22 ? 0 : std::min(43,room);
             const int gap = icons ? (room<32 ? 3 : 5) : 0;
-            const int start = tile.x() + (tile.width()-textWidth-gap-icons)/2;
+            const int start = tile.x() + (tile.width()-numberWidth-gap-icons)/2;
+            const QRect numberRect(start,18-diameter/2,numberWidth,diameter);
+            if (badge)
+            {
+                p.setRenderHint(QPainter::Antialiasing);
+                p.setPen(Qt::NoPen);
+                p.setBrush(&item==&g ? t.primaryFill : Theme::mix(hue,t.ink,0.78));
+                p.drawEllipse(numberRect);
+                p.setRenderHint(QPainter::Antialiasing,false);
+                p.setPen(&item==&g ? t.onAccent : t.panel);
+            }
+            else p.setPen(t.ink);
             if (tile.width()>=textWidth)
-                p.drawText(QRect(start,4,textWidth+1,29),Qt::AlignVCenter,number);
+                p.drawText(numberRect,Qt::AlignCenter,item.number);
             if (icons)
             {
                 const int h = qRound(icons*20./43);
-                p.drawPixmap(QRect(start+textWidth+gap,19-h/2,icons,h),item.icons);
+                p.drawPixmap(QRect(start+numberWidth+gap,18-h/2,icons,h),item.icons);
             }
             if (r-l>4 && item.start) p.fillRect(l-2,7,1,24,t.line2);
             if (&item==&g) p.fillRect(l,3,tile.width(),2,t.accent);
@@ -841,7 +851,7 @@ void PracticeDialog::indexGames(int from)
         const QString label = QString("G%1    %2  vs  %3").arg(f.game)
             .arg(fighter(p.present ? p.character : -1),fighter(o.present ? o.character : -1));
         auto icons = matchup(archive->stock(f.game,player()),archive->stock(f.game,opponent()));
-        games.push_back({i,int(frames.size())-1,o.character,label,icons});
+        games.push_back({i,int(frames.size())-1,o.character,QString::number(f.game),label,icons});
         game->addItem(QIcon(icons),label);
     }
     games.back().end = int(frames.size())-1;
