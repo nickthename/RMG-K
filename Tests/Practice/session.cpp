@@ -102,6 +102,31 @@ int main()
         word(0x40044 + i*0x2000) = 1;
     }
 
+    // A synthetic 8x10 tile. Odd rows live in the second half of their
+    // texture words and the palette is selected by the current costume.
+    word(0x409c8) = 0x80050000;
+    word(0x50340) = 0x80051000;
+    word(0x51000) = 0x80052000;
+    word(0x51004) = 0x80053000;
+    word(0x52004) = 0x0008000a;
+    word(0x52034) = 0x80054000;
+    word(0x53000) = 0x80055000;
+    word(0x53004) = 0x80055100;
+    word(0x54000) = 0x00080010;
+    word(0x54008) = 0x80056000;
+    word(0x55000) = 0x0000ffff;
+    word(0x55100) = 0x0000f801;
+    word(0x56000) = 0x10000000;
+    word(0x5600c) = 0x00000001;
+    Sampler sampler;
+    sampler.variant = identify("F7C52568A31AADF26E14DC2B6416B2ED");
+    auto icon = sampler.stock(ram.data(),ram.size()*4,0);
+    assert(icon[0]==0xffff && icon[15]==0xffff && !icon[8]);
+    word(0x20024) = 0x100;
+    assert(sampler.stock(ram.data(),ram.size()*4,0)[0]==0xf801);
+    assert(sampler.stock(ram.data(),ram.size()*4,1)==StockIcon{});
+    word(0x20024) = 0;
+
     assert(queue(nullptr));
     beginFile();
     frame(1);
@@ -140,7 +165,9 @@ int main()
     word(0x40040) = 4;
     frame(3);
     assert(overrideInput(values, 2) && values[0] == 0xb000 && values[1] == pad);
-    pad |= 0x04000000; // D-pad down is reserved for retry
+    pad |= 0x04000000; // Down still goes to the game.
+    assert(overrideInput(values, 2) && values[1] == pad);
+    pad ^= 0x06000000; // Replace down with left to retry.
     assert(overrideInput(values, 2) && values[1] == 0x80000000);
     word(0x40024) = 10;
     word(0x40040) = 0;

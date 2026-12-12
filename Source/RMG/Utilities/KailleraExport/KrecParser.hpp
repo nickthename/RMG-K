@@ -56,6 +56,7 @@ struct KrecData
     std::vector<KrecPortChange> portChanges;
 };
 
+bool ParseKrecBytes(const std::string& contents,KrecData& outData,std::string* errorMessage);
 bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::string* errorMessage);
 
 // A .krec's game options section (see KrecData::gameOptions) without reading

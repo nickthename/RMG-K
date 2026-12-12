@@ -48,4 +48,4 @@ Examples/us-tech-right.krec (US Smash 64).
 Choose P1 versus P2, select Opponent techs, then click a result. Set control
 to start 30 frames early and click Take over. Controller 1 drives P1. Press
 Start for opponent defense, change Tech to Random and press A to retry.
-D-pad down retries immediately. See docs/ReplayPractice.md for details.
+D-pad left retries immediately. See docs/ReplayPractice.md for details.

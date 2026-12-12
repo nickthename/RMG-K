@@ -54,6 +54,7 @@ struct ReplayExportOptions
     bool labelPorts = false;
     bool verbose = false;
     bool practice = false;
+    QString preview;
 };
 
 using AudioCaptureSetOutputFn = void (*)(const char*);
@@ -163,7 +164,8 @@ static bool parseOptions(const QCommandLineParser& parser,
 {
     const QString krecValue = parser.value(kExportKrecOption);
     const QString romValue = parser.value(kExportRomOption);
-    const QString outputValue = parser.value(kExportOutputOption);
+    outOptions.preview = parser.value("practice-preview");
+    const QString outputValue = outOptions.preview.isEmpty() ? parser.value(kExportOutputOption) : QString("preview");
 
     if (krecValue.isEmpty() || romValue.isEmpty() || outputValue.isEmpty())
     {
@@ -177,7 +179,7 @@ static bool parseOptions(const QCommandLineParser& parser,
     outOptions.krecPath = std::filesystem::path(krecValue.toStdU32String());
     outOptions.romPath = std::filesystem::path(romValue.toStdString());
     outOptions.outputPath = std::filesystem::path(outputValue.toStdU32String());
-    outOptions.practice = parser.isSet("export-practice");
+    outOptions.practice = parser.isSet("export-practice") || !outOptions.preview.isEmpty();
     if (outOptions.practice)
     {
         outOptions.renderWidth = 320;
@@ -277,7 +279,18 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     }
 
     KrecData krecData;
-    if (!ParseKrecFile(options.krecPath, krecData, errorMessage))
+    PracticeArchive preview;
+    if (!options.preview.isEmpty())
+    {
+        QString reason;
+        if (!preview.open(QString::fromStdU32String(options.krecPath.u32string()),reason))
+        {
+            if (errorMessage) *errorMessage = reason.toStdString();
+            return false;
+        }
+        if (!ParseKrecBytes(preview.inputs.toStdString(),krecData,errorMessage)) return false;
+    }
+    else if (!ParseKrecFile(options.krecPath, krecData, errorMessage))
     {
         return false;
     }
@@ -457,7 +470,8 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     if (options.practice)
     {
         const bool ok = ExportPractice(emulator, krecData, options.krecPath, options.romPath,
-                                       options.outputPath, errorMessage);
+                                       options.outputPath, errorMessage,options.preview,
+                                       options.preview.isEmpty() ? nullptr : &preview);
         shutdownGuard();
         return ok;
     }

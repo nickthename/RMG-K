@@ -5,11 +5,13 @@ namespace rmgk::replay::smash64 { enum class RomVariant : std::uint8_t; }
 namespace practice
 {
 rmgk::replay::smash64::RomVariant identify(std::string md5);
+using StockIcon = std::array<uint16_t,80>;
 struct Sampler
 {
     rmgk::replay::smash64::RomVariant variant{};
     int game = 0, number = 0;
     bool inGame = false;
+    StockIcon stock(const uint32_t* words, size_t bytes, int port) const;
     Frame sample(const uint32_t* words, size_t bytes, int record);
 };
 

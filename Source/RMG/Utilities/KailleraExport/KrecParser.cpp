@@ -181,6 +181,11 @@ bool ParseKrecFile(const std::filesystem::path& path, KrecData& outData, std::st
     {
         return fail(errorMessage, "Cannot open recording file");
     }
+    return ParseKrecBytes(contents,outData,errorMessage);
+}
+
+bool ParseKrecBytes(const std::string& contents,KrecData& outData,std::string* errorMessage)
+{
     if (contents.size() < 272)
     {
         return fail(errorMessage, "Recording file is too short");

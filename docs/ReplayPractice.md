@@ -2,14 +2,14 @@
 
 Open **Replays**, select a KREC and click **Practice**. The first visit converts the recording. Return to the same entry to reuse the result. **Open recording…** also accepts a practice RMGR directly, including one copied from another machine. The command line equivalent is `RMG-K --practice "file.rmgr"`.
 
-Add the matching .z64 to the ROM browser before converting or taking over. The mapped builds are Smash Remix 2.0.1, US and Japanese Smash 64, and US 19XX TE 1.6. The viewer can browse converted files without a ROM. Conversion depends on the original recording playing in sync.
+Add the matching .z64 to the ROM browser before converting or taking over. The mapped builds are Smash Remix 2.0.1, US and Japanese Smash 64, and US 19XX TE 1.6. Browsing without a ROM uses the embedded one-second previews. Full playback and exact frame stepping use the matching ROM. Conversion depends on the original recording playing in sync.
 
 ## Find a situation
 
 - **You** defaults to the local port from the recording. Pick the two ports of interest. The two fighter filters apply across games, so you can isolate matches against one character.
 - The upper strip shows the entire session, split by game and colored by opponent. The game selector lists every matchup. The lower strip zooms into the current game. Stock losses appear above it and search results below.
-- Select a moment to jump to it. Try **My combos**, **Hits landed** with a move filter, or **Opponent missed techs**. The combo list tracks the victim's in-game combo counter. Hits use damage and nearby attack animations. Treat attribution as approximate, especially with items, projectiles or more than two fighters.
-- Drag either strip, press Space to play or pause, or use Left and Right to step one frame. Time and frame numbers are relative to the current game. Only sampled VS gameplay is included. The preview is silent.
+- Each game has one matchup header. The percentages on each event follow the same left-to-right order as the fighters. Select a moment to jump to it. Try **My combos**, **Hits landed** with a move filter, or **Opponent missed techs**. The combo list tracks the victim's in-game combo counter. Hits use damage and nearby attack animations. Treat attribution as approximate, especially with items, projectiles or more than two fighters.
+- Drag either strip or press Space to play or pause. Left and Right jump five seconds. Shift with Left or Right steps one frame, as do comma and period. Time and frame numbers are relative to the current game. Only sampled VS gameplay is included. The preview is silent.
 
 ## Take over
 
@@ -21,7 +21,7 @@ Set **Start control** to the cursor or a few frames earlier, then click **Take o
 | D-pad or stick | Move up or down and change values left or right |
 | A or Start | Apply and retry, or select Return to viewer |
 | B | Cancel edits |
-| D-pad down outside menu | Retry immediately |
+| D-pad left outside menu | Retry immediately |
 
 The drill keeps running behind the menu. Choose tech direction, DI, response after hitstun, randomization and loop length. These are controller inputs, so timing and the game state determine whether an action succeeds. Select **Return to viewer** in the menu or press Escape to go back to the timeline. The emulator draws this menu over the game. No patched ROM is needed.
 
@@ -29,12 +29,14 @@ The drill keeps running behind the menu. Choose tech direction, DI, response aft
 
 The prototype writes a private multi-game RMGR revision to `Data/Practice` in a portable install. It has no dependency on a separate KREC after conversion. It is incompatible with the existing RMGR web viewer and single-game drafts. A recording includes the original input stream and setup data, including any embedded chat, player names and save data. Consider those contents before sharing.
 
-The eight-byte signature is `RMGR 80 LAB` with 80 denoting a single hex byte. It precedes a 16-byte ROM MD5, a 32-bit compressed length, the qCompress-encoded original recording, individually seekable 320×240 JPEG frames, a qCompress-encoded frame index, its 32-bit compressed length and a 32-bit frame count. Numeric fields use little endian except the standard qCompress wrapper. Each index entry contains a 64-bit picture offset, input cursor, game number, game frame, stage and four fighter samples. See `PracticeArchive.cpp` for the field order. Files can be large. A measured 27,682-frame session used 494 MiB.
+The compact revision starts with the bytes `52 4D 47 52 81 4C 41 42`. The eight-byte signature precedes a 16-byte ROM MD5, a 32-bit compressed length, the qCompress-encoded original recording, 192×144 JPEG thumbnails, a qCompress-encoded frame index, its 32-bit compressed length and a 32-bit frame count. Numeric fields use little endian except the standard qCompress wrapper. Each 172-byte index entry contains a 64-bit thumbnail offset, input cursor, game number, game frame, stage and four fighter samples. Frames within the same second share an offset. After the entries comes a 32-bit icon count, then a 32-bit game/port key and 80 RGBA5551 pixels per stock icon. The viewer can also read the earlier 0x80 practice revision with its full frame sequence.
 
-The game samples support browsing and verification. Exact continuation still requires the emulator. The conversion worker also writes disposable local checkpoints under `Cache/Practice` roughly every 30 seconds. Only this installation's cache is read for acceleration. Without it, the emulator seeks from the embedded inputs. Retry uses a separate in-memory snapshot. The game checks both fighters against the index before handing off. Practice never runs in live netplay or a spectator stream.
+A local renderer uses the embedded inputs to supply 320×240 pictures around the playhead. A Preview badge marks approximate pictures while seeking. The viewer holds up to 24 MiB of rendered JPEGs in memory. No movie is written. During conversion the worker also writes disposable checkpoints to `Cache/Practice`, about ten seconds apart. The first is a full snapshot for each game. Later ones store changed pages relative to that game’s first snapshot. These never travel in the recording. Without them, a long seek may require simulation from the beginning. Practice verifies the recorded positions before takeover and uses a separate memory snapshot for retries. The controller hooks only run during offline file playback.
+
+A local comparison on a 27,682-frame, two-game Remix recording reduced file size from 493.8 MiB to 3.56 MiB and conversion time from 40.5 to 17.0 seconds. The separate seek cache was 16.0 MiB. All indexed game fields matched across both conversions. Actual size and speed depend on the match and machine.
 
 The memory readers come from [RMGR recorder PR #310](https://github.com/Jay-Day/RMG-K/pull/310) at `06fd41a9`. The defense options draw on [LabRat](https://github.com/nickthename/smashremix/tree/labrat).
 
 ## Checks
 
-Run `Tests/Practice/run.sh` for search, legacy RMGR parsing and defense. After a Linux release build, `Tests/Practice/integration.sh` checks rollback and the session state machine with a simulated match. For a manual check, convert a known recording, reopen the RMGR, jump to a later game, take over each side, change defense with Start, retry, return and pick another moment.
+Run `Tests/Practice/run.sh` for search, legacy RMGR parsing and defense. After a Linux release build, `Tests/Practice/integration.sh` checks rollback and stock icon decoding, controller behavior and the session state machine with a simulated match. For a manual check, convert a known recording, reopen the RMGR, jump to a later game, take over each side, change defense with Start, retry, return and pick another moment.

@@ -14,13 +14,16 @@ class QPushButton;
 class QTimer;
 class ReplayScreen;
 class PracticeTrack;
+class PracticePreview;
 
 class PracticeDialog final : public QDialog
 {
 public:
     using Play = std::function<bool(const QByteArray&, const practice::Drill*)>;
+    ~PracticeDialog() override;
     PracticeDialog(QWidget* parent, const QString& selected, Play play, std::function<void()> stop);
     void done(int result) override;
+    void changeEvent(QEvent* event) override;
 
 private:
     void choose();
@@ -30,6 +33,7 @@ private:
     void indexGames();
     void search();
     void seek(int index);
+    void updatePicture();
     void toggle();
     void pause();
     void takeOver();
@@ -43,12 +47,14 @@ private:
     Play play;
     std::function<void()> stop;
     std::unique_ptr<KailleraExport::PracticeArchive> archive;
+    std::unique_ptr<PracticePreview> preview;
     QProcess* worker = nullptr;
     QTimer* clock;
     QElapsedTimer elapsed;
     QElapsedTimer launch;
     double fraction = 0;
-    int cursor = 0, duration = 240;
+    int cursor = 0, duration = 240, styled = -1;
+    QHash<int,int> headers;
     bool skipCache = false, usedCache = false;
     bool training = false, updating = false;
     practice::Defense defense;
@@ -56,6 +62,7 @@ private:
     ReplayScreen* screen;
     PracticeTrack* timeline;
     QProgressBar* progress;
+    QLabel *legend = nullptr;
     QLabel *fileName, *stamp, *headline, *notice, *count;
     QComboBox *you, *rival, *yourCharacter, *theirCharacter, *kind, *moveFilter, *game, *speed, *early;
     QPushButton *openButton, *transport, *practiceButton, *cancelButton;

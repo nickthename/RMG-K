@@ -77,6 +77,37 @@ void fail(const char* message)
 
 }
 
+// FTStruct -> attributes -> FTSprites. Decode only the active fighter's
+// 8x10 CI4 tile with its current costume palette, straight from this game.
+CORE_EXPORT StockIcon Sampler::stock(const uint32_t* words, size_t bytes, int port) const
+{
+    StockIcon result{};
+    const RdramView ram(words,bytes);
+    auto match = ssb::ReadMatchInfo(ram,variant);
+    if (!match || port<0 || port>3) return result;
+    auto info = ssb::ReadPortMatchInfo(ram,match->matchInfoPtr,port);
+    if (!info || !info->seated) return result;
+    auto ptr = [&](uint32_t address){ return ram.ReadU32(address).value_or(0); };
+    const auto ft = ptr(ptr(match->matchInfoPtr+0x78+port*0x74)+0x84);
+    const auto sprites = ptr(ptr(ft+0x9c8)+0x340);
+    const auto sprite = ptr(sprites);
+    const auto palette = ptr(ptr(sprites+4)+4*info->costumeId);
+    const auto bitmap = ptr(sprite+52);
+    const auto pixels = ptr(bitmap+8);
+    if (ptr(sprite+4)!=0x0008000a || ptr(bitmap)!=0x00080010 || !palette || !pixels) return result;
+    for (unsigned y=0; y<10; ++y)
+    {
+        // N64 texture memory swaps the two 32-bit halves on odd rows.
+        const auto row = ptr(pixels+y*8+(y%2)*4);
+        for (unsigned x=0; x<8; ++x)
+        {
+            const auto index = (row >> (28-x*4)) & 15;
+            result[y*8+x] = ram.ReadU16(palette+index*2).value_or(0);
+        }
+    }
+    return result;
+}
+
 CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int record)
 {
     const RdramView ram(words, bytes);
@@ -309,7 +340,7 @@ bool menuInput(uint32_t pad)
     auto& drill = *run.drill;
     if (run.menu < 0)
     {
-        if (press & down) mailbox.retry = true;
+        if (press & left) mailbox.retry = true;
         if (!(press & start)) return false;
         run.menu = 0;
         run.editing = drill.defense;
@@ -370,7 +401,7 @@ bool overrideInput(uint32_t* values, int players)
     }
     if (!menuInput(pad) && run.elapsed >= 0)
     {
-        values[d.player] = pad & ~(start | down);
+        values[d.player] = pad & ~(start | left);
         values[d.opponent] = run.defender.input(run.live.ports[d.opponent],
                                                 run.live.ports[d.player], values[d.opponent]);
     }

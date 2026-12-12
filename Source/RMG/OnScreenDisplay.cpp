@@ -702,7 +702,7 @@ static void renderPractice(const practice::Status& state)
     {
         label(12,6,state.elapsed < 0 ? "Ready  " + std::to_string(-state.elapsed) :
               "Try  " + std::to_string(state.attempt),mint);
-        label(122,6,"START   Defense      D-down   Retry",white);
+        label(122,6,"START   Defense      D-left   Retry",white);
         return;
     }
     const auto& d = state.defense;

@@ -31,6 +31,12 @@ void InitializePifReplay(const KrecData* krecData)
     memset(s_CachedInput, 0, sizeof(s_CachedInput));
 }
 
+void SeekPifReplay(int record)
+{
+    InitializePifReplay(s_KrecData);
+    s_InputFrameIndex = record;
+}
+
 void ResetPifReplayFrameSync(void)
 {
     s_SyncedThisFrame = false;

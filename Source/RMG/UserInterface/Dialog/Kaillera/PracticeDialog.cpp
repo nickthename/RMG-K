@@ -1,4 +1,8 @@
 #include "PracticeDialog.hpp"
+#include "PracticePreview.hpp"
+#include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
+#include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
+#include <QStyledItemDelegate>
 #include "UserInterface/MainWindow.hpp"
 #include <RMG-Core/Directories.hpp>
 #include "n02_client.h"
@@ -28,8 +32,136 @@
 
 using KailleraExport::PracticeArchive;
 
+namespace Theme = UserInterface::Dialog::LobbyTheme;
+using UserInterface::Dialog::LobbyButton;
+
 namespace
 {
+QPixmap portrait(const QImage& tile,int scale = 2)
+{
+    if (tile.isNull()) return {};
+    return QPixmap::fromImage(tile.scaled(tile.size()*scale,Qt::KeepAspectRatio,Qt::FastTransformation));
+}
+
+QPixmap matchup(const QImage& a,const QImage& b)
+{
+    if (a.isNull() || b.isNull()) return {};
+    QPixmap icons(43,20);
+    icons.fill(Qt::transparent);
+    QPainter p(&icons);
+    p.drawPixmap(0,0,portrait(a));
+    p.drawPixmap(27,0,portrait(b));
+    p.setPen(Theme::tokens().muted);
+    p.drawText(QRect(16,0,11,20),Qt::AlignCenter,QStringLiteral("·"));
+    return icons;
+}
+
+enum MomentRole { FrameIndex = Qt::UserRole, Header, Time, Percent, OtherPercent, FirstStock, SecondStock, FirstName, SecondName };
+
+class MomentsDelegate final : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    QSize sizeHint(const QStyleOptionViewItem&,const QModelIndex& index) const override
+    {
+        return QSize(260,index.data(Header).toBool() ? 46 : 34);
+    }
+    void paint(QPainter* p,const QStyleOptionViewItem& opt,const QModelIndex& index) const override
+    {
+        const auto& t = Theme::tokens();
+        const bool selected = opt.state & QStyle::State_Selected;
+        const bool hovered = opt.state & QStyle::State_MouseOver;
+        const auto r = opt.rect;
+        p->save();
+        p->setClipRect(r);
+        if (index.data(Header).toBool())
+        {
+            p->fillRect(r,t.panel2);
+            p->setPen(t.line);
+            p->drawLine(r.topLeft(),r.topRight());
+            p->drawLine(r.bottomLeft(),r.bottomRight());
+            p->setFont(Theme::pixelFont(12,0.6));
+            p->setPen(t.accentInk);
+            p->drawText(r.adjusted(10,2,0,0),Qt::AlignVCenter,index.data().toString());
+            int x = r.x()+77;
+            const int middle = x+(r.width()-77)/2;
+            for (int n=0;n<2;++n)
+            {
+                auto image = index.data(n ? SecondStock : FirstStock).value<QPixmap>();
+                if (!image.isNull())
+                {
+                    p->drawPixmap(x,r.center().y()-image.height()/2,image);
+                    x+=image.width()+5;
+                }
+                p->setFont(Theme::uiFont(12,QFont::Bold));
+                p->setPen(t.ink);
+                const int width = (n ? r.right()-5 : middle-11)-x;
+                const auto name = index.data(n ? SecondName : FirstName).toString();
+                p->drawText(QRect(x,r.y(),width,r.height()),Qt::AlignVCenter,
+                            p->fontMetrics().elidedText(name,Qt::ElideRight,width));
+                if (!n)
+                {
+                    p->setFont(Theme::uiFont(11,QFont::DemiBold));
+                    p->setPen(t.ink2);
+                    p->drawText(QRect(middle-12,r.y(),24,r.height()),Qt::AlignCenter,"vs");
+                    x = middle+15;
+                }
+            }
+        }
+        else
+        {
+            p->fillRect(r,selected ? t.accentTint : hovered ? t.raise : t.panel);
+            if (selected) p->fillRect(r.x(),r.y(),3,r.height(),t.accent);
+            p->setPen(t.line);
+            p->drawLine(r.bottomLeft(),r.bottomRight());
+            p->setPen(selected ? t.accentInk : t.ink2);
+            p->setFont(Theme::uiFont(12,QFont::DemiBold));
+            p->drawText(r.adjusted(10,0,0,0),Qt::AlignVCenter,index.data(Time).toString());
+            p->drawText(r.adjusted(0,0,-54,0),Qt::AlignVCenter|Qt::AlignRight,index.data(Percent).toString());
+            p->drawText(r.adjusted(0,0,-10,0),Qt::AlignVCenter|Qt::AlignRight,index.data(OtherPercent).toString());
+            p->setPen(t.ink);
+            p->setFont(Theme::uiFont(12,selected ? QFont::Bold : QFont::Medium));
+            const auto space = r.adjusted(56,0,-94,0);
+            p->drawText(space,Qt::AlignVCenter,p->fontMetrics().elidedText(index.data().toString(),Qt::ElideRight,space.width()));
+        }
+        p->restore();
+    }
+};
+
+QString legendText()
+{
+    const auto& t = Theme::tokens();
+    return QString("<font color='%1'>●</font> &nbsp;Your stock lost &nbsp;&nbsp; "
+                   "<font color='%2'>●</font> &nbsp;Opponent stock lost &nbsp;&nbsp; "
+                   "<font color='%3'>●</font> &nbsp;Matches").arg(t.port2.name(),t.port1.name(),t.ok.name());
+}
+
+QString practiceStyle()
+{
+    const auto& t = Theme::tokens();
+    auto css = QStringLiteral(R"(
+        QDialog#lab { background:@bg; }
+        #lab QLabel { background:transparent; color:@ink; padding:0; }
+        #lab QLabel[accent="true"] { color:@accent; }
+        #lab QWidget#panel { background:@panel; border:1px solid @line; border-radius:10px; }
+        #lab QListWidget { border:0; background:@panel; outline:0; }
+        #lab QComboBox { color:@ink; }
+        #lab QComboBox:hover { color:@ink; background-color:@raise; }
+        #lab QComboBox QAbstractItemView { background:@panel; color:@ink; selection-background-color:@tint; selection-color:@ink; }
+        #lab QComboBox QAbstractItemView::item:hover, #lab QComboBox QAbstractItemView::item:selected {
+            background:@tint; color:@ink; }
+        QToolTip { background-color:@raise; border:1px solid @line; padding:5px; color:@ink; }
+        #lab QProgressBar { background:@well; border:0; border-radius:4px; }
+        #lab QProgressBar::chunk { background:@fill; border-radius:4px; }
+    )");
+    for (const auto& token : std::initializer_list<std::pair<QString,QColor>>{
+        {"@bg",t.bg},{"@ink",t.ink},{"@accent",t.accentInk},{"@panel",t.panel},{"@line",t.line},
+        {"@raise",t.raise},{"@tint",t.accentTint},{"@fill",t.accent},{"@well",t.well}})
+        css.replace(token.first,Theme::css(token.second));
+    return css;
+}
+
 struct Move { const char* name; int first, last; };
 constexpr Move moves[] = {
     {"Any move", -1, -1}, {"Jab", 0xbe, 0xbf}, {"Dash attack", 0xc0, 0xc0},
@@ -46,9 +178,12 @@ QString actionName(int id)
     return QStringLiteral("0x%1").arg(id, 3, 16, QLatin1Char('0'));
 }
 
-QPushButton* button(const QString& text)
+LobbyButton* button(const QString& text,const QString& icon = {},bool primary = false)
 {
-    auto* b = new QPushButton(text);
+    auto* b = new LobbyButton(text,primary ? LobbyButton::Kind::Primary : LobbyButton::Kind::Secondary);
+    b->setAppChrome(true);
+    b->setButtonSize(LobbyButton::Size::Medium);
+    if (!icon.isEmpty()) b->setIconName(icon);
     b->setAutoDefault(false);
     return b;
 }
@@ -101,6 +236,9 @@ QComboBox* choices(QStringList items = {})
 {
     auto* c = new QComboBox;
     c->addItems(items);
+    c->setIconSize(QSize(18,22));
+    c->setView(new QListView(c));
+    c->setCursor(Qt::PointingHandCursor);
     c->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     c->setMinimumWidth(74);
     return c;
@@ -113,6 +251,7 @@ class ReplayScreen final : public QWidget
 {
 public:
     QImage frame;
+    bool approximate = false;
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
@@ -122,6 +261,14 @@ public:
         target.moveCenter(rect().center());
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.drawImage(target,frame);
+        if (approximate)
+        {
+            const QRect badge(target.left()+8,target.top()+8,72,22);
+            p.fillRect(badge,QColor(0,0,0,190));
+            p.setPen(Qt::white);
+            p.setFont(Theme::uiFont(11,QFont::DemiBold));
+            p.drawText(badge,Qt::AlignCenter,"Preview");
+        }
     }
 };
 
@@ -130,8 +277,8 @@ public:
 class PracticeTrack final : public QWidget
 {
 public:
-    struct Game { int start, end, character; QString label; };
-    struct Mark { int frame; QColor color; };
+    struct Game { int start, end, character; QString label; QPixmap icons; };
+    struct Mark { int frame; bool opponent = false; };
     std::vector<Game> games;
     std::vector<Mark> stocks, results;
     int index = 0, current = 0;
@@ -177,6 +324,8 @@ public:
     {
         if (games.empty()) return;
         QPainter p(this);
+        const auto& t = Theme::tokens();
+        p.setFont(Theme::uiFont(12,QFont::DemiBold));
         int span = width()-10;
         const auto& g = games[current];
         auto x = [&](int at) { return 5+qRound(double(span)*(at-g.start)/std::max(1,g.end-g.start)); };
@@ -184,30 +333,38 @@ public:
         for (const auto& item : games)
         {
             int l = global(item.start), r = global(item.end+1);
-            auto color = QColor::fromHsv((item.character*137+201)%360,124, &item == &g ? 161 : 98);
+            const auto hue = QColor::fromHsv((item.character*137+201)%360,140,t.dark ? 193 : 128);
+            const auto color = Theme::mix(hue,t.panel,&item==&g ? 0.34 : 0.14);
             QRect tile(l,4,std::max(1,r-l-2),31);
             p.fillRect(tile,color);
-            p.setPen(Qt::white);
-            if (tile.width()>36)
-                p.drawText(tile.adjusted(9,0,-5,0),Qt::AlignVCenter,
-                           fontMetrics().elidedText(item.label,Qt::ElideRight,tile.width()-14));
+            p.setPen(t.ink);
+            if (tile.width()>100 && !item.icons.isNull())
+            {
+                p.drawText(tile.adjusted(10,0,0,0),Qt::AlignVCenter,item.label.section(' ',0,0));
+                p.drawPixmap(l+47,9,item.icons);
+            }
+            else if (tile.width()>32)
+                p.drawText(tile.adjusted(6,0,-2,0),Qt::AlignVCenter,
+                           p.fontMetrics().elidedText(item.label,Qt::ElideRight,tile.width()-8));
         }
         for (const auto& mark : results)
-            p.fillRect(global(mark.frame)-1,32,3,4,mark.color);
-        p.fillRect(global(index)-1,1,2,38,Qt::white);
-        p.fillRect(5,60,span,5,QColor("#35465a"));
-        p.fillRect(5,60,x(index)-5,5,QColor("#61e5c2"));
+            p.fillRect(global(mark.frame)-1,32,3,4,t.ok);
+        p.fillRect(global(index)-1,1,2,38,t.ink);
+        p.fillRect(5,60,span,5,t.line2);
+        p.fillRect(5,60,x(index)-5,5,t.accent);
         for (const auto& m : stocks)
-            if (m.frame>=g.start && m.frame<=g.end) p.fillRect(x(m.frame)-2,45,4,12,m.color);
+            if (m.frame>=g.start && m.frame<=g.end) p.fillRect(x(m.frame)-2,45,4,12,m.opponent ? t.port1 : t.port2);
         for (const auto& m : results)
-            if (m.frame>=g.start && m.frame<=g.end) p.fillRect(x(m.frame)-1,68,3,9,m.color);
-        p.fillRect(x(index)-1,43,2,39,Qt::white);
+            if (m.frame>=g.start && m.frame<=g.end) p.fillRect(x(m.frame)-1,68,3,9,t.ok);
+        p.fillRect(x(index)-1,43,2,39,t.ink);
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(Qt::NoPen);
-        p.setBrush(Qt::white);
+        p.setBrush(t.ink);
         p.drawEllipse(QPoint(x(index),62),5,5);
     }
 };
+
+PracticeDialog::~PracticeDialog() = default;
 
 PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play start, std::function<void()> halt)
     : QDialog(parent), play(std::move(start)), stop(std::move(halt))
@@ -216,38 +373,19 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
     setWindowFlags(windowFlags() | Qt::WindowMaximizeButtonHint);
     resize(1140,790);
     setObjectName("lab");
-    setStyleSheet(R"(
-        QDialog#lab { background:#101722; }
-        #lab QWidget { color:#eaf1f9; font:14px "Segoe UI"; }
-        #lab QLabel { background:transparent; padding:0; }
-        #lab QLabel[accent="true"] { color:#63e2c0; font-size:16px; font-weight:600; }
-        #lab QPushButton, #lab QComboBox {
-            background:#202d40; border:1px solid #35445b; border-radius:6px; padding:6px 10px; min-height:19px;
-        }
-        #lab QComboBox { padding-right:22px; }
-        #lab QComboBox QAbstractItemView { background:#202d40; selection-background-color:#385174; color:white; }
-        #lab QPushButton:hover, #lab QComboBox:hover { background:#30445f; border-color:#6786a5; }
-        #lab QPushButton:pressed { background:#111e2e; }
-        #lab QPushButton#primary { background:#62e5c1; border-color:#62e5c1; color:#10232b; font-weight:600; }
-        #lab QPushButton#primary:hover { background:#9ef5de; }
-        #lab QPushButton:disabled, #lab QComboBox:disabled { color:#798999; }
-        #lab QWidget#panel { background:#172232; border-radius:10px; }
-        #lab QListWidget { border:0; background:#172232; outline:0; }
-        #lab QListWidget::item { padding:8px; border-bottom:1px solid #2a374a; }
-        #lab QListWidget::item:hover { background:#223449; }
-        #lab QListWidget::item:selected { background:#254b51; color:white; border-left:3px solid #64e8c2; }
-        #lab QProgressBar { background:#243349; border:0; border-radius:4px; }
-        #lab QProgressBar::chunk { background:#62e5c1; border-radius:4px; }
-    )");
+    styled = Theme::styleKey(Theme::appIsDark());
+    setStyleSheet(practiceStyle());
+    setFont(Theme::uiFont(13));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(20,16,20,16);
     layout->setSpacing(12);
-    auto* title = new QLabel("Replay practice");
+    auto* title = new QLabel("REPLAY PRACTICE");
+    title->setFont(Theme::pixelFont(16,0.5));
     title->setProperty("accent",true);
     fileName = new QLabel;
     fileName->setTextFormat(Qt::PlainText);
     fileName->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-    openButton = button("Open recording…");
+    openButton = button("Open recording…",":/icons/white/svg/folder-open-line.svg");
     cancelButton = button("Cancel");
     cancelButton->hide();
     auto* top = row({title,fileName,cancelButton,openButton});
@@ -274,8 +412,10 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
     left->setSpacing(9);
     columns->addLayout(left,1);
     game = choices();
+    game->setIconSize(QSize(43,20));
     headline = new QLabel;
-    headline->setMinimumWidth(215);
+    headline->setMinimumWidth(190);
+    headline->setFont(Theme::uiFont(14,QFont::Bold));
     headline->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
     auto* detail = row({game,headline});
     detail->setStretch(0,1);
@@ -284,41 +424,47 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
     screen->setMinimumSize(400,220);
     left->addWidget(screen,1);
 
-    transport = button("Play");
-    transport->setFixedWidth(78);
-    auto* prev = button("−1");
-    auto* next = button("+1");
-    prev->setToolTip("Previous frame  (Left)");
-    next->setToolTip("Next frame  (Right)");
+    transport = button("Play","header-play");
+    transport->setFixedWidth(91);
+    auto* prev = button("1f","arrow-left-s-line");
+    auto* next = button("1f","arrow-right-s-line");
+    auto* backFive = button("«  5s");
+    auto* aheadFive = button("5s  »");
+    backFive->setToolTip("Back 5 seconds  (Left)");
+    aheadFive->setToolTip("Forward 5 seconds  (Right)");
+    prev->setToolTip("Previous frame  (Shift + Left)");
+    next->setToolTip("Next frame  (Shift + Right)");
     transport->setToolTip("Play or pause  (Space)");
     stamp = new QLabel;
     speed = choices({"0.25×","0.5×","1×","2×"});
     speed->setCurrentIndex(2);
     speed->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
     speed->setFixedWidth(96);
-    auto* controls = row({transport,prev,next,stamp,speed});
-    controls->setStretch(3,1);
+    auto* controls = row({transport,backFive,prev,next,aheadFive,stamp,speed});
+    controls->setStretch(5,1);
     stamp->setAlignment(Qt::AlignCenter);
     left->addLayout(controls);
     timeline = new PracticeTrack;
     left->addWidget(timeline);
-    auto* key = new QLabel("<font color='#82bdff'>● &nbsp;Your stock lost</font> &nbsp;&nbsp; "
-                           "<font color='#ff9987'>● &nbsp;Opponent stock lost</font> &nbsp;&nbsp; "
-                           "<font color='#62e5c1'>● &nbsp;Matches</font>");
-    left->addWidget(key);
+    legend = new QLabel(legendText());
+    legend->setFont(Theme::uiFont(12,QFont::Medium));
+    left->addWidget(legend);
     left->addSpacing(4);
     early = choices({"At cursor","6 frames early","15 frames early","30 frames early","60 frames early"});
     early->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
     early->setFixedWidth(183);
-    practiceButton = button("Take over");
+    practiceButton = button("Take over","gamepad-line",true);
     practiceButton->setObjectName("primary");
-    practiceButton->setMinimumHeight(28);
-    auto* action = row({new QLabel("Start control"),early,practiceButton});
+    practiceButton->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    static_cast<LobbyButton*>(practiceButton)->setButtonSize(LobbyButton::Size::Large);
+    auto* timing = new QLabel("START CONTROL");
+    timing->setFont(Theme::pixelFont(12,0.5));
+    auto* action = row({timing,early,practiceButton});
     action->setStretch(2,1);
     left->addLayout(action);
     auto* panel = new QWidget;
     panel->setObjectName("panel");
-    panel->setFixedWidth(335);
+    panel->setFixedWidth(377);
     auto* right = new QVBoxLayout(panel);
     right->setContentsMargins(15,14,15,12);
     right->setSpacing(10);
@@ -327,7 +473,8 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
     rival = choices();
     yourCharacter = choices();
     theirCharacter = choices();
-    auto* ports = row({new QLabel("You"),new QLabel("Opponent")});
+    auto* ports = row({new QLabel("YOU"),new QLabel("OPPONENT")});
+    for (int i=0;i<2;++i) ports->itemAt(i)->widget()->setFont(Theme::pixelFont(12,0.6));
     ports->setStretch(0,1);
     ports->setStretch(1,1);
     right->addLayout(ports);
@@ -335,6 +482,7 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
     right->addLayout(row({yourCharacter,theirCharacter}));
     right->addSpacing(6);
     count = new QLabel;
+    count->setFont(Theme::pixelFont(14,0.6));
     count->setProperty("accent",true);
     right->addWidget(count);
     kind = choices({"All highlights","My combos","Opponent combos","Stocks taken","Stocks lost",
@@ -345,7 +493,10 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
     right->addWidget(kind);
     right->addWidget(moveFilter);
     moments = new QListWidget;
-    moments->setUniformItemSizes(true);
+    moments->setItemDelegate(new MomentsDelegate(moments));
+    moments->setMouseTracking(true);
+    moments->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    moments->setCursor(Qt::PointingHandCursor);
     moments->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     right->addWidget(moments,1);
     body->hide();
@@ -353,6 +504,11 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
     clock->setTimerType(Qt::PreciseTimer);
     clock->setInterval(8);
     connect(clock,&QTimer::timeout,this,[this] {
+        if (preview && preview->waiting(archive->frames[cursor].record))
+        {
+            elapsed.restart();
+            return;
+        }
         fraction += elapsed.restart() * 0.015 * (1 << speed->currentIndex());
         const int step = int(fraction);
         fraction -= step;
@@ -362,18 +518,33 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
     connect(openButton,&QPushButton::clicked,this,&PracticeDialog::choose);
     connect(cancelButton,&QPushButton::clicked,this,[this] { if (worker) worker->kill(); });
     connect(transport,&QPushButton::clicked,this,&PracticeDialog::toggle);
-    timeline->jump = [this](int i) { pause(); seek(i); };
+    timeline->jump = [this](int i) {
+        pause();
+        seek(i);
+        if (auto* selected = moments->currentItem(); selected && selected->data(FrameIndex).toInt()!=cursor)
+            moments->clearSelection();
+    };
     connect(prev,&QPushButton::clicked,this,[this]{ timeline->jump(cursor-1); });
     connect(next,&QPushButton::clicked,this,[this]{ timeline->jump(cursor+1); });
+    connect(backFive,&QPushButton::clicked,this,[this]{ timeline->jump(cursor-300); });
+    connect(aheadFive,&QPushButton::clicked,this,[this]{ timeline->jump(cursor+300); });
     connect(game,&QComboBox::activated,this,[this](int i){ timeline->jump(timeline->games[i].start); });
     connect(practiceButton,&QPushButton::clicked,this,&PracticeDialog::takeOver);
-    for (auto pair : {std::make_pair(Qt::Key_Left,prev),{Qt::Key_Right,next},{Qt::Key_Space,transport}})
-        connect(new QShortcut(QKeySequence(pair.first),body),&QShortcut::activated,pair.second,&QPushButton::click);
+    auto shortcut = [body=this->body](QKeySequence key,QPushButton* button) {
+        connect(new QShortcut(key,body),&QShortcut::activated,button,&QPushButton::click);
+    };
+    shortcut(QKeySequence(Qt::Key_Left),backFive);
+    shortcut(QKeySequence(Qt::Key_Right),aheadFive);
+    shortcut(QKeySequence(Qt::SHIFT | Qt::Key_Left),prev);
+    shortcut(QKeySequence(Qt::SHIFT | Qt::Key_Right),next);
+    shortcut(QKeySequence(Qt::Key_Comma),prev);
+    shortcut(QKeySequence(Qt::Key_Period),next);
+    shortcut(QKeySequence(Qt::Key_Space),transport);
     connect(moments,&QListWidget::currentRowChanged,this,[this](int row) {
-        if (row>=0 && !updating) timeline->jump(moments->item(row)->data(Qt::UserRole).toInt());
+        if (row>=0 && !updating) timeline->jump(moments->item(row)->data(FrameIndex).toInt());
     });
     connect(moments,&QListWidget::itemClicked,this,[this](QListWidgetItem* item) {
-        timeline->jump(item->data(Qt::UserRole).toInt());
+        timeline->jump(item->data(FrameIndex).toInt());
     });
     for (auto* who : {you,rival})
         connect(who,&QComboBox::activated,this,[this,who](int) {
@@ -397,6 +568,18 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
         if (selected.isEmpty()) choose();
         else openRecording(selected);
     });
+}
+
+void PracticeDialog::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    if (event->type()!=QEvent::PaletteChange && event->type()!=QEvent::ApplicationPaletteChange) return;
+    const int key = Theme::styleKey(Theme::appIsDark());
+    if (styled==key) return;
+    styled = key;
+    setStyleSheet(practiceStyle());
+    if (legend) legend->setText(legendText());
+    if (archive && !timeline->games.empty()) seek(cursor);
 }
 
 void PracticeDialog::report(const QString& error)
@@ -444,7 +627,12 @@ void PracticeDialog::openRecording(const QString& path)
         return report("Cannot read this recording. Select a KREC up to 64 MiB.");
     const auto raw = file.readAll();
     const auto key = QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toHex().left(12);
-    const auto target = QDir(library()).filePath(info.completeBaseName()+"-"+key+".rmgr");
+    auto target = QDir(library()).filePath(info.completeBaseName()+"-"+key+".rmgr");
+    // Keep an old full-video export intact. KREC entry points now prefer
+    // the compact conversion, including when upgrading an existing install.
+    QFile prior(target);
+    if (prior.open(QIODevice::ReadOnly) && prior.read(8)==QByteArray("RMGR\x80" "LAB",8))
+        target = QDir(library()).filePath(info.completeBaseName()+"-compact-"+key+".rmgr");
     if (QFile::exists(target))
     {
         if (!data->open(target,reason) || data->inputs!=raw)
@@ -507,7 +695,22 @@ void PracticeDialog::convert(const QString& source, const QString& target, const
 
 void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& path)
 {
+    preview.reset();
     archive = std::move(data);
+    auto* window = qobject_cast<UserInterface::MainWindow*>(parentWidget()->parentWidget());
+    if (window && archive->compact())
+    {
+        const auto rom = window->ResolvePracticeRom({},archive->digest());
+        if (!rom.isEmpty())
+        {
+            preview = std::make_unique<PracticePreview>(archive->path(),rom);
+            preview->ready = [this](int record) {
+                if (archive->frames[cursor].record==record) updatePicture();
+            };
+            preview->failed = [this] { report("Full playback unavailable. Showing one-second previews."); };
+        }
+        else report("Showing one-second previews. Add the matching ROM for full playback and takeover.");
+    }
     auto label = QFileInfo(path).completeBaseName();
     label.remove(QRegularExpression("-[0-9a-f]{12}$"));
     fileName->setText(label);
@@ -550,16 +753,30 @@ void PracticeDialog::indexGames()
         if (i) games.back().end = i-1;
         const QString label = QString("G%1    %2  vs  %3").arg(f.game)
             .arg(fighter(p.present ? p.character : -1),fighter(o.present ? o.character : -1));
-        games.push_back({i,int(frames.size())-1,o.character,label});
-        game->addItem(label);
+        auto icons = matchup(archive->stock(f.game,player()),archive->stock(f.game,opponent()));
+        games.push_back({i,int(frames.size())-1,o.character,label,icons});
+        game->addItem(QIcon(icons),label);
     }
-    auto fill = [](QComboBox* c,const std::set<int>& ids) {
+    auto fill = [&](QComboBox* c,const std::set<int>& ids,int port) {
         c->clear();
         c->addItem("All fighters",-1);
-        for (int id : ids) c->addItem(fighter(id),id);
+        for (int id : ids)
+        {
+            QPixmap icon;
+            for (const auto& g : games)
+            {
+                const auto& f = frames[g.start];
+                if (f.ports[port].present && f.ports[port].character==id)
+                {
+                    icon = portrait(archive->stock(f.game,port));
+                    break;
+                }
+            }
+            c->addItem(QIcon(icon),fighter(id),id);
+        }
     };
-    fill(yourCharacter,mine);
-    fill(theirCharacter,theirs);
+    fill(yourCharacter,mine,player());
+    fill(theirCharacter,theirs,opponent());
     seek(cursor);
     search();
 }
@@ -573,6 +790,7 @@ void PracticeDialog::search()
     moveFilter->setVisible(byMove);
     updating = true;
     moments->clear();
+    headers.clear();
     timeline->stocks.clear();
     timeline->results.clear();
     struct Entry { int index; QString title; };
@@ -592,7 +810,7 @@ void PracticeDialog::search()
         uint32_t peak = 0;
         auto endCombo = [&] {
             if (start>=0 && peak>=2 && (filter==Highlights || filter==(ours ? Combos : Against)))
-                add(start,QString("%1   ·   %2 hits").arg(ours ? "My combo" : "Opponent combo").arg(peak));
+                add(start,QString("%1 · %2 hits").arg(ours ? "My combo" : "Their combo").arg(peak));
             peak = 0;
             start = -1;
         };
@@ -607,7 +825,7 @@ void PracticeDialog::search()
             }
             if (b.stocks<a.stocks)
             {
-                timeline->stocks.push_back({i,QColor(ours ? "#ff9987" : "#82bdff")});
+                timeline->stocks.push_back({i,ours});
                 if (filter==Highlights || filter==(ours ? Taken : Lost))
                     add(i,ours ? "Stock taken" : "Stock lost");
             }
@@ -656,24 +874,57 @@ void PracticeDialog::search()
         }
     }
     std::stable_sort(found.begin(),found.end(),[](auto& a,auto& b){return a.index<b.index;});
+    int section = -1;
     for (const auto& entry : found)
     {
         const auto& f = frames[entry.index];
         const auto& g = timeline->games[timeline->gameAt(entry.index)];
-        auto* item = new QListWidgetItem(QString("%1    %2\nG%3    %4  vs  %5")
-            .arg(timecode(entry.index-g.start),entry.title).arg(f.game)
-            .arg(fighter(f.ports[me].character),fighter(f.ports[them].character)),moments);
-        item->setData(Qt::UserRole,entry.index);
-        timeline->results.push_back({entry.index,QColor("#62e5c1")});
+        if (section!=f.game)
+        {
+            section = f.game;
+            headers.insert(section,moments->count());
+            auto* header = new QListWidgetItem(QString("GAME %1").arg(section),moments);
+            header->setFlags(Qt::ItemIsEnabled);
+            header->setData(Header,true);
+            header->setData(FrameIndex,g.start);
+            header->setData(FirstName,fighter(f.ports[me].character));
+            header->setData(SecondName,fighter(f.ports[them].character));
+            header->setData(FirstStock,portrait(archive->stock(section,me),3));
+            header->setData(SecondStock,portrait(archive->stock(section,them),3));
+            header->setToolTip(g.label);
+        }
+        auto* item = new QListWidgetItem(entry.title,moments);
+        item->setData(FrameIndex,entry.index);
+        item->setData(Time,timecode(entry.index-g.start));
+        const auto pct = QString("%1%   %2%").arg(f.ports[me].damage).arg(f.ports[them].damage);
+        item->setData(Percent,QString::number(f.ports[me].damage)+"%");
+        item->setData(OtherPercent,QString::number(f.ports[them].damage)+"%");
+        item->setData(Qt::AccessibleTextRole,entry.title+"  "+timecode(entry.index-g.start)+"  "+pct);
+        timeline->results.push_back({entry.index});
     }
+    if (headers.contains(frames[cursor].game))
+        moments->scrollToItem(moments->item(headers.value(frames[cursor].game)),QAbstractItemView::PositionAtTop);
     updating = false;
-    count->setText(found.empty() ? "No matching moments" : QString("Moments    %1").arg(found.size()));
+    count->setText(found.empty() ? "No matching moments" : QString("MOMENTS    %1").arg(found.size()));
     timeline->update();
+}
+
+void PracticeDialog::updatePicture()
+{
+    const auto& g = timeline->games[timeline->current];
+    const auto& frames = archive->frames;
+    QImage image;
+    if (preview) image = preview->image(frames[cursor].record,frames[g.start].record,
+                                       frames[g.end].record,clock->isActive());
+    screen->approximate = archive->compact() && image.isNull();
+    screen->frame = image.isNull() ? archive->image(cursor) : image;
+    screen->update();
 }
 
 void PracticeDialog::seek(int i)
 {
     const auto& frames = archive->frames;
+    const int oldGame = timeline->current;
     cursor = std::clamp(i,0,int(frames.size())-1);
     timeline->current = timeline->gameAt(cursor);
     timeline->index = cursor;
@@ -681,12 +932,35 @@ void PracticeDialog::seek(int i)
     game->setCurrentIndex(timeline->current);
     auto& g = timeline->games[timeline->current];
     const auto& f = frames[cursor];
-    screen->frame = archive->image(cursor);
-    screen->update();
+    if (oldGame!=timeline->current && headers.contains(f.game))
+    {
+        auto* item = moments->currentItem();
+        if (!item || item->data(FrameIndex).toInt()!=cursor)
+            moments->scrollToItem(moments->item(headers.value(f.game)),QAbstractItemView::PositionAtTop);
+    }
+    updatePicture();
     const auto& p = f.ports[player()];
     const auto& o = f.ports[opponent()];
-    headline->setText(QString("%1   %2%      ·      %3   %4%").arg(fighter(p.character)).arg(p.damage)
-                      .arg(fighter(o.character)).arg(o.damage));
+    const auto myStock = portrait(archive->stock(f.game,player()),3);
+    const auto theirStock = portrait(archive->stock(f.game,opponent()),3);
+    if (myStock.isNull() || theirStock.isNull())
+        headline->setText(QString("%1   %2%      ·      %3   %4%").arg(fighter(p.character)).arg(p.damage)
+                          .arg(fighter(o.character)).arg(o.damage));
+    else
+    {
+        QPixmap hud(QSize(190,32)*devicePixelRatioF());
+        hud.setDevicePixelRatio(devicePixelRatioF());
+        hud.fill(Qt::transparent);
+        QPainter paint(&hud);
+        paint.setFont(Theme::uiFont(16,QFont::Bold));
+        paint.setPen(Theme::tokens().ink);
+        paint.drawPixmap(3,1,myStock);
+        paint.drawPixmap(104,1,theirStock);
+        paint.drawText(QRect(34,0,60,32),Qt::AlignVCenter,QString::number(p.damage)+"%");
+        paint.drawText(QRect(135,0,55,32),Qt::AlignVCenter,QString::number(o.damage)+"%");
+        paint.end();
+        headline->setPixmap(hud);
+    }
     stamp->setText(QString("%1  /  %2     ·     Frame %3").arg(timecode(cursor-g.start),
                     timecode(g.end-g.start+1)).arg(f.number+1));
     practiceButton->setEnabled(training || (p.present && p.human && o.present && o.human));
@@ -696,6 +970,7 @@ void PracticeDialog::pause()
 {
     clock->stop();
     transport->setText("Play");
+    static_cast<LobbyButton*>(transport)->setIconName("header-play");
 }
 
 void PracticeDialog::toggle()
@@ -706,7 +981,9 @@ void PracticeDialog::toggle()
     fraction = 0;
     elapsed.start();
     clock->start();
+    updatePicture();
     transport->setText("Pause");
+    static_cast<LobbyButton*>(transport)->setIconName("header-pause");
 }
 
 void PracticeDialog::takeOver()

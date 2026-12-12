@@ -376,6 +376,9 @@ int main(int argc, char **argv)
     QCommandLineOption exportPractice("export-practice", "Create a practice replay");
     exportPractice.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(exportPractice);
+    QCommandLineOption practicePreview("practice-preview", "Internal replay renderer", "pipe");
+    practicePreview.setFlags(QCommandLineOption::HiddenFromHelp);
+    parser.addOption(practicePreview);
     parser.addOption(exportKrecOption);
     parser.addOption(exportRomOption);
     parser.addOption(exportOutputOption);

@@ -2,21 +2,26 @@
 #include <RMG-Core/Practice/Session.hpp>
 #include <QFile>
 #include <QImage>
+#include <QHash>
 #include <filesystem>
 
 namespace KailleraExport
 {
 class EmulatorProxy;
+class PracticeArchive;
 struct KrecData;
 bool ExportPractice(EmulatorProxy&, const KrecData&, const std::filesystem::path& source,
                     const std::filesystem::path& rom, const std::filesystem::path& destination,
-                    std::string* error);
+                    std::string* error, const QString& pipe, const PracticeArchive* preview);
 
 class PracticeArchive
 {
 public:
     bool open(const QString& path, QString& error);
     QImage image(int index);
+    QImage stock(int game, int port) const { return icons.value(game*4+port); }
+    QString path() const { return file.fileName(); }
+    bool compact() const { return sparse; }
     void resumePoint(practice::Drill& drill) const;
     practice::Timeline frames;
     QByteArray inputs;
@@ -24,6 +29,8 @@ public:
     int localPort() const;
     QString name(int port) const;
 private:
+    bool sparse = false;
+    QHash<int,QImage> icons;
     QFile file;
     QByteArray romHash;
     std::vector<qint64> offsets;
