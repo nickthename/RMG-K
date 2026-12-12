@@ -68,6 +68,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     Q_OBJECT
 
   public:
+    void OpenPractice(const QString& path);
     MainWindow(void);
     ~MainWindow(void);
 
@@ -75,6 +76,8 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void OpenROM(QString file, QString disk, bool fullscreen, bool quitAfterEmulation, int stateSlot);
 #ifdef NETPLAY
     QString ResolveKailleraRomByName(QString gameName);
+    QString ResolvePracticeRom(const QString& gameName, const QString& digest = {});
+    void SetPracticeRom(const QString& path) { practiceRom = path; }
     // Makes this a live replay viewer window (--stream-viewer): it plays the
     // one stream the main window sends down the named pipe, with a window
     // stripped to watching. Call before Init.
@@ -82,6 +85,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 #endif
 
   private:
+    QString practiceRom;
     void setDebugReplayStatusMessage(const std::string& message);
     void startVerifyDebugReplay(bool withGraphics, bool stress = false);
 

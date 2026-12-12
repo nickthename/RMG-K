@@ -877,29 +877,7 @@ void KailleraPlaybackDialog::setupUI()
     auto* practiceButton = makePlaybackButton(tr("Practice"), LobbyButton::Kind::Secondary, {}, this);
     bottomLayout->addWidget(practiceButton);
     connect(practiceButton, &QPushButton::clicked, this, [this] {
-        if (m_playbackWasActive || m_restartSeekTarget >= 0 || n02::isPlaybackActive() || emulationAlive())
-        {
-            QMessageBox::information(this, tr("Replay practice"), tr("Stop playback before opening practice."));
-            return;
-        }
-        auto* dialog = new PracticeDialog(this, getSelectedRecordingPath(),
-            [this](const QString& path, const practice::Drill* drill) {
-                if (emulationAlive() || n02::isPlaybackActive() || m_playbackWasActive) return false;
-                m_seekTarget = -1;
-                m_seekPause = false;
-                startPlayback(path);
-                if (!m_playbackWasActive) return false;
-                if (practice::queue(drill)) return true;
-                stopPlayback(false);
-                return false;
-            }, [this] { stopPlayback(false); });
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        // Keep the playback timer alive while preventing concurrent seeks.
-        // The separate game window remains available to the player.
-        setEnabled(false);
-        dialog->setEnabled(true);
-        connect(dialog, &QDialog::finished, this, [this] { setEnabled(true); });
-        dialog->show();
+        openPractice(getSelectedRecordingPath());
     });
     bottomLayout->addStretch();
     bottomLayout->addWidget(m_btnOpenFolder);
@@ -912,6 +890,38 @@ void KailleraPlaybackDialog::setupUI()
     populatePlaybackList();
     updatePlaybackControls();
     refreshBookmarks();
+}
+
+void KailleraPlaybackDialog::openPractice(const QString& path)
+{
+    if (m_playbackWasActive || m_restartSeekTarget >= 0 || n02::isPlaybackActive() || emulationAlive())
+    {
+        QMessageBox::information(this, tr("Replay practice"), tr("Stop playback before opening practice."));
+        return;
+    }
+    auto* dialog = new PracticeDialog(this, path,
+        [this](const QByteArray& inputs, const practice::Drill* drill) {
+            if (emulationAlive() || n02::isPlaybackActive() || m_playbackWasActive) return false;
+            m_seekTarget = -1;
+            m_seekPause = false;
+            n02::activateMode(2);
+            if (!n02::playbackLoadData(inputs.constData(), int(inputs.size()))) return false;
+            m_activeRecordingPath.clear();
+            m_playbackWasActive = true;
+            m_isPaused = m_speedApplied = false;
+            m_playbackTotal = n02::playbackGetTotalFrames();
+            updatePlaybackControls();
+            if (practice::queue(drill)) return true;
+            stopPlayback(false);
+            return false;
+        }, [this] { stopPlayback(false); });
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    // Keep the playback timer alive while preventing concurrent seeks.
+    // The separate game window remains available to the player.
+    setEnabled(false);
+    dialog->setEnabled(true);
+    connect(dialog, &QDialog::finished, this, [this] { setEnabled(true); });
+    dialog->show();
 }
 
 int KailleraPlaybackDialog::rowForRecording(const QString& krecPath) const

@@ -1,52 +1,40 @@
 # Replay practice for Smash 64
 
-Open **Replays → Practice** while no game is running. Practice works offline with recorded VS matches. Live netplay and spectator streams keep their normal controller paths.
+Open **Replays**, select a KREC and click **Practice**. The first visit converts the recording. Return to the same entry to reuse the result. **Open recording…** also accepts a practice RMGR directly, including one copied from another machine. The command line equivalent is `RMG-K --practice "file.rmgr"`.
 
-## Start a drill
+Add the matching .z64 to the ROM browser before converting or taking over. The mapped builds are Smash Remix 2.0.1, US and Japanese Smash 64, and US 19XX TE 1.6. The viewer can browse converted files without a ROM. Conversion depends on the original recording playing in sync.
 
-1. Select a session in Replays and click **Scan selected replay**, or use **Open replay…** to pick a `.krec` or `.rmgr` file. Scanning a session fast-forwards the emulator once and indexes all the games it finds.
-2. In **Find situations**, set **Play as** to your recorded port and choose your opponent. Pick a situation, adjust the filters, then select a row. Both ports must be recorded human players for takeover.
-3. Choose **Opponent defense**. Each setting starts at **Recorded**, so you can vary just the behavior you want to work on.
-4. Set **Take over early** to how many frames before the selected moment you want control. **Lead-in** adds recorded frames before that handoff. With a 45-frame lead-in and takeover 18 frames early, each attempt starts 63 frames before the event. The lead-in is shortened near the beginning of a game.
-5. Click **Start practice**. Once the emulator reaches the checkpoint, controller 1 drives your chosen fighter after the lead-in. Other ports keep playing the recording. The loop runs for the specified number of seconds after the event, assuming 60 frames per second.
-6. Press **D-pad down** on controller 1 or click **Retry** to start the loop over. Holding the button counts once. Click **Stop** to change the defense or pick another result.
+## Find a situation
 
-**Save task…** stores the search, selected situation, timing, defense and original file paths in `practice-tasks.json` in the RMG-K user data directory. Pick the task and click **Load task** to return to it. Keep the source recordings at their original paths. A later session rescans the recording to reconstruct the checkpoint. Deleting a task leaves the recordings alone.
+- **You** defaults to the local port from the recording. Pick the two ports of interest. The two fighter filters apply across games, so you can isolate matches against one character.
+- The upper strip shows the entire session, split by game and colored by opponent. The game selector lists every matchup. The lower strip zooms into the current game. Stock losses appear above it and search results below.
+- Select a moment to jump to it. Try **My combos**, **Hits landed** with a move filter, or **Opponent missed techs**. The combo list tracks the victim's in-game combo counter. Hits use damage and nearby attack animations. Treat attribution as approximate, especially with items, projectiles or more than two fighters.
+- Drag either strip, press Space to play or pause, or use Left and Right to step one frame. Time and frame numbers are relative to the current game. Only sampled VS gameplay is included. The preview is silent.
 
-## Searches to try
+## Take over
 
-| Goal | Find situations | Opponent defense |
-| --- | --- | --- |
-| Work on finishing a stock | Hit landed · choose any move · They survived · 180 frames | Smash DI away, then Jump |
-| Vary a missed chase | They teched · Tech right | Set Tech 1 to Random and enable rerolls |
-| Improve shield pressure | Hit their shield · Forward air | Keep the recorded response or take over earlier to change your spacing |
-| Practice escaping a sequence | Hit taken · choose the opponent's move | Leave them on Recorded and control your own escape |
-| Revisit a moment by hand | Specific match frame · enter its frame number | Choose any settings |
+Set **Start control** to the cursor or a few frames earlier, then click **Take over**. Up to 45 frames of recorded play lead into each attempt. Physical controller 1 takes over your chosen port. Both selected slots must be human. The other ports follow the original inputs. The default loop lasts four seconds after handoff.
 
-You can also search move starts, grabs, missed techs, ledge grabs, landings, combo ends and stock losses. **Custom action ID** accepts hexadecimal action IDs, useful for character-specific moves. Frame numbers are relative to each game. Filters for damage and hit count refer to the other fighter. At a combo end the hit count comes from the frame before the counter cleared.
+| Controller 1 | Action |
+| --- | --- |
+| Start | Open opponent defense |
+| D-pad or stick | Move up or down and change values left or right |
+| A or Start | Apply and retry, or select Return to viewer |
+| B | Cancel edits |
+| D-pad down outside menu | Retry immediately |
 
-**They survived** means the opponent kept their stock through the entire chosen window. **KO +42f** means a stock loss or death animation was observed 42 frames after the event. A recording that ends early without a KO is **Incomplete**. **First response** reports the first observed tech or missed tech in the window. These filters describe what happened, without deciding whether a follow-up was guaranteed. The format lacks an attacker ID, so hit searches infer contact from damage and the attack animation. Projectiles, items, trades and extra players can produce missed or misattributed hits.
+The drill keeps running behind the menu. Choose tech direction, DI, response after hitstun, randomization and loop length. These are controller inputs, so timing and the game state determine whether an action succeeds. Select **Return to viewer** in the menu or press Escape to go back to the timeline. The emulator draws this menu over the game. No patched ROM is needed.
 
-## Defense settings
+## Files and tradeoffs
 
-- **DI** can preserve recorded inputs, center the stick, use smash or slide DI, or randomize between those two. Pick the direction and strength, and set the first hit where DI should begin. Strength changes the interval between stick transitions during hitlag.
-- **Tech 1** through **Tech 5+** specify successive landings. The last setting repeats. Left and right are stage directions. Forward and backward follow the fighter's facing. **Random** uses the four relative weights. For equal chances of each successful tech and no misses, use 1, 1, 1, 0. All zeroes produce a miss. Disable **Reroll on each retry** for a repeatable random sequence.
-- **Act out of combo** attempts a jump, an aerial, a special, fast fall, shield, jab or tilt as hitstun ends. Neutral holds no inputs. Ground moves wait for a grounded opportunity and aerials require the fighter to be airborne. A custom tech takes priority during tumble.
-- These LabRat-inspired options send controller inputs. A buffered button, hitlag timing or a character's action rules can change the result. Selecting a tech situation automatically allows at least 18 frames of early takeover. Increase that value if the recorded tech was already buffered or a hit happened earlier.
+The prototype writes a private multi-game RMGR revision to `Data/Practice` in a portable install. It has no dependency on a separate KREC after conversion. It is incompatible with the existing RMGR web viewer and single-game drafts. A recording includes the original input stream and setup data, including any embedded chat, player names and save data. Consider those contents before sharing.
 
-## Recording support
+The eight-byte signature is `RMGR 80 LAB` with 80 denoting a single hex byte. It precedes a 16-byte ROM MD5, a 32-bit compressed length, the qCompress-encoded original recording, individually seekable 320×240 JPEG frames, a qCompress-encoded frame index, its 32-bit compressed length and a 32-bit frame count. Numeric fields use little endian except the standard qCompress wrapper. Each index entry contains a 64-bit picture offset, input cursor, game number, game frame, stage and four fighter samples. See `PracticeArchive.cpp` for the field order. Files can be large. A measured 27,682-frame session used 494 MiB.
 
-- A **.krec** works on its own for search and practice. Use the same ROM and settings that reproduce the session in normal playback. The memory reader recognizes Remix 2.0.1, US and Japanese Smash 64, and US 19XX TE 1.6 by MD5. Use the accompanying emulator core for checkpoints.
-- A **.rmgr** match can be searched and bookmarked without a ROM. The importer reads the Smash 64 state stream in [RMGR v6](RMGR_SPEC.md) and also handles the v5 prototype layout used by rmgr-viewer. It skips countdown frames and ignores embedded cheats and saves.
-- For takeover from an imported match, click **Pair .krec…** and choose its original session. RMGR stores fighter state and processed inputs but lacks a full emulator checkpoint. This implementation uses normal session playback to recreate that state. It requires a unique match of 12–31 consecutive samples for both fighters and verifies their positions again at the checkpoint. If pairing fails, scan the session directly.
-- Scans are limited to 360,000 ongoing frames. The importer limits both file and decompressed data to 128 MiB. The checkpoint stays in memory for the active drill.
+The game samples support browsing and verification. Exact continuation still requires the emulator. The conversion worker also writes disposable local checkpoints under `Cache/Practice` roughly every 30 seconds. Only this installation's cache is read for acceleration. Without it, the emulator seeks from the embedded inputs. Retry uses a separate in-memory snapshot. The game checks both fighters against the index before handing off. Practice never runs in live netplay or a spectator stream.
 
-The memory readers in `Source/RMG-Core/Replay` come from hopskipnfall's [RMGR recorder PR #310](https://github.com/Jay-Day/RMG-K/pull/310) at `06fd41a9`. The defense controls draw on [LabRat](https://github.com/nickthename/smashremix/tree/labrat). Practice implements them in the emulator and does not require a LabRat ROM.
+The memory readers come from [RMGR recorder PR #310](https://github.com/Jay-Day/RMG-K/pull/310) at `06fd41a9`. The defense options draw on [LabRat](https://github.com/nickthename/smashremix/tree/labrat).
 
 ## Checks
 
-Run `Tests/Practice/run.sh` with a C++20 compiler and zlib. Pass optional `.rmgr` paths to parse additional matches and print sample search counts.
-
-After a Linux release build installed into `Bin/Release`, run `Tests/Practice/integration.sh`. It executes a small original counter program in the bundled core and checks two checkpoint restores. A second test runs the practice session code against a generated two-player KREC and simulated fighter memory, including input handoff, retries, a mismatched checkpoint and stream exclusion.
-
-For a game-level check, use a known two-player recording that syncs from boot. First leave defense on Recorded and verify the lead-in and takeover with each port. Then select a tech, set Left and Right separately, and compare the landings. Repeat with randomized weights and a fixed seed. Check the first legal action and DI timing with frame advance. Finally stop practice and play the same recording normally to check that the recorded inputs are unchanged.
+Run `Tests/Practice/run.sh` for search, legacy RMGR parsing and defense. After a Linux release build, `Tests/Practice/integration.sh` checks rollback and the session state machine with a simulated match. For a manual check, convert a known recording, reopen the RMGR, jump to a later game, take over each side, change defense with Start, retry, return and pick another moment.

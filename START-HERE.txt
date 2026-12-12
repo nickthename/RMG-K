@@ -41,12 +41,11 @@ SDL 3 and Qt 6 with WebSockets, SVG and LinguistTools. In the extracted folder r
 Practice your first tech chase
 ------------------------------
 Add your matching ROM to the emulator's ROM browser and refresh it.
-Open Replays > Practice > Open replay and use one of the scripted recordings.
+Select a recording in Replays and click Practice. Or open Practice and use
+Open recording to convert Examples/remix-tech-right.krec (Remix 2.0.1) or
+Examples/us-tech-right.krec (US Smash 64).
 
-  Examples/remix-tech-right.krec    Smash Remix 2.0.1, frame 208
-  Examples/us-tech-right.krec       Original US Smash 64, frame 211
-
-Choose P1 versus P2. Set Situation to They teched and First response to Tech
-right. Select the result and switch to Opponent defense. Set Tech 1 to Random,
-leave Reroll on each retry checked, and click Start practice. Controller 1
-takes over P1. D-pad down retries. See docs/ReplayPractice.md for more options.
+Choose P1 versus P2, select Opponent techs, then click a result. Set control
+to start 30 frames early and click Take over. Controller 1 drives P1. Press
+Start for opponent defense, change Tech to Random and press A to retry.
+D-pad down retries immediately. See docs/ReplayPractice.md for details.

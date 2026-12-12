@@ -28,6 +28,8 @@
 #include "Dialog/Netplay/NetplaySessionDialog.hpp"
 #include "KailleraUIBridge.hpp"
 #include "Dialog/Kaillera/KailleraPlaybackDialog.hpp"
+#include <RMG-Core/Practice/Session.hpp>
+#include <QCryptographicHash>
 #include "StreamViewer/StreamViewerClient.hpp"
 #include "n02_client.h"
 #include "kailleraclient.h"
@@ -4759,6 +4761,14 @@ void MainWindow::cleanupLobbySpectateSession()
 }
 #endif // NETPLAY
 
+void MainWindow::OpenPractice(const QString& path)
+{
+#ifdef NETPLAY
+    on_Action_Playback();
+    if (auto* dialog = findChild<KailleraPlaybackDialog*>()) dialog->openPractice(path);
+#endif
+}
+
 void MainWindow::on_Action_Playback(void)
 {
 #ifdef NETPLAY
@@ -5293,6 +5303,11 @@ void MainWindow::on_Kaillera_GameStarted(QString gameName, int playerNum, int to
     QString romFile = (this->ui_SpectateActive && !this->ui_SpectateRomFile.isEmpty())
         ? this->ui_SpectateRomFile
         : this->findRomByName(gameName);
+    if (CoreIsKailleraPlaybackMode() && !practiceRom.isEmpty())
+    {
+        romFile = practiceRom;
+        practiceRom.clear();
+    }
     if (romFile.isEmpty())
     {
         const QString notFound = "Could not find ROM: " + gameName +
@@ -6020,6 +6035,48 @@ void MainWindow::showLagReportOverlay(bool wholeMatch)
 #endif // NETPLAY
 
 #ifdef NETPLAY
+QString MainWindow::ResolvePracticeRom(const QString& gameName, const QString& digest)
+{
+    const auto roms = ui_Widget_RomBrowser->GetModelData();
+    const auto first = digest.isEmpty() ? findRomByName(gameName) : QString();
+    const auto name = QString::fromStdString(roms.value(first).GoodName);
+    for (auto it = roms.begin(); it != roms.end(); ++it)
+    {
+        if (int(practice::identify(it->MD5)) == 0) continue;
+        if (!digest.isEmpty() ? !QString::fromStdString(it->MD5).compare(digest,Qt::CaseInsensitive)
+            : (it.key() == first || (!name.isEmpty() && name == QString::fromStdString(it->GoodName))))
+            return it.key();
+    }
+    // The ROM browser may still be indexing at startup. Check cartridge
+    // headers before hashing so unrelated games are never read in full.
+    QDir folder(QString::fromStdString(CoreSettingsGetStringValue(SettingsID::RomBrowser_Directory)));
+    for (const auto& item : folder.entryInfoList({"*.z64"},QDir::Files))
+    {
+        QFile file(item.absoluteFilePath());
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        const auto header = file.peek(64);
+        if (header.size()!=64) continue;
+        const auto title = QString::fromLatin1(header.mid(32,20).split('\0').first()).trimmed();
+        if (!title.contains("Smash",Qt::CaseInsensitive) && !title.contains("19XX",Qt::CaseInsensitive)
+            && !title.contains("Dairantou",Qt::CaseInsensitive)) continue;
+        if (digest.isEmpty())
+        {
+            auto normalized = [](QString name) {
+                return name.remove(QRegularExpression("[^a-zA-Z0-9]")).toLower();
+            };
+            const auto expected = normalized(gameName);
+            if (expected.isEmpty() || (normalized(item.completeBaseName()) != expected &&
+                normalized(title) != expected)) continue;
+        }
+        QCryptographicHash hash(QCryptographicHash::Md5);
+        if (!hash.addData(&file)) continue;
+        const auto id = hash.result().toHex();
+        if (int(practice::identify(id.toStdString())) && (digest.isEmpty() || digest==QString::fromLatin1(id)))
+            return item.absoluteFilePath();
+    }
+    return {};
+}
+
 QString MainWindow::ResolveKailleraRomByName(QString gameName)
 {
     return this->findRomByName(gameName);

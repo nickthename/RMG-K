@@ -180,6 +180,7 @@ if (NETPLAY)
         UserInterface/Widget/Netplay/CreateNetplaySessionEmptyWidget.ui
         Utilities/KailleraExport/ChatOverlay.cpp
         Utilities/KailleraExport/KrecParser.cpp
+        Utilities/KailleraExport/PracticeArchive.cpp
         Utilities/KailleraExport/KrecMp4Export.cpp
         Utilities/KailleraExport/EmulatorProxy.cpp
         Utilities/KailleraExport/PifReplay.cpp

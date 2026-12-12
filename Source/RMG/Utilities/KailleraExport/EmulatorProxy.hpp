@@ -299,6 +299,7 @@ public:
     void stop();
     void readScreen(void* destination, int* width, int* height);
     void shutdown();
+    m64p_dynlib_handle getCoreHandle() const { return m_CoreHandle; }
     m64p_dynlib_handle getAudioPluginHandle() const;
 
     using CoreDoCommandFn = m64p_error (*)(m64p_command, int, void*);

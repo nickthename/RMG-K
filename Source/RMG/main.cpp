@@ -15,6 +15,7 @@
 #include <UserInterface/StreamViewer/StreamViewerProtocol.hpp>
 #endif
 
+#include <QTimer>
 #include <QCommandLineParser>
 #include <QApplication>
 #include <QFile>
@@ -368,6 +369,13 @@ int main(int argc, char **argv)
 #ifdef SCRIPTING_ENABLED
     parser.addOption(scriptOption);
 #endif
+#ifdef NETPLAY
+    QCommandLineOption practiceFile("practice", "Open a recording in replay practice", "file");
+    parser.addOption(practiceFile);
+#endif
+    QCommandLineOption exportPractice("export-practice", "Create a practice replay");
+    exportPractice.setFlags(QCommandLineOption::HiddenFromHelp);
+    parser.addOption(exportPractice);
     parser.addOption(exportKrecOption);
     parser.addOption(exportRomOption);
     parser.addOption(exportOutputOption);
@@ -496,6 +504,10 @@ int main(int argc, char **argv)
 
             // show window
             window.show();
+#ifdef NETPLAY
+            if (parser.isSet(practiceFile) && args.empty() && !streamViewer)
+                QTimer::singleShot(0, &window, [&] { window.OpenPractice(parser.value(practiceFile)); });
+#endif
 
             exitCode = app.exec();
             l_ForwardQtMessages = false;

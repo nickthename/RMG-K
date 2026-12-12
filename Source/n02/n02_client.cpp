@@ -982,29 +982,27 @@ static bool player_RecordingEnabled() {
     return false;
 }
 
-static bool player_play(const char* fn) {
+static bool player_play(const char* fn, const char* data = nullptr, int size = 0) {
     std::lock_guard<std::recursive_mutex> lock(playbackMutex);
-    if (fn == nullptr)
-        return false;
-
-    std::filesystem::path playbackPath = pathFromUtf8String(fn);
-    std::ifstream file(playbackPath, std::ios::binary | std::ios::ate);
-    if (!file.is_open())
-        return false;
-
-    std::streamsize len = file.tellg();
-    file.seekg(0, std::ios::beg);
-
-    if (len < 272) {
-        file.close();
-        return false;
-    }
-
     PlayBackBufferC& pb = PlayBackBuffer;
-    pb.reset_all();
-    pb.data.resize((size_t)len);
-    file.read(pb.data.data(), len);
-    file.close();
+    if (data) {
+        if (size < 272 || player_playing) return false;
+        pb.reset_all();
+        pb.data.assign(data, data + size);
+    } else {
+        if (!fn) return false;
+        std::ifstream file(pathFromUtf8String(fn), std::ios::binary | std::ios::ate);
+        if (!file.is_open()) return false;
+        std::streamsize len = file.tellg();
+        if (len < 272) return false;
+        file.seekg(0, std::ios::beg);
+        pb.reset_all();
+        pb.data.resize((size_t)len);
+        if (!file.read(pb.data.data(), len)) {
+            pb.reset_all();
+            return false;
+        }
+    }
 
     if (!parsePlaybackHeader()) {
         pb.reset_all();
@@ -1501,6 +1499,10 @@ void setUICallbacks(const UICallbacks& callbacks) {
 
 UICallbacks& getUICallbacks() {
     return s_uiCallbacks;
+}
+
+bool playbackLoadData(const char* data, int size) {
+    return player_play(nullptr, data, size);
 }
 
 bool playbackLoad(const char* filename) {

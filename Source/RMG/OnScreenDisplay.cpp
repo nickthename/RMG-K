@@ -10,6 +10,9 @@
 #include "OnScreenDisplay.hpp"
 
 #include <RMG-Core/Directories.hpp>
+#ifdef NETPLAY
+#include <RMG-Core/Practice/Session.hpp>
+#endif
 #include <RMG-Core/Callback.hpp>
 #include <RMG-Core/Plugins.hpp>
 #include <RMG-Core/Settings.hpp>
@@ -680,6 +683,53 @@ static void OnScreenDisplayRenderKailleraPortLabels(void)
 
 // A large message box centered on screen, drawn over everything else. Used for
 // the spectate "Stream is buffering..." banner during fast-forward catch-up.
+#ifdef NETPLAY
+static void renderPractice(const practice::Status& state)
+{
+    auto* draw = ImGui::GetForegroundDrawList();
+    const auto size = ImGui::GetIO().DisplaySize;
+    const float scale = std::min(size.x / 440.f, size.y / 390.f);
+    const float x = (size.x - 380*scale)/2;
+    const float y = state.menu < 0 ? size.y - 32*scale : (size.y - 342*scale)/2;
+    auto pos = [&](float a, float b) { return ImVec2(x + a*scale, y + b*scale); };
+    constexpr auto mint = IM_COL32(91,238,199,255);
+    constexpr auto white = IM_COL32(236,242,252,255);
+    auto label = [&](float a, float b, const std::string& text, ImU32 color = IM_COL32_WHITE) {
+        draw->AddText(ImGui::GetFont(), 15*scale, pos(a,b), color, text.c_str());
+    };
+    draw->AddRectFilled(pos(0,0), pos(380,state.menu < 0 ? 27 : 342), IM_COL32(10,17,30,239), 6*scale);
+    if (state.menu < 0)
+    {
+        label(12,6,state.elapsed < 0 ? "Ready  " + std::to_string(-state.elapsed) :
+              "Try  " + std::to_string(state.attempt),mint);
+        label(122,6,"START   Defense      D-down   Retry",white);
+        return;
+    }
+    const auto& d = state.defense;
+    static const char* tech[] = {"Recorded","Random","Left","Right","In place","Miss","Forward","Backward"};
+    static const char* di[] = {"Recorded","None","Smash","Slide","Random"};
+    static const char* direction[] = {"Away","Toward","Left","Right","Up","Down","Random"};
+    static const char* rate[] = {"Fast","Medium","Slow"};
+    static const char* escape[] = {"Recorded","Neutral","Jump","Neutral air","Up B","Down B","Fast fall",
+        "Shield","Up tilt","Neutral B","Jab","Down tilt","Forward air","Back air","Up air","Down air"};
+    const char* names[] = {"Tech","DI","Direction","DI speed","DI starts on hit","Act out","Reroll on retry",
+                            "Loop length","Return to viewer"};
+    const std::string values[] = {tech[int(d.techs[0])], di[int(d.di)], direction[int(d.direction)],
+        rate[d.strength], std::to_string(d.firstHit), escape[int(d.escape)], d.reroll ? "Yes" : "No",
+        std::to_string(state.duration/60) + " sec", ""};
+    label(18,14,"OPPONENT DEFENSE",mint);
+    for (int i = 0; i < 9; ++i)
+    {
+        const float row = 42 + i*29;
+        const bool selected = state.menu == i;
+        if (selected) draw->AddRectFilled(pos(8,row-5),pos(372,row+21),IM_COL32(33,77,80,255),4*scale);
+        label(18,row,names[i],selected ? mint : white);
+        if (i < 8) label(201,row,selected ? "<  " + values[i] + "  >" : values[i],white);
+    }
+    label(18,310,state.menu == 8 ? "A   Return       B   Close" : "A   Apply and retry       B   Cancel",mint);
+}
+#endif
+
 static void OnScreenDisplayRenderCenterMessage(void)
 {
     std::lock_guard<std::mutex> lock(l_KailleraOverlayMutex);
@@ -1468,7 +1518,13 @@ static bool OnScreenDisplayBuildFrame(void)
                                            hasPortLabels || hasCenterMessage || hasLiveReplayStatus ||
                                            hasLagReport);
 
-    if (!hasMessages)
+#ifdef NETPLAY
+    const auto practiceState = practice::status();
+    const bool practicing = practiceState.phase == practice::Phase::Playing;
+#else
+    const bool practicing = false;
+#endif
+    if (!hasMessages && !practicing)
     {
         return false;
     }
@@ -1644,6 +1700,9 @@ static bool OnScreenDisplayBuildFrame(void)
     OnScreenDisplayRenderKailleraPortLabels();
     OnScreenDisplayRenderLagReport();
     OnScreenDisplayRenderCenterMessage();
+#ifdef NETPLAY
+    if (practicing) renderPractice(practiceState);
+#endif
 
     ImGui::Render();
     return true;

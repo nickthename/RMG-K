@@ -215,6 +215,7 @@ UICallbacks& getUICallbacks();
 // Load and play a .krec recording file
 // Returns true on success
 bool playbackLoad(const char* filename);
+bool playbackLoadData(const char* data, int size);
 
 // Live spectate: play a .krec that is still being received over the network.
 // playbackBeginStream() arms an empty growing buffer; playbackAppendBytes()

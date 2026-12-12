@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace practice
@@ -27,6 +28,7 @@ struct Fighter
 struct Frame
 {
     int record = -1;
+    int stage = 0;
     int game = 1;
     int number = 0;
     std::array<Fighter, 4> ports{};
@@ -94,5 +96,8 @@ struct Drill
     Frame handoff; // first record the user controls
     int duration = 240; // frames from handoff to automatic retry
     Defense defense;
+    // Optional acceleration from this installation's own conversion worker.
+    int resumeRecord = -1;
+    std::shared_ptr<std::vector<unsigned char>> resume;
 };
 }

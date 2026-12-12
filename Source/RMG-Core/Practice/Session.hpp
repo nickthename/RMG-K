@@ -1,14 +1,27 @@
 #pragma once
 #include "Model.hpp"
+namespace rmgk::replay::smash64 { enum class RomVariant : std::uint8_t; }
 
 namespace practice
 {
+rmgk::replay::smash64::RomVariant identify(std::string md5);
+struct Sampler
+{
+    rmgk::replay::smash64::RomVariant variant{};
+    int game = 0, number = 0;
+    bool inGame = false;
+    Frame sample(const uint32_t* words, size_t bytes, int record);
+};
+
 enum class Phase { Idle, Waiting, Scanning, Seeking, Playing, Done, Error };
 struct Status
 {
     Phase phase = Phase::Idle;
     int attempt = 0, elapsed = 0;
     std::string message;
+    int menu = -1, duration = 0;
+    Defense defense{};
+    bool leave = false;
 };
 
 // UI thread. Queue only after playbackLoad, before the first state-machine tick.

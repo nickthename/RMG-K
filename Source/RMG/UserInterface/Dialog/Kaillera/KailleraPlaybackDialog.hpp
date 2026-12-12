@@ -52,6 +52,7 @@ public:
     // jumps the playback to a .krec record (starts the selected recording
     // when stopped)
     void seekTo(int record);
+    void openPractice(const QString& path);
 
 protected:
     void changeEvent(QEvent* event) override;

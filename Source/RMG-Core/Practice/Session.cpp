@@ -39,56 +39,65 @@ struct Mailbox
 struct Run
 {
     SetBoundary hook = nullptr;
-    ssb::RomVariant variant = ssb::RomVariant::Unknown;
+    Sampler sampler;
     std::optional<Drill> drill;
     Timeline scan;
-    bool started = false, inGame = false, failed = false, retryHeld = false;
-    int game = 0, number = 0, cursor = 0, attempt = 0, elapsed = 0, lastRecord = -1;
+    bool started = false, failed = false, leave = false;
+    uint32_t held = 0;
+    int menu = -1, duration = 0;
+    Defense editing;
+    int cursor = 0, attempt = 0, elapsed = 0, lastRecord = -1;
     Frame live;
     Defender defender;
     CoreRollbackState snapshot;
     std::vector<unsigned char> storage;
 } run;
 
-ssb::RomVariant identify()
+}
+
+CORE_EXPORT ssb::RomVariant identify(std::string md5)
 {
-    CoreRomSettings rom{};
-    if (!CoreGetCurrentRomSettings(rom)) return ssb::RomVariant::Unknown;
-    for (auto& c : rom.MD5) c = char(std::toupper(static_cast<unsigned char>(c)));
+    for (auto& c : md5) c = char(std::toupper(static_cast<unsigned char>(c)));
     // Same ROM layout allowlist as the RMGR recorder (#310).
-    if (rom.MD5 == "2B2D6B295106C54216B7FC7A2F14346E") return ssb::RomVariant::Remix;
-    if (rom.MD5 == "F7C52568A31AADF26E14DC2B6416B2ED") return ssb::RomVariant::VanillaNa;
-    if (rom.MD5 == "66DB457B130D31A286A23D6E4DD9726E") return ssb::RomVariant::VanillaJp;
-    if (rom.MD5 == "C963D69990F4D7755D83E052E8158330") return ssb::RomVariant::Te16Na;
+    if (md5 == "2B2D6B295106C54216B7FC7A2F14346E") return ssb::RomVariant::Remix;
+    if (md5 == "F7C52568A31AADF26E14DC2B6416B2ED") return ssb::RomVariant::VanillaNa;
+    if (md5 == "66DB457B130D31A286A23D6E4DD9726E") return ssb::RomVariant::VanillaJp;
+    if (md5 == "C963D69990F4D7755D83E052E8158330") return ssb::RomVariant::Te16Na;
     return ssb::RomVariant::Unknown;
 }
 
+namespace
+{
 void fail(const char* message)
 {
     run.failed = true;
     std::lock_guard lock(mailbox.mutex);
-    mailbox.state = {Phase::Error, 0, 0, message};
+    mailbox.state = {Phase::Error, run.attempt, 0, message};
 }
 
-Frame sample(const RdramView& ram, int record)
+}
+
+CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int record)
 {
+    const RdramView ram(words, bytes);
     Frame result;
     result.record = record;
-    auto match = ssb::ReadMatchInfo(ram, run.variant);
-    if (!match || ssb::ReadCurrentScreen(ram, run.variant) != ssb::kVsBattleScreenId ||
+    auto match = ssb::ReadMatchInfo(ram, variant);
+    if (!match || ssb::ReadCurrentScreen(ram, variant) != ssb::kVsBattleScreenId ||
         match->gameStatus != 1)
     {
-        if (!match || (match->gameStatus != 2 && match->gameStatus != 3)) run.inGame = false;
+        if (!match || (match->gameStatus != 2 && match->gameStatus != 3)) inGame = false;
         return result;
     }
-    if (!run.inGame)
+    if (!inGame)
     {
-        ++run.game;
-        run.number = 0;
-        run.inGame = true;
+        ++game;
+        number = 0;
+        inGame = true;
     }
-    result.game = run.game;
-    result.number = run.number++;
+    result.stage = match->stageId;
+    result.game = game;
+    result.number = number++;
     for (int i = 0; i < 4; ++i)
     {
         const auto port = ssb::ReadPortMatchInfo(ram, match->matchInfoPtr, i);
@@ -118,6 +127,8 @@ Frame sample(const RdramView& ram, int record)
     return result;
 }
 
+namespace
+{
 void resetAttempt()
 {
     const auto& d = *run.drill;
@@ -132,11 +143,19 @@ void boundary(const uint32_t* words, size_t bytes)
 {
     if (run.failed || mailbox.cancel || !CoreIsKailleraPlaybackMode() || n02::playbackIsStream()) return;
     int record = n02::playbackGetCurrentFrame();
-    const RdramView ram(words, bytes);
     if (!run.started)
     {
         run.started = true;
         int target = run.drill ? run.drill->start.record : n02::playbackGetTotalFrames();
+        if (run.drill && run.drill->resume && run.drill->resumeRecord > record &&
+            run.drill->resumeRecord < target)
+        {
+            auto& bytes = *run.drill->resume;
+            CoreRollbackState saved{bytes.data(), int(bytes.size()), 0, run.drill->resumeRecord};
+            if (!CoreRollbackLoadGameState(saved) || !n02::playbackSeekToFrame(saved.frame))
+                return fail("Could not restore the local checkpoint.");
+            record = saved.frame;
+        }
         if (target > record) CoreStartPlaybackSeek(target);
     }
     if (!run.drill)
@@ -145,8 +164,8 @@ void boundary(const uint32_t* words, size_t bytes)
         // addressable by a seek to that cursor.
         if (record == run.lastRecord) return;
         run.lastRecord = record;
-        auto frame = sample(ram, record);
-        if (!run.inGame || !std::any_of(frame.ports.begin(), frame.ports.end(),
+        auto frame = run.sampler.sample(words, bytes, record);
+        if (!run.sampler.inGame || !std::any_of(frame.ports.begin(), frame.ports.end(),
                                         [](const Fighter& f) { return f.present; })) return;
         if (run.scan.size() >= maxFrames) return fail("Recording exceeds the 360,000 frame scan limit.");
         run.scan.push_back(frame);
@@ -157,11 +176,11 @@ void boundary(const uint32_t* words, size_t bytes)
     if (!run.attempt)
     {
         if (record < d.start.record) return;
-        auto frame = sample(ram, record);
+        auto frame = run.sampler.sample(words, bytes, record);
         if (record != d.start.record || !samePosition(frame, d.start, d.player, d.opponent) ||
             !frame.ports[d.player].human || !frame.ports[d.opponent].human ||
             std::max(d.player, d.opponent) >= CoreGetKailleraNumPlayers())
-            return fail("The replay did not reach the saved human players and positions. Rescan the recording.");
+            return fail("The replay did not reach the saved human players and positions. Check the ROM and recording settings.");
         run.storage.resize(17u << 20);
         if (!CoreRollbackSaveFullStateInto(run.snapshot, run.storage.data(), int(run.storage.size()), record))
             return fail("Unable to capture the practice checkpoint.");
@@ -176,7 +195,7 @@ void boundary(const uint32_t* words, size_t bytes)
     }
     else
     {
-        run.live = sample(ram, run.cursor);
+        run.live = run.sampler.sample(words, bytes, run.cursor);
         if (run.elapsed < 0)
         {
             // A VI need not consume exactly one input record. Pauses also
@@ -185,11 +204,13 @@ void boundary(const uint32_t* words, size_t bytes)
             if (run.elapsed > 0 || (run.elapsed == 0 &&
                 (!samePosition(run.live, d.handoff, d.player, d.opponent) ||
                  !run.live.ports[d.player].human || !run.live.ports[d.opponent].human)))
-                return fail("The recorded lead-in diverged before takeover. Rescan the recording.");
+                return fail("The recorded lead-in diverged before takeover. Try an earlier moment.");
         }
     }
     std::lock_guard lock(mailbox.mutex);
-    mailbox.state = {Phase::Playing, run.attempt, run.elapsed, {}};
+    mailbox.state = {Phase::Playing, run.attempt, run.elapsed, {}, run.menu,
+                     run.menu < 0 ? d.duration : run.duration,
+                     run.menu < 0 ? d.defense : run.editing, run.leave};
 }
 }
 
@@ -213,6 +234,7 @@ CORE_EXPORT void cancel()
 {
     std::lock_guard lock(mailbox.mutex);
     mailbox.cancel = true;
+    mailbox.next.reset();
     mailbox.state = {};
 }
 
@@ -235,11 +257,12 @@ void beginFile()
     {
         std::lock_guard lock(mailbox.mutex);
         if (mailbox.state.phase != Phase::Waiting || mailbox.cancel) return;
-        run.drill = mailbox.next;
+        run.drill = std::move(mailbox.next);
         mailbox.state.phase = run.drill ? Phase::Seeking : Phase::Scanning;
     }
-    run.variant = identify();
-    if (run.variant == ssb::RomVariant::Unknown)
+    CoreRomSettings rom{};
+    if (CoreGetCurrentRomSettings(rom)) run.sampler.variant = identify(rom.MD5);
+    if (run.sampler.variant == ssb::RomVariant::Unknown)
         return fail("Practice supports Smash Remix 2.0.1, Smash 64 US/JP and 19XX TE 1.6 US.");
     run.hook = reinterpret_cast<SetBoundary>(CoreGetLibrarySymbol(
         (CoreLibraryHandle)m64p::Core.GetHandle(), "set_replay_boundary_callback"));
@@ -264,6 +287,71 @@ void endFile()
     run = {};
 }
 
+namespace
+{
+constexpr uint32_t start = 0x10000000, up = 0x08000000, down = 0x04000000,
+                   left = 0x02000000, right = 0x01000000;
+
+// Consume only navigation edges. Holding Start through a retry must not reopen the menu.
+bool menuInput(uint32_t pad)
+{
+    uint32_t nav = pad;
+    if (run.menu >= 0)
+    {
+        const auto x = int8_t(pad >> 8), y = int8_t(pad);
+        if (y > 50) nav |= up;
+        else if (y < -50) nav |= down;
+        else if (x > 50) nav |= right;
+        else if (x < -50) nav |= left;
+    }
+    const auto press = nav & ~run.held;
+    run.held = nav;
+    auto& drill = *run.drill;
+    if (run.menu < 0)
+    {
+        if (press & down) mailbox.retry = true;
+        if (!(press & start)) return false;
+        run.menu = 0;
+        run.editing = drill.defense;
+        run.duration = drill.duration;
+        return true;
+    }
+    auto& d = run.editing;
+    constexpr int last = 8;
+    if (press & 0x40000000) run.menu = -1;
+    else if (press & (start | 0x80000000))
+    {
+        if (run.menu == last) run.leave = true;
+        else
+        {
+            drill.defense = d;
+            drill.duration = run.duration;
+            mailbox.retry = true;
+        }
+        run.menu = -1;
+    }
+    else if (press & up) run.menu = (run.menu + last) % (last + 1);
+    else if (press & down) run.menu = (run.menu + 1) % (last + 1);
+    else if (press & (left | right))
+    {
+        const int delta = press & left ? -1 : 1;
+        auto cycle = [delta](auto value, int n) { return decltype(value)((int(value)+delta+n)%n); };
+        switch (run.menu)
+        {
+        case 0: d.techs.fill(cycle(d.techs[0], 8)); break;
+        case 1: d.di = cycle(d.di, 5); break;
+        case 2: d.direction = cycle(d.direction, 7); break;
+        case 3: d.strength = cycle(d.strength, 3); break;
+        case 4: d.firstHit = 1 + cycle(d.firstHit-1, 10); break;
+        case 5: d.escape = cycle(d.escape, 16); break;
+        case 6: d.reroll = !d.reroll; break;
+        case 7: run.duration = 60 * (1 + cycle(run.duration/60 - 1, 30)); break;
+        }
+    }
+    return true;
+}
+}
+
 // Called once per input record by the file-only PIF path. The normal playback
 // cursor stays parked at the checkpoint. Read just the pads by index so chat,
 // port changes and the end of the original recording cannot end a new attempt.
@@ -280,12 +368,9 @@ bool overrideInput(uint32_t* values, int players)
         fail("Controller 1 cannot be sampled by the active input plugin.");
         return false;
     }
-    constexpr uint32_t retryButtons = 0x04000000u; // D-pad down
-    if ((pad & retryButtons) && !run.retryHeld) mailbox.retry = true;
-    run.retryHeld = (pad & retryButtons) != 0;
-    if (run.elapsed >= 0)
+    if (!menuInput(pad) && run.elapsed >= 0)
     {
-        values[d.player] = pad & ~retryButtons;
+        values[d.player] = pad & ~(start | down);
         values[d.opponent] = run.defender.input(run.live.ports[d.opponent],
                                                 run.live.ports[d.player], values[d.opponent]);
     }

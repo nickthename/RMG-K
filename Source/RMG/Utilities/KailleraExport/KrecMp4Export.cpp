@@ -1,6 +1,7 @@
 #include "KrecMp4Export.hpp"
 
 #include "ChatOverlay.hpp"
+#include "PracticeArchive.hpp"
 #include "EmulatorProxy.hpp"
 #include "FfmpegEncoder.hpp"
 #include "FrameCapture.hpp"
@@ -52,6 +53,7 @@ struct ReplayExportOptions
     bool includeChat = false;
     bool labelPorts = false;
     bool verbose = false;
+    bool practice = false;
 };
 
 using AudioCaptureSetOutputFn = void (*)(const char*);
@@ -172,9 +174,16 @@ static bool parseOptions(const QCommandLineParser& parser,
         return false;
     }
 
-    outOptions.krecPath = std::filesystem::path(krecValue.toStdString());
+    outOptions.krecPath = std::filesystem::path(krecValue.toStdU32String());
     outOptions.romPath = std::filesystem::path(romValue.toStdString());
-    outOptions.outputPath = std::filesystem::path(outputValue.toStdString());
+    outOptions.outputPath = std::filesystem::path(outputValue.toStdU32String());
+    outOptions.practice = parser.isSet("export-practice");
+    if (outOptions.practice)
+    {
+        outOptions.renderWidth = 320;
+        outOptions.renderHeight = 240;
+        return true;
+    }
     outOptions.ffmpegPath = resolveFfmpegPath(parser);
     outOptions.includeChat = parser.isSet(kExportChatOption);
     outOptions.labelPorts = parser.isSet(kExportLabelPortsOption);
@@ -258,7 +267,7 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     }
 
     std::string ffmpegError;
-    if (!CheckFfmpegExecutable(options.ffmpegPath.string(), &ffmpegError))
+    if (!options.practice && !CheckFfmpegExecutable(options.ffmpegPath.string(), &ffmpegError))
     {
         if (errorMessage != nullptr)
         {
@@ -443,6 +452,14 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
             }
             return false;
         }
+    }
+
+    if (options.practice)
+    {
+        const bool ok = ExportPractice(emulator, krecData, options.krecPath, options.romPath,
+                                       options.outputPath, errorMessage);
+        shutdownGuard();
+        return ok;
     }
 
     const std::filesystem::path tempVideoPath = options.outputPath.string() + ".tmp_v.mp4";
