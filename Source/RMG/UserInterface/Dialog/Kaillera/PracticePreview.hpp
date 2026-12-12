@@ -1,4 +1,5 @@
 #pragma once
+#include "Utilities/KailleraExport/PracticeVideo.hpp"
 #include <QCache>
 #include <QCoreApplication>
 #include <QImage>
@@ -25,7 +26,8 @@ public:
         connect(&debounce,&QTimer::timeout,this,[this]{ request(); });
         server.setSocketOptions(QLocalServer::UserAccessOption);
         const auto name = "rmg-practice-"+QUuid::createUuid().toString(QUuid::WithoutBraces);
-        if (!server.listen(name))
+        pixels.setKey(name+"-rgb");
+        if (!pixels.create(PracticeVideo::sharedBytes) || !server.listen(name))
         {
             QTimer::singleShot(0,this,[this]{ if (failed) failed(); });
             return;
@@ -66,7 +68,7 @@ public:
         target = record;
         start = begin;
         limit = end;
-        if (available && (record<from || record>to || (playing && record+48>to && to<end)))
+        if (available && (record<from || record>to || (playing && record+refill>to && to<end)))
         {
             if (playing)
             {
@@ -76,8 +78,8 @@ public:
             else debounce.start(36);
         }
         else debounce.stop();
-        auto* jpg = images.object(record);
-        return jpg ? QImage::fromData(*jpg,"JPEG") : QImage{};
+        auto* frame = images.object(record);
+        return frame ? *frame : QImage{};
     }
     bool waiting(int record) const
     {
@@ -89,8 +91,11 @@ private:
     QLocalSocket* socket = nullptr;
     QProcess worker;
     QTimer debounce;
-    QCache<int,QByteArray> images{24<<20};
-    QByteArray pending;
+    // The whole requested window fits in the cache, including a few
+    // already published frames when a seek supersedes a previous batch.
+    static constexpr int history = 6, ahead = 14, refill = 8;
+    QCache<int,QImage> images{28};
+    QSharedMemory pixels;
     int target = 0, start = 0, limit = 0, from = -1, to = -1;
     bool available = false;
 
@@ -105,30 +110,36 @@ private:
     {
         if (!socket || !target || !available) return;
         const bool extend = target>=from && target<=to && to<limit;
-        const int first = extend ? to+1 : std::max(start,target-18);
-        from = extend ? std::max(from,target-120) : first;
-        to = std::min(limit,target+120);
-        char bytes[8];
-        qToLittleEndian<qint32>(first,bytes);
-        qToLittleEndian<qint32>(to,bytes+4);
-        socket->write(bytes,8);
+        const int first = extend ? to+1 : std::max(start,target-history);
+        from = extend ? std::max(from,target-history) : first;
+        to = std::min(limit,target+ahead);
+        if (!PracticeVideo::send(*socket,first,to)) unavailable();
     }
 
     void receive()
     {
-        pending.append(socket->readAll());
-        while (pending.size()>=8)
+        while (socket->bytesAvailable()>=PracticeVideo::messageBytes)
         {
-            const int record = qFromLittleEndian<qint32>(pending.constData());
-            const int len = qFromLittleEndian<qint32>(pending.constData()+4);
-            if (len<1 || len>512*1024)
+            int record, slot;
+            if (!PracticeVideo::read(*socket,record,slot) || record<1 || slot<0 || slot>=PracticeVideo::buffers)
             {
                 socket->abort();
                 return unavailable();
             }
-            if (pending.size()<8+len) break;
-            images.insert(record,new QByteArray(pending.mid(8,len)),len);
-            pending.remove(0,8+len);
+            if (record>=from && record<=to)
+            {
+                // OpenGL supplies bottom-up rows. Copy them into the cache
+                // before allowing the renderer to overwrite this slot.
+                const auto* src = static_cast<const uchar*>(pixels.constData()) + slot*PracticeVideo::frameBytes;
+                const QImage rgb(src,PracticeVideo::width,PracticeVideo::height,
+                                 PracticeVideo::bytesPerLine,QImage::Format_RGB888);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+                images.insert(record,new QImage(rgb.flipped(Qt::Vertical)));
+#else
+                images.insert(record,new QImage(rgb.mirrored(false,true)));
+#endif
+            }
+            if (!PracticeVideo::send(*socket,0,slot)) return unavailable();
             if (target==record && ready) ready(record);
         }
     }

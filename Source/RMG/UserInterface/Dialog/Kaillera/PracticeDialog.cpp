@@ -707,7 +707,10 @@ void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& 
             preview->ready = [this](int record) {
                 if (archive->frames[cursor].record==record) updatePicture();
             };
-            preview->failed = [this] { report("Full playback unavailable. Showing one-second previews."); };
+            preview->failed = [this] {
+                report("Full playback unavailable. Showing one-second previews.");
+                if (!timeline->games.empty()) updatePicture();
+            };
         }
         else report("Showing one-second previews. Add the matching ROM for full playback and takeover.");
     }
@@ -916,6 +919,11 @@ void PracticeDialog::updatePicture()
     QImage image;
     if (preview) image = preview->image(frames[cursor].record,frames[g.start].record,
                                        frames[g.end].record,clock->isActive());
+    // During continuous playback the clock already waits for a late frame.
+    // Hold the sharp picture until it arrives instead of flashing a thumbnail.
+    // Explicit timeline jumps pause first and still get immediate feedback.
+    if (image.isNull() && clock->isActive() && preview && preview->waiting(frames[cursor].record)
+        && !screen->approximate && !screen->frame.isNull() && cursor>g.start) return;
     screen->approximate = archive->compact() && image.isNull();
     screen->frame = image.isNull() ? archive->image(cursor) : image;
     screen->update();

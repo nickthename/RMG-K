@@ -1,4 +1,5 @@
 #include "PracticeArchive.hpp"
+#include "PracticeVideo.hpp"
 #include "EmulatorProxy.hpp"
 #include "KrecParser.hpp"
 #include "PifReplay.hpp"
@@ -117,7 +118,7 @@ QByteArray restore(const QString& path,int target,int& saved)
     return bytes;
 }
 
-QByteArray picture(EmulatorProxy* core,QImage& screen,bool small)
+QByteArray thumbnailJpeg(EmulatorProxy* core,QImage& screen)
 {
     int w = 0,h = 0;
     core->readScreen(nullptr,&w,&h);
@@ -129,12 +130,11 @@ QByteArray picture(EmulatorProxy* core,QImage& screen,bool small)
 #else
     QImage view = screen.mirrored(false,true);
 #endif
-    const auto size = small ? QSize(192,144) : QSize(320,240);
-    if (view.size()!=size) view = view.scaled(size,Qt::IgnoreAspectRatio,small ? Qt::SmoothTransformation : Qt::FastTransformation);
+    view = view.scaled(192,144,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
     QByteArray jpg;
     QBuffer dest(&jpg);
     dest.open(QIODevice::WriteOnly);
-    if (!view.save(&dest,"JPEG",small ? 54 : 84)) return {};
+    if (!view.save(&dest,"JPEG",54)) return {};
     return jpg;
 }
 
@@ -231,7 +231,7 @@ struct Capture
         if (count>=thumbnail)
         {
             pictureStart = output.pos();
-            const auto jpg = picture(core,screen,true);
+            const auto jpg = thumbnailJpeg(core,screen);
             if (jpg.isEmpty() || output.write(jpg)!=jpg.size())
                 return fail("Cannot write the preview. Check free disk space and the JPEG plugin.");
             thumbnail = count+60;
@@ -256,7 +256,8 @@ struct Preview
     QByteArray boot;
     int bootRecord = -1;
     bool started = false;
-    QImage screen;
+    QSharedMemory pixels;
+    std::array<bool,PracticeVideo::buffers> busy{};
     std::string error;
 
     void stop(const char* detail = "")
@@ -289,18 +290,28 @@ struct Preview
         }
 
         if (record%8==0) QCoreApplication::processEvents();
+        int slot = 0;
         for (;;)
         {
             if (socket.state()!=QLocalSocket::ConnectedState) return stop();
-            if (socket.bytesAvailable()<8)
+            if (socket.bytesAvailable()<PracticeVideo::messageBytes)
             {
-                if (record<=end) break;
+                // No pixel buffer needed when fast-forwarding to a seek.
+                if (record<first) break;
+                slot = int(std::find(busy.begin(),busy.end(),false)-busy.begin());
+                if (record<=end && slot<PracticeVideo::buffers) break;
                 if (!socket.waitForReadyRead(-1)) return stop();
                 continue;
             }
-            const auto request = socket.read(8);
-            const int begin = qFromLittleEndian<qint32>(request.constData());
-            const int through = qFromLittleEndian<qint32>(request.constData()+4);
+            int begin, through;
+            if (!PracticeVideo::read(socket,begin,through)) return stop();
+            if (begin==0)
+            {
+                if (through<0 || through>=PracticeVideo::buffers || !busy[through])
+                    return stop("Invalid preview buffer release.");
+                busy[through] = false;
+                continue;
+            }
             if (begin<1 || through<begin || through>=total) return stop("Invalid preview range.");
             // An extension can arrive before the previous batch finished.
             // Never skip frames already promised to the playing viewer.
@@ -337,21 +348,20 @@ struct Preview
             video(core,drawing);
         }
         if (record<first) return;
-        const auto jpg = picture(core,screen,false);
-        if (jpg.isEmpty()) return stop("Preview renderer failed.");
-        char header[8];
-        qToLittleEndian<qint32>(record,header);
-        qToLittleEndian<qint32>(int(jpg.size()),header+4);
-        if (socket.write(header,8)!=8 || socket.write(jpg)!=jpg.size()) return stop();
+        int w = 0, h = 0;
+        core->readScreen(nullptr,&w,&h);
+        if (w!=PracticeVideo::width || h!=PracticeVideo::height)
+            return stop("Unexpected preview resolution.");
+        auto* dest = static_cast<uchar*>(pixels.data()) + slot*PracticeVideo::frameBytes;
+        core->readScreen(dest,&w,&h);
+        busy[slot] = true;
+        if (!PracticeVideo::send(socket,record,slot)) return stop();
         socket.flush();
-        while (socket.bytesToWrite()>512*1024)
-            if (!socket.waitForBytesWritten(3000)) return stop();
         // Park here before PIF consumes the final input. A later seek back
         // must still be able to resume in this same emulator instance.
         if (record==total-1)
         {
-            while (socket.bytesAvailable()<8)
-                if (!socket.waitForReadyRead(-1)) return stop();
+            end = -1;
             last = -1;
             return;
         }
@@ -433,6 +443,9 @@ bool ExportPractice(EmulatorProxy& core, const KrecData& data, const std::filesy
         live.core = &core;
         live.total = c.total;
         live.cache = cachePath(raw,digest);
+        live.pixels.setKey(pipe+"-rgb");
+        if (!live.pixels.attach() || live.pixels.size()<PracticeVideo::sharedBytes)
+            return fail("Cannot attach to the viewer's video buffers.");
         live.socket.connectToServer(pipe);
         if (!live.socket.waitForConnected(5000)) return fail("Cannot connect to viewer.");
         renderer = &live;

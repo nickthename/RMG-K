@@ -2,6 +2,7 @@
 
 #include "ChatOverlay.hpp"
 #include "PracticeArchive.hpp"
+#include "PracticeVideo.hpp"
 #include "EmulatorProxy.hpp"
 #include "FfmpegEncoder.hpp"
 #include "FrameCapture.hpp"
@@ -182,8 +183,9 @@ static bool parseOptions(const QCommandLineParser& parser,
     outOptions.practice = parser.isSet("export-practice") || !outOptions.preview.isEmpty();
     if (outOptions.practice)
     {
-        outOptions.renderWidth = 320;
-        outOptions.renderHeight = 240;
+        // Keep the cheap thumbnail pass independent of the live renderer.
+        outOptions.renderWidth = outOptions.preview.isEmpty() ? 320 : PracticeVideo::width;
+        outOptions.renderHeight = outOptions.preview.isEmpty() ? 240 : PracticeVideo::height;
         return true;
     }
     outOptions.ffmpegPath = resolveFfmpegPath(parser);
