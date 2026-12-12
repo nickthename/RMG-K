@@ -89,6 +89,9 @@ struct Defense
     bool reroll = true;
 };
 
+// Let the game drain buffered music before saving the practice checkpoint.
+constexpr int musicLeadRecords = 12;
+
 struct Drill
 {
     int player = 0, opponent = 1;
@@ -96,6 +99,7 @@ struct Drill
     Frame handoff; // first record the user controls
     int duration = 240; // frames from handoff to automatic retry
     Defense defense;
+    bool music = false;
     // Optional acceleration from this installation's own conversion worker.
     int resumeRecord = -1;
     std::shared_ptr<std::vector<unsigned char>> resume;

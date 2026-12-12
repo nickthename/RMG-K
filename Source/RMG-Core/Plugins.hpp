@@ -85,6 +85,9 @@ bool CoreDetachPlugins(void);
 // shuts down all currently used plugins
 bool CorePluginsShutdown(void);
 
+// Present the current VI again without running the CPU (practice menu).
+bool CorePluginsRedrawScreen();
+
 // Asks the graphics plugin to skip rendering display lists where the game can't
 // tell, while a recording fast-forwards. Returns false when the plugin can't.
 // skipped/rendered receive the display lists skipped and still rendered since the last call.

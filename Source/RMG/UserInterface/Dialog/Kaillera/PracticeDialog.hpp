@@ -58,6 +58,7 @@ private:
     bool skipCache = false, usedCache = false;
     bool training = false, updating = false;
     practice::Defense defense;
+    bool music = false;
     QWidget* body;
     ReplayScreen* screen;
     PracticeTrack* timeline;

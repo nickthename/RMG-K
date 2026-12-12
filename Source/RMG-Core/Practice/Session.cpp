@@ -4,6 +4,7 @@
 #include "Emulation.hpp"
 #include "Kaillera.hpp"
 #include "Library.hpp"
+#include "Plugins.hpp"
 #include "Replay/Smash64Memory.hpp"
 #include "RollbackNetcode.hpp"
 #include "RomSettings.hpp"
@@ -13,8 +14,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <bit>
+#include <chrono>
 #include <mutex>
 #include <optional>
+#include <thread>
 
 namespace practice
 {
@@ -33,7 +37,7 @@ struct Mailbox
     Status state;
     std::optional<Drill> next;
     Timeline completed;
-    std::atomic<bool> cancel{false}, retry{false};
+    std::atomic<bool> cancel{false}, retry{false}, stopping{false};
 } mailbox;
 
 struct Run
@@ -44,8 +48,10 @@ struct Run
     Timeline scan;
     bool started = false, failed = false, leave = false;
     uint32_t held = 0;
-    int menu = -1, duration = 0;
-    Defense editing;
+    int menu = -1;
+    uint32_t consumed = 0;
+    float originalVolume = 0;
+    bool muted = false, checkpointMuted = false;
     int cursor = 0, attempt = 0, elapsed = 0, lastRecord = -1;
     Frame live;
     Defender defender;
@@ -166,13 +172,73 @@ void resetAttempt()
     run.live = d.start;
     run.cursor = d.start.record;
     run.elapsed = run.cursor - d.handoff.record;
+    run.muted = run.checkpointMuted;
     ++run.attempt;
     run.defender.reset(d.defense, uint32_t(run.cursor) ^ (d.defense.reroll ? run.attempt : 0));
 }
 
+// syAudioSetBGMVolumeFade uses three consecutive words (timer, volume,
+// rate). Ask the game's audio thread to set the sequence volume on its
+// next tick. This updates already sounding notes and leaves SFX alone.
+void updateMusic(const uint32_t* words, size_t bytes)
+{
+    const bool mute = !run.drill->music;
+    if (!mute && !run.muted) return;
+    const auto variant = run.sampler.variant;
+    if (variant == ssb::RomVariant::Unknown) return;
+    const bool jp = variant == ssb::RomVariant::VanillaJp;
+    const size_t timer = jp ? 0x9a968 : 0x9d978;
+    if (!words || bytes < timer + 12) return;
+    // Verify syAudioSetBGMVolume's stores to both globals in this build.
+    const auto* code = words + (jp ? 0x20948 : 0x20ba8) / 4;
+    if (code[0] != (0xe4260000u | ((timer+4) & 0xffff)) ||
+        code[3] != (0xac200000u | (timer & 0xffff))) return;
+    // The core supplies live, writable host-order RDRAM at the VI boundary.
+    // Restrict writes to an identified local drill after validating the mix.
+    auto* mix = const_cast<uint32_t*>(words) + timer / 4;
+    const auto volume = std::bit_cast<float>(mix[1]);
+    if (!(volume >= 0 && volume <= 30720) || mix[0] > 3600) return;
+    if (mute && run.muted && !volume && (!mix[0] || !mix[2])) return;
+    if (mute && !run.muted) run.originalVolume = volume;
+    mix[1] = std::bit_cast<uint32_t>(mute ? 0.f : run.originalVolume);
+    mix[2] = 0;
+    mix[0] = 1;
+    run.muted = mute;
+}
+
+void menuInput(uint32_t pad);
+
+void publish()
+{
+    const auto& d = *run.drill;
+    std::lock_guard lock(mailbox.mutex);
+    if (!mailbox.cancel)
+        mailbox.state = {Phase::Playing, run.attempt, run.elapsed, {}, run.menu,
+                         d.duration, d.defense, run.leave, d.music};
+}
+
+// Stay at a single VI. Only the host pad and graphics plugin run here.
+// In particular, no PIF records, audio tasks or retry timers advance.
+void pauseForMenu()
+{
+    using namespace std::chrono;
+    while (run.menu >= 0 && !mailbox.cancel && !mailbox.stopping)
+    {
+        const auto next = steady_clock::now() + milliseconds(16);
+        publish();
+        if (!CorePluginsRedrawScreen()) return fail("Unable to redraw the practice menu.");
+        std::this_thread::sleep_until(next);
+        if (mailbox.cancel || mailbox.stopping) return;
+        uint32_t pad = 0;
+        if (!CoreRollbackSampleInput(&pad, sizeof(pad), 1))
+            return fail("Controller 1 cannot be sampled by the active input plugin.");
+        menuInput(pad);
+    }
+}
+
 void boundary(const uint32_t* words, size_t bytes)
 {
-    if (run.failed || mailbox.cancel || !CoreIsKailleraPlaybackMode() || n02::playbackIsStream()) return;
+    if (run.failed || run.leave || mailbox.cancel || !CoreIsKailleraPlaybackMode() || n02::playbackIsStream()) return;
     int record = n02::playbackGetCurrentFrame();
     if (!run.started)
     {
@@ -206,7 +272,13 @@ void boundary(const uint32_t* words, size_t bytes)
     const Drill& d = *run.drill;
     if (!run.attempt)
     {
-        if (record < d.start.record) return;
+        if (record < d.start.record)
+        {
+            // Let the sequence player and queued audio settle during silent
+            // seek. A retry then restores an already quiet checkpoint.
+            if (record >= d.start.record - musicLeadRecords) updateMusic(words, bytes);
+            return;
+        }
         auto frame = run.sampler.sample(words, bytes, record);
         if (record != d.start.record || !samePosition(frame, d.start, d.player, d.opponent) ||
             !frame.ports[d.player].human || !frame.ports[d.opponent].human ||
@@ -215,33 +287,41 @@ void boundary(const uint32_t* words, size_t bytes)
         run.storage.resize(17u << 20);
         if (!CoreRollbackSaveFullStateInto(run.snapshot, run.storage.data(), int(run.storage.size()), record))
             return fail("Unable to capture the practice checkpoint.");
+        run.checkpointMuted = run.muted;
         run.drill->start = frame;
-        resetAttempt();
-    }
-    else if (mailbox.retry.exchange(false) || (run.elapsed >= 0 && ++run.elapsed >= d.duration))
-    {
-        if (!CoreRollbackLoadGameState(run.snapshot))
-            return fail("Could not restore the practice checkpoint.");
         resetAttempt();
     }
     else
     {
-        run.live = run.sampler.sample(words, bytes, run.cursor);
-        if (run.elapsed < 0)
+        if (run.menu >= 0)
         {
-            // A VI need not consume exactly one input record. Pauses also
-            // consume pads without advancing the match frame counter.
-            run.elapsed = run.cursor - d.handoff.record;
-            if (run.elapsed > 0 || (run.elapsed == 0 &&
-                (!samePosition(run.live, d.handoff, d.player, d.opponent) ||
-                 !run.live.ports[d.player].human || !run.live.ports[d.opponent].human)))
-                return fail("The recorded lead-in diverged before takeover. Try an earlier moment.");
+            pauseForMenu();
+            if (run.failed || mailbox.cancel || mailbox.stopping) return;
+            if (run.leave) return publish();
+        }
+        if (mailbox.retry.exchange(false) || (run.elapsed >= 0 && ++run.elapsed >= d.duration))
+        {
+            if (!CoreRollbackLoadGameState(run.snapshot))
+                return fail("Could not restore the practice checkpoint.");
+            resetAttempt();
+        }
+        else
+        {
+            run.live = run.sampler.sample(words, bytes, run.cursor);
+            if (run.elapsed < 0)
+            {
+                // A VI need not consume exactly one input record. Pauses also
+                // consume pads without advancing the match frame counter.
+                run.elapsed = run.cursor - d.handoff.record;
+                if (run.elapsed > 0 || (run.elapsed == 0 &&
+                    (!samePosition(run.live, d.handoff, d.player, d.opponent) ||
+                     !run.live.ports[d.player].human || !run.live.ports[d.opponent].human)))
+                    return fail("The recorded lead-in diverged before takeover. Try an earlier moment.");
+            }
         }
     }
-    std::lock_guard lock(mailbox.mutex);
-    mailbox.state = {Phase::Playing, run.attempt, run.elapsed, {}, run.menu,
-                     run.menu < 0 ? d.duration : run.duration,
-                     run.menu < 0 ? d.defense : run.editing, run.leave};
+    updateMusic(words, bytes);
+    publish();
 }
 }
 
@@ -254,7 +334,7 @@ CORE_EXPORT bool queue(const Drill* d)
               d->handoff.record < d->start.record || d->handoff.record >= n02::playbackGetTotalFrames() ||
               d->duration < 1 || d->duration > 3600)) return false;
     std::lock_guard lock(mailbox.mutex);
-    mailbox.cancel = mailbox.retry = false;
+    mailbox.stopping = mailbox.cancel = mailbox.retry = false;
     mailbox.state = {Phase::Waiting, 0, 0, {}};
     mailbox.next = d ? std::make_optional(*d) : std::nullopt;
     mailbox.completed.clear();
@@ -268,6 +348,8 @@ CORE_EXPORT void cancel()
     mailbox.next.reset();
     mailbox.state = {};
 }
+
+void requestStop() { mailbox.stopping = true; }
 
 CORE_EXPORT void retry() { mailbox.retry = true; }
 
@@ -323,47 +405,32 @@ namespace
 constexpr uint32_t start = 0x10000000, up = 0x08000000, down = 0x04000000,
                    left = 0x02000000, right = 0x01000000;
 
-// Consume only navigation edges. Holding Start through a retry must not reopen the menu.
-bool menuInput(uint32_t pad)
+constexpr uint32_t aButton = 0x80000000, bButton = 0x40000000;
+
+void menuInput(uint32_t pad)
 {
     uint32_t nav = pad;
-    if (run.menu >= 0)
-    {
-        const auto x = int8_t(pad >> 8), y = int8_t(pad);
-        if (y > 50) nav |= up;
-        else if (y < -50) nav |= down;
-        else if (x > 50) nav |= right;
-        else if (x < -50) nav |= left;
-    }
+    const auto x = int8_t(pad >> 8), y = int8_t(pad);
+    if (y > 50) nav |= up;
+    else if (y < -50) nav |= down;
+    else if (x > 50) nav |= right;
+    else if (x < -50) nav |= left;
     const auto press = nav & ~run.held;
     run.held = nav;
     auto& drill = *run.drill;
-    if (run.menu < 0)
+    auto& d = drill.defense;
+    constexpr int last = 9;
+    const bool resume = press & (start | bButton);
+    if (resume || (run.menu == last && (press & aButton)))
     {
-        if (press & left) mailbox.retry = true;
-        if (!(press & start)) return false;
-        run.menu = 0;
-        run.editing = drill.defense;
-        run.duration = drill.duration;
-        return true;
-    }
-    auto& d = run.editing;
-    constexpr int last = 8;
-    if (press & 0x40000000) run.menu = -1;
-    else if (press & (start | 0x80000000))
-    {
-        if (run.menu == last) run.leave = true;
-        else
-        {
-            drill.defense = d;
-            drill.duration = run.duration;
-            mailbox.retry = true;
-        }
+        run.leave = !resume;
+        run.defender.configure(d);
+        run.consumed = pad & (aButton | bButton | up | down | right);
         run.menu = -1;
     }
     else if (press & up) run.menu = (run.menu + last) % (last + 1);
     else if (press & down) run.menu = (run.menu + 1) % (last + 1);
-    else if (press & (left | right))
+    else if (press & (left | right | aButton))
     {
         const int delta = press & left ? -1 : 1;
         auto cycle = [delta](auto value, int n) { return decltype(value)((int(value)+delta+n)%n); };
@@ -376,10 +443,10 @@ bool menuInput(uint32_t pad)
         case 4: d.firstHit = 1 + cycle(d.firstHit-1, 10); break;
         case 5: d.escape = cycle(d.escape, 16); break;
         case 6: d.reroll = !d.reroll; break;
-        case 7: run.duration = 60 * (1 + cycle(run.duration/60 - 1, 30)); break;
+        case 7: drill.duration = 60 * (1 + cycle(drill.duration/60 - 1, 30)); break;
+        case 8: drill.music = !drill.music; break;
         }
     }
-    return true;
 }
 }
 
@@ -392,6 +459,11 @@ bool overrideInput(uint32_t* values, int players)
     const auto& d = *run.drill;
     const int count = std::min(players, 4);
     if (count <= std::max(d.player, d.opponent)) return false;
+    if (run.leave)
+    {
+        std::fill_n(values, count, 0);
+        return true;
+    }
     n02::playbackCopyPads(run.cursor++, values, count);
     uint32_t pad = 0;
     if (!CoreRollbackSampleInput(&pad, sizeof(pad), 1))
@@ -399,9 +471,14 @@ bool overrideInput(uint32_t* values, int players)
         fail("Controller 1 cannot be sampled by the active input plugin.");
         return false;
     }
-    if (!menuInput(pad) && run.elapsed >= 0)
+    const auto press = pad & ~run.held;
+    run.held = pad;
+    run.consumed &= pad;
+    if (press & start) run.menu = 0;
+    else if (press & left) mailbox.retry = true;
+    if (run.elapsed >= 0)
     {
-        values[d.player] = pad & ~(start | left);
+        values[d.player] = pad & ~(start | left | run.consumed);
         values[d.opponent] = run.defender.input(run.live.ports[d.opponent],
                                                 run.live.ports[d.player], values[d.opponent]);
     }

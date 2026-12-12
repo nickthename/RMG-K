@@ -20,9 +20,31 @@ bool groundedAction(int a) { return a == 0xa || (a >= 0xb && a <= 0x13) || (a >=
 void Defender::reset(const Defense& config, uint32_t seed)
 {
     *this = Defender{};
+    random.seed(seed);
+    configure(config);
+}
+
+// Keep the hit counters, input timing and random sequence across a menu pause.
+// Only replace a response already in progress if its setting actually changed.
+void Defender::configure(const Defense& config)
+{
+    const auto old = settings;
     settings = config;
     for (int& weight : settings.weights) weight = std::clamp(weight, 0, 100);
-    random.seed(seed);
+    if (pendingTech && old.techs != settings.techs) choice = chooseTech();
+    if (previous.present && old.di != settings.di) di = chooseDI();
+    if (previous.present && old.direction != settings.direction) direction = chooseDirection();
+}
+
+DI Defender::chooseDI()
+{
+    return settings.di == DI::Random ? (random() & 1 ? DI::Slide : DI::Smash) : settings.di;
+}
+
+Direction Defender::chooseDirection()
+{
+    return settings.direction == Direction::Random
+        ? Direction(int(Direction::Left) + int(random() % 4)) : settings.direction;
 }
 
 Tech Defender::chooseTech()
@@ -72,9 +94,8 @@ uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t record
         release = false;
         if (!before.present || f.hits <= 1 || !before.hits)
         {
-            di = settings.di == DI::Random ? (random() & 1 ? DI::Slide : DI::Smash) : settings.di;
-            direction = settings.direction == Direction::Random
-                ? Direction(int(Direction::Left) + int(random() % 4)) : settings.direction;
+            di = chooseDI();
+            direction = chooseDirection();
         }
     }
     if (pendingTech && choice != Tech::Recorded && f.hitlag)

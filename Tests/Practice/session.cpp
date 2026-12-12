@@ -19,6 +19,9 @@ using Callback = void (*)(const uint32_t*, size_t);
 Callback tick = nullptr;
 void setBoundary(Callback cb) { tick = cb; }
 uint32_t pad = 0x80000000;
+std::vector<uint32_t> menuPads;
+int savedAttempt, savedElapsed;
+uint32_t savedVolume;
 int saves = 0, restores = 0, seek = -1;
 std::vector<uint32_t> ram(0x100000 / 4);
 uint32_t& word(int address) { return ram.at(address / 4); }
@@ -43,6 +46,15 @@ CoreLibrarySymbol CoreGetLibrarySymbol(CoreLibraryHandle, const char* symbol)
     assert(std::string(symbol) == "set_replay_boundary_callback");
     return reinterpret_cast<CoreLibrarySymbol>(setBoundary);
 }
+bool CorePluginsRedrawScreen()
+{
+    auto state = practice::status();
+    assert(state.menu >= 0 && state.attempt == savedAttempt && state.elapsed == savedElapsed);
+    assert(!menuPads.empty());
+    pad = menuPads.front();
+    menuPads.erase(menuPads.begin());
+    return true;
+}
 bool CoreGetCurrentRomSettings(CoreRomSettings& rom)
 {
     rom.MD5 = "f7c52568a31aadf26e14dc2b6416b2ed";
@@ -53,6 +65,7 @@ int CoreGetKailleraNumPlayers() { return 2; }
 bool CoreStartPlaybackSeek(int target, bool pause) { assert(!pause); seek = target; return true; }
 bool CoreRollbackSaveFullStateInto(CoreRollbackState& state, unsigned char*, int, int record)
 {
+    savedVolume = word(0x9d97c);
     ++saves;
     state.frame = record;
     return true;
@@ -60,6 +73,7 @@ bool CoreRollbackSaveFullStateInto(CoreRollbackState& state, unsigned char*, int
 bool CoreRollbackLoadGameState(const CoreRollbackState& state)
 {
     assert(state.frame == 3);
+    word(0x9d97c) = savedVolume;
     ++restores;
     return true;
 }
@@ -127,6 +141,9 @@ int main()
     assert(sampler.stock(ram.data(),ram.size()*4,1)==StockIcon{});
     word(0x20024) = 0;
 
+    word(0x20ba8) = 0xe426d97c;
+    word(0x20bb4) = 0xac20d978;
+    word(0x9d97c) = 0x46f00000; // BGM volume 30720
     assert(queue(nullptr));
     beginFile();
     frame(1);
@@ -144,6 +161,7 @@ int main()
     assert(!tick && status().phase == Phase::Done && scan.size() == 4);
     assert(scan[2].record == 3 && scan[2].number == 2 && scan[2].ports[1].human);
 
+    assert(word(0x9d97c) == 0x46f00000); // scan did not alter music
     Drill d;
     d.start = scan[2];
     d.handoff = scan[3];
@@ -158,6 +176,7 @@ int main()
     assert(seek == 3 && !overrideInput(values, 2));
     frame(3);
     assert(saves == 1 && status().attempt == 1);
+    assert(!status().music && word(0x9d978)==1 && !word(0x9d97c));
     frame(3); // no PIF read on this VI, lead-in must still be active
     assert(status().elapsed == -1);
     assert(overrideInput(values, 2) && values[0] == 103 && values[1] == 203);
@@ -186,27 +205,39 @@ int main()
     assert(restores == 3 && n02::playbackGetCurrentFrame() == 3);
     word(0x40024) = 10;
     word(0x40040) = 0;
-    pad = 0x10000000;
-    assert(overrideInput(values, 2));
+    auto openMenu = [&](std::vector<uint32_t> inputs) {
+        savedAttempt = status().attempt;
+        savedElapsed = status().elapsed;
+        menuPads = std::move(inputs);
+        pad = 0x10000000;
+        assert(overrideInput(values, 2));
+        frame(3);
+        assert(menuPads.empty() && status().menu == -1);
+    };
     word(0x40024) = 0x33;
     word(0x40040) = 4;
+    // Hold Start, change tech and close with B without resetting the attempt.
+    openMenu({0x10000000, 0x01000000, 0, 0x40000000});
+    assert(status().defense.techs[4] == Tech::Random && restores == 3);
+    assert(status().elapsed == 0 && !word(0x9d97c));
+    assert(overrideInput(values, 2) && values[1] == 0); // no B leak
+    // Wrap up twice to Music, press A, resume using Start.
+    openMenu({0, 0x08000000, 0, 0x08000000, 0x80000000, 0x10000000});
+    assert(status().music && word(0x9d97c) == 0x46f00000 && restores == 3);
+    assert(overrideInput(values, 2)); // held Start must not reopen
     frame(3);
-    assert(status().menu == 0);
-    pad = 0x01000000;
+    assert(restores == 4 && status().music && word(0x9d97c) == 0x46f00000);
+    pad = 0;
     assert(overrideInput(values, 2));
-    frame(3);
-    assert(status().defense.techs[0] == Tech::Random);
-    pad = 0x80000000;
-    assert(overrideInput(values, 2));
-    word(0x40024) = 10;
-    word(0x40040) = 0;
-    frame(3);
-    assert(status().menu == -1 && status().defense.techs[4] == Tech::Random && restores == 4);
+    openMenu({0, 0x08000000, 0x80000000});
+    assert(status().leave && restores == 4);
     cancel();
     assert(!overrideInput(values, 2));
     endFile();
     assert(!tick && status().phase == Phase::Idle);
 
+    word(0x40024) = 10;
+    word(0x40040) = 0;
     d.start.ports[1].damage++;
     assert(queue(&d));
     beginFile();

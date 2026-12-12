@@ -1646,6 +1646,9 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
 
 CORE_EXPORT bool CoreStopEmulation(void)
 {
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    practice::requestStop();
+#endif
     std::string error;
     m64p_error ret;
 

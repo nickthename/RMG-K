@@ -743,6 +743,16 @@ CORE_EXPORT bool CorePluginsConfigureInputLive(ShowLiveInputDialog showDialog, v
     return result == M64ERR_SUCCESS;
 }
 
+bool CorePluginsRedrawScreen()
+{
+    auto& plugin = get_plugin(CorePluginType::Gfx);
+    auto update = plugin.IsHooked() ? reinterpret_cast<void (CALL *)()>(
+        CoreGetLibrarySymbol(plugin.GetHandle(), "UpdateScreen")) : nullptr;
+    if (!update) return false;
+    update();
+    return true;
+}
+
 using SetSkipRendering = void (CALL *)(int, unsigned int*, unsigned int*);
 
 CORE_EXPORT bool CorePluginsSetGfxSkipRendering(bool skip, unsigned int* skipped, unsigned int* rendered)

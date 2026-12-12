@@ -125,6 +125,7 @@ static void defenseTests()
     f.hitlag = 3;
     assert(cpu.input(f,other,1) == 0x5000);
     f.hitlag--;
+    cpu.configure(d); // Closing settings mid-hit must preserve the DI phase.
     assert(cpu.input(f,other,1) == 0);
     f.hitlag = 0;
     assert(cpu.input(f,other,1) == 0x2000b000);

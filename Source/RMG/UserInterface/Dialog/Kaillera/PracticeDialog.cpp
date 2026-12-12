@@ -1008,6 +1008,7 @@ void PracticeDialog::takeOver()
     d.handoff = frames[at];
     d.start = frames[std::max(first,at-45)];
     d.defense = defense;
+    d.music = music;
     d.duration = duration;
     if (!skipCache) archive->resumePoint(d);
     usedCache = bool(d.resume);
@@ -1044,14 +1045,12 @@ void PracticeDialog::poll()
 {
     if (!training) return;
     const auto state = practice::status();
-    if (state.phase == practice::Phase::Playing && !state.leave)
+    if (state.phase == practice::Phase::Playing)
     {
-        if (state.menu<0)
-        {
-            defense = state.defense;
-            duration = state.duration;
-        }
-        return;
+        defense = state.defense;
+        duration = state.duration;
+        music = state.music;
+        if (!state.leave) return;
     }
     if (state.leave || state.phase==practice::Phase::Error || state.phase==practice::Phase::Done ||
         (!n02::isPlaybackActive() && launch.elapsed()>1500))

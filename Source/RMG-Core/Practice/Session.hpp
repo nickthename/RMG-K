@@ -24,6 +24,7 @@ struct Status
     int menu = -1, duration = 0;
     Defense defense{};
     bool leave = false;
+    bool music = false;
 };
 
 // UI thread. Queue only after playbackLoad, before the first state-machine tick.
@@ -35,6 +36,9 @@ Status status();
 Timeline takeScan();
 
 #ifdef CORE_INTERNAL
+// Wake a menu blocked on the emulation thread when the frontend stops.
+void requestStop();
+
 // Emulation thread only.
 void beginFile();
 void endFile();

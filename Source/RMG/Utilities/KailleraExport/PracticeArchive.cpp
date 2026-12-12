@@ -600,7 +600,8 @@ void PracticeArchive::resumePoint(practice::Drill& drill) const
 {
     drill.resume.reset();
     drill.resumeRecord = -1;
-    const auto bytes = restore(cachePath(inputs,romHash),drill.start.record,drill.resumeRecord);
+    const int target = drill.start.record - (drill.music ? 0 : practice::musicLeadRecords);
+    const auto bytes = restore(cachePath(inputs,romHash),target,drill.resumeRecord);
     if (!bytes.isEmpty()) drill.resume = std::make_shared<std::vector<unsigned char>>(bytes.begin(),bytes.end());
 }
 

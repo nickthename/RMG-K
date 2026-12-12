@@ -702,7 +702,7 @@ static void renderPractice(const practice::Status& state)
     {
         label(12,6,state.elapsed < 0 ? "Ready  " + std::to_string(-state.elapsed) :
               "Try  " + std::to_string(state.attempt),mint);
-        label(122,6,"START   Defense      D-left   Retry",white);
+        label(122,6,"START   Settings     D-left   Retry",white);
         return;
     }
     const auto& d = state.defense;
@@ -712,21 +712,21 @@ static void renderPractice(const practice::Status& state)
     static const char* rate[] = {"Fast","Medium","Slow"};
     static const char* escape[] = {"Recorded","Neutral","Jump","Neutral air","Up B","Down B","Fast fall",
         "Shield","Up tilt","Neutral B","Jab","Down tilt","Forward air","Back air","Up air","Down air"};
-    const char* names[] = {"Tech","DI","Direction","DI speed","DI starts on hit","Act out","Reroll on retry",
-                            "Loop length","Return to viewer"};
+    const char* names[] = {"Tech","DI","Direction","DI speed","DI starts on hit","Act out","Random choices",
+                            "Loop length","Music","Return to viewer"};
     const std::string values[] = {tech[int(d.techs[0])], di[int(d.di)], direction[int(d.direction)],
-        rate[d.strength], std::to_string(d.firstHit), escape[int(d.escape)], d.reroll ? "Yes" : "No",
-        std::to_string(state.duration/60) + " sec", ""};
-    label(18,14,"OPPONENT DEFENSE",mint);
-    for (int i = 0; i < 9; ++i)
+        rate[d.strength], std::to_string(d.firstHit), escape[int(d.escape)], d.reroll ? "New each try" : "Repeat",
+        std::to_string(state.duration/60) + " sec", state.music ? "On" : "Off", ""};
+    label(18,12,"PRACTICE PAUSED",mint);
+    for (int i = 0; i < 10; ++i)
     {
-        const float row = 42 + i*29;
+        const float row = 40 + i*27;
         const bool selected = state.menu == i;
         if (selected) draw->AddRectFilled(pos(8,row-5),pos(372,row+21),IM_COL32(33,77,80,255),4*scale);
         label(18,row,names[i],selected ? mint : white);
-        if (i < 8) label(201,row,selected ? "<  " + values[i] + "  >" : values[i],white);
+        if (i < 9) label(192,row,selected ? "<  " + values[i] + "  >" : values[i],white);
     }
-    label(18,310,state.menu == 8 ? "A   Return       B   Close" : "A   Apply and retry       B   Cancel",mint);
+    label(18,314,state.menu == 9 ? "A   Return       B / START   Resume" : "A   Change       B / START   Resume",mint);
 }
 #endif
 

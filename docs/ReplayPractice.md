@@ -17,13 +17,17 @@ Set **Start control** to the cursor or a few frames earlier, then click **Take o
 
 | Controller 1 | Action |
 | --- | --- |
-| Start | Open opponent defense |
+| Start | Pause and open practice settings |
 | D-pad or stick | Move up or down and change values left or right |
-| A or Start | Apply and retry, or select Return to viewer |
-| B | Cancel edits |
+| A | Cycle the selected value or select Return to viewer |
+| B or Start | Keep changes and resume from the paused frame |
 | D-pad left outside menu | Retry immediately |
 
-The drill keeps running behind the menu. Choose tech direction, DI, response after hitstun, randomization and loop length. These are controller inputs, so timing and the game state determine whether an action succeeds. Select **Return to viewer** in the menu or press Escape to go back to the timeline. The emulator draws this menu over the game. No patched ROM is needed.
+Music starts off in practice. Turn **Music** on to hear the soundtrack. Sound effects keep their normal volume.
+
+**Random choices** controls random techs, DI and DI direction. **New each try** rolls again on each retry, so the same result can still come up twice. **Repeat** uses the same sequence of rolls for the same events. Fixed responses are unaffected.
+
+Choose tech direction, DI, response after hitstun and loop length. These are controller inputs, so timing and the game state determine whether an action succeeds. Select **Return to viewer** in the menu or press Escape to go back to the timeline. The emulator draws this menu over the game. No patched ROM is needed.
 
 ## Files and tradeoffs
 

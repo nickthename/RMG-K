@@ -9,10 +9,13 @@ class Defender
 {
 public:
     void reset(const Defense& config, uint32_t seed);
+    void configure(const Defense& config);
     uint32_t input(const Fighter& self, const Fighter& other, uint32_t recorded);
     Tech chooseTech();
 
 private:
+    DI chooseDI();
+    Direction chooseDirection();
     std::mt19937 random;
     Defense settings;
     Fighter previous;
