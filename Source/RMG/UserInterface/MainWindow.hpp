@@ -76,6 +76,7 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
     void OpenROM(QString file, QString disk, bool fullscreen, bool quitAfterEmulation, int stateSlot);
 #ifdef NETPLAY
     QString ResolveKailleraRomByName(QString gameName);
+    void ShowPracticePage(QDialog* page);
     QString ResolvePracticeRom(const QString& gameName, const QString& digest = {});
     void SetPracticeRom(const QString& path) { practiceRom = path; }
     // Makes this a live replay viewer window (--stream-viewer): it plays the
@@ -86,6 +87,9 @@ class MainWindow : public QMainWindow, private Ui::MainWindow
 
   private:
     QString practiceRom;
+    QPointer<QDialog> practicePage;
+    QByteArray browserGeometry;
+    void openPlaybackList(bool showList);
     void setDebugReplayStatusMessage(const std::string& message);
     void startVerifyDebugReplay(bool withGraphics, bool stress = false);
 

@@ -2,6 +2,7 @@
 // the emulator callbacks, controller and memory so no commercial ROM is needed.
 #define CORE_INTERNAL
 #include "Practice/Session.hpp"
+#include "Practice/Menu.hpp"
 #include "Emulation.hpp"
 #include "Kaillera.hpp"
 #include "RollbackNetcode.hpp"
@@ -87,6 +88,23 @@ bool CoreRollbackSampleInput(void* data, int size, int players)
 int main()
 {
     using namespace practice;
+    // Cycling and the popup must cover the same values. Moving along the
+    // short last row of DI or Direction must never select an empty cell.
+    for (int row = 0; row < menu::Return; ++row)
+    {
+        Drill drill;
+        const auto& grid = menu::settings[row];
+        for (int i = 0; i < grid.count; ++i)
+        {
+            menu::select(drill,row,i);
+            assert(menu::current(row,drill.defense,drill.duration,drill.music) == i);
+            assert(!grid.label(i).empty());
+            int next = grid.move(i,0,1);
+            assert(next >= 0 && next < grid.count && grid.move(next,0,-1) == i);
+            next = grid.move(i,1,0);
+            assert(next >= 0 && next < grid.count && grid.move(next,-1,0) == i);
+        }
+    }
     std::string file(400, 0);
     file.replace(0, 4, "KRC1");
     file[264] = 1;
@@ -240,20 +258,32 @@ int main()
     assert(status().defense.techs[4] == Tech::Random && restores == 3);
     assert(status().elapsed == 0 && !word(0x9d97c));
     assert(overrideInput(values, 2) && values[1] == 0); // no B leak
-    // Wrap up twice to Music, press A, resume using Start.
-    openMenu({0, 0x08000000, 0, 0x08000000, 0x80000000, 0x10000000});
+    // A opens at the current choice, holding it cannot auto-confirm.
+    // Stick down and left from Random selects Left. Cancel a second change.
+    constexpr uint32_t A = 0x80000000, B = 0x40000000, Start = 0x10000000;
+    constexpr uint32_t Up = 0x08000000, Down = 0x04000000, Right = 0x01000000;
+    openMenu({A,A,0,0xb0,0,0xb000,0,A,0,A,Down,B,0,B});
+    assert(status().defense.techs[0] == Tech::Left && status().picker == -1);
+    // Wrap up twice to Music. A, right, A selects On. Navigate the eight
+    // rows of Act out and wrap to the final option using up and right.
+    openMenu({Up,0,Up,A,Right,A,Up,0,Up,A,Up,0,Right,A,Start});
+    assert(status().defense.escape == Escape::Dair);
     assert(status().music && word(0x9d97c) == 0x46f00000 && restores == 3);
     assert(overrideInput(values, 2)); // held Start must not reopen
     frame(3);
-    assert(restores == 3 && status().elapsed == 2);
+    assert(restores == 3 && status().elapsed == 3);
     // Explicit retry must still take effect immediately in hitlag.
     pad = 0x02000000;
     assert(overrideInput(values, 2));
     frame(3);
     assert(restores == 4 && status().music && word(0x9d97c) == 0x46f00000);
+    // Loop length opens at 1s for this short test drill. Select 7s and
+    // make sure Start dismisses a subsequent unconfirmed selection.
+    openMenu({Up,0,Up,0,Up,A,Down,Right,A,0,A,Right,Start});
+    assert(status().duration == 420 && status().picker == -1);
     pad = 0;
     assert(overrideInput(values, 2));
-    openMenu({0, 0x08000000, 0x80000000});
+    openMenu({0, Up, A});
     assert(status().leave && restores == 4);
     cancel();
     assert(!overrideInput(values, 2));

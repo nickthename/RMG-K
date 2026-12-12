@@ -82,6 +82,7 @@
 #include <QLayout>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QWindow>
 
 #ifdef KCA_DRAG_DROP
 #include <KUrlMimeData>
@@ -1839,6 +1840,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
         CoreSettingsSetValue(SettingsID::GUI_ConfirmExitWhileInGame, !skipExitConfirmation);
     }
 
+    // A running drill still uses the playback session. Keep its page and
+    // replay list alive until the emulation thread has stopped.
+    if (practicePage && !inEmulation) practicePage->accept();
+
     // we have to make sure we save the geomtry
     // for the ROM browser when emulation
     // isn't running (or hasn't run at all)
@@ -1866,6 +1871,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         QCoreApplication::processEvents();
     }
 
+    if (practicePage) practicePage->accept();
     this->ui_Widget_RomBrowser->StopRefreshRomList();
 
     this->coreCallBacks->Stop();
@@ -2442,8 +2448,22 @@ void MainWindow::updateUI(bool inEmulation, bool isPaused)
         }
 
         this->storeGeometry();
+        // A hidden page still contributes its minimum size to QStackedWidget.
+        // Detach it during gameplay so small game resolutions still work.
+        if (practicePage && ui_Widgets->indexOf(practicePage) >= 0)
+            ui_Widgets->removeWidget(practicePage);
     }
 #ifdef NETPLAY
+    else if (practicePage && !ui_NoSwitchToRomBrowser)
+    {
+        loadGeometry();
+        menuBar()->hide();
+        toolBar->hide();
+        statusBar()->hide();
+        if (ui_Widgets->indexOf(practicePage) < 0) ui_Widgets->addWidget(practicePage);
+        ui_Widgets->setCurrentWidget(practicePage);
+        setWindowTitle(practicePage->windowTitle() + " - " + ui_WindowTitle);
+    }
     else if (this->isStreamViewer())
     {
         // No ROM browser here: the page saying how the stream stands.
@@ -2503,6 +2523,7 @@ void MainWindow::storeGeometry(void)
     this->ui_Geometry = this->saveGeometry();
     this->ui_Geometry_Maximized = this->isMaximized();
     this->ui_Geometry_Saved = true;
+    if (practicePage) return; // Do not persist practice dimensions as the ROM browser size.
 
     std::string geometryStr = this->ui_Geometry.toBase64().toStdString();
     CoreSettingsSetValue(SettingsID::RomBrowser_Geometry, geometryStr);
@@ -3769,6 +3790,7 @@ void MainWindow::on_EventFilter_FileDropped(QDropEvent *event)
         return;
     }
 
+    if (practicePage) return;
     bool inEmulation     = (this->ui_Widgets->currentIndex() != 0);
     bool confirmDragDrop = CoreSettingsGetBoolValue(SettingsID::GUI_ConfirmDragDrop);
     bool refreshRomList  = false;
@@ -4764,18 +4786,60 @@ void MainWindow::cleanupLobbySpectateSession()
 void MainWindow::OpenPractice(const QString& path)
 {
 #ifdef NETPLAY
-    on_Action_Playback();
+    if (practicePage) return;
+    openPlaybackList(false);
     if (auto* dialog = findChild<KailleraPlaybackDialog*>()) dialog->openPractice(path);
 #endif
 }
 
+#ifdef NETPLAY
+void MainWindow::ShowPracticePage(QDialog* page)
+{
+    browserGeometry = saveGeometry();
+    practicePage = page;
+    connect(page, &QDialog::finished, this, [this, page] {
+        ui_Widgets->removeWidget(page);
+        practicePage.clear();
+        page->deleteLater();
+        menuBar()->setVisible(ui_ShowMenubar);
+        toolBar->setVisible(ui_ShowToolbar);
+        statusBar()->setVisible(ui_ShowStatusbar);
+        updateUI(false, false);
+        restoreGeometry(browserGeometry);
+        ui_Widget_RomBrowser->setFocus();
+    });
+    updateUI(false, false);
+    if (windowHandle() && !isMaximized() && !isFullScreen())
+    {
+        // Expand a small library window without pushing the title bar off-screen.
+        const auto area = screen()->availableGeometry().marginsRemoved(windowHandle()->frameMargins());
+        const auto target = size().expandedTo(QSize(1140,790)).boundedTo(area.size());
+        QRect rect(geometry().topLeft(), target);
+        if (rect.right() > area.right()) rect.moveRight(area.right());
+        if (rect.bottom() > area.bottom()) rect.moveBottom(area.bottom());
+        if (rect.left() < area.left()) rect.moveLeft(area.left());
+        if (rect.top() < area.top()) rect.moveTop(area.top());
+        setGeometry(rect);
+    }
+    raise();
+    activateWindow();
+}
+#endif
+
 void MainWindow::on_Action_Playback(void)
 {
+    openPlaybackList(true);
+}
+
+void MainWindow::openPlaybackList(bool showList)
+{
 #ifdef NETPLAY
+    if (practicePage) return;
     // If already open, just bring it to front
     auto* existing = findChild<KailleraPlaybackDialog*>();
     if (existing)
     {
+        if (!showList) return;
         existing->raise();
         existing->activateWindow();
         return;
@@ -4813,7 +4877,7 @@ void MainWindow::on_Action_Playback(void)
             this->updateUI(this->emulationThread->isRunning(), CoreIsEmulationPaused());
         }
     });
-    dialog->show();
+    if (showList) dialog->show();
 #endif // NETPLAY
 }
 

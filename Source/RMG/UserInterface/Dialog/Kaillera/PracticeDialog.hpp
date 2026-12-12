@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 
+namespace UserInterface { class MainWindow; }
 class QComboBox;
 class QLabel;
 class QListWidget;
@@ -21,7 +22,7 @@ class PracticeDialog final : public QDialog
 public:
     using Play = std::function<bool(const QByteArray&, const practice::Drill*)>;
     ~PracticeDialog() override;
-    PracticeDialog(QWidget* parent, const QString& selected, Play play, std::function<void()> stop);
+    PracticeDialog(UserInterface::MainWindow* parent, const QString& selected, Play play, std::function<void()> stop);
     void done(int result) override;
     void changeEvent(QEvent* event) override;
 
@@ -44,6 +45,7 @@ private:
     int player() const;
     int opponent() const;
 
+    UserInterface::MainWindow* host;
     Play play;
     std::function<void()> stop;
     std::unique_ptr<KailleraExport::PracticeArchive> archive;

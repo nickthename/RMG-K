@@ -366,12 +366,12 @@ public:
 
 PracticeDialog::~PracticeDialog() = default;
 
-PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play start, std::function<void()> halt)
-    : QDialog(parent), play(std::move(start)), stop(std::move(halt))
+PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString& selected, Play start, std::function<void()> halt)
+    : QDialog(parent), host(parent), play(std::move(start)), stop(std::move(halt))
 {
     setWindowTitle("Replay practice");
-    setWindowFlags(windowFlags() | Qt::WindowMaximizeButtonHint);
-    resize(1140,790);
+    setWindowFlags(Qt::Widget); // A page of the main window's central stack.
+    setWindowIcon(host->windowIcon());
     setObjectName("lab");
     styled = Theme::styleKey(Theme::appIsDark());
     setStyleSheet(practiceStyle());
@@ -388,9 +388,13 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
     openButton = button("Open recording…",":/icons/white/svg/folder-open-line.svg");
     cancelButton = button("Cancel");
     cancelButton->hide();
-    auto* top = row({title,fileName,cancelButton,openButton});
-    top->setSpacing(18);
-    top->setStretch(1,1);
+    auto* replays = button("Replays","arrow-left-s-line");
+    auto* browser = button("ROM browser");
+    connect(replays,&QPushButton::clicked,this,&QDialog::reject);
+    connect(browser,&QPushButton::clicked,this,&QDialog::accept);
+    auto* top = row({replays,title,fileName,cancelButton,openButton,browser});
+    top->setSpacing(12);
+    top->setStretch(2,1);
     layout->addLayout(top);
     notice = new QLabel;
     notice->setWordWrap(true);
@@ -554,15 +558,16 @@ PracticeDialog::PracticeDialog(QWidget* parent, const QString& selected, Play st
         });
     for (auto* field : {kind,moveFilter,yourCharacter,theirCharacter})
         connect(field,&QComboBox::activated,this,[this](int){ search(); });
-    auto* back = new QShortcut(QKeySequence(Qt::Key_Escape),parent->parentWidget());
-    back->setEnabled(false);
-    connect(back,&QShortcut::activated,this,&PracticeDialog::finish);
-    connect(this,&QObject::destroyed,back,&QObject::deleteLater);
-    auto* timer = new QTimer(this);
-    connect(timer,&QTimer::timeout,this,[this,back] {
-        poll();
-        back->setEnabled(training);
+    auto* back = new QShortcut(QKeySequence(Qt::Key_Escape),host);
+    back->setAutoRepeat(false);
+    connect(back,&QShortcut::activated,this,[this] {
+        if (training) finish();
+        else reject();
     });
+    connect(this,&QObject::destroyed,back,&QObject::deleteLater);
+    connect(this,&QDialog::finished,back,[back] { back->setEnabled(false); });
+    auto* timer = new QTimer(this);
+    connect(timer,&QTimer::timeout,this,&PracticeDialog::poll);
     timer->start(90);
     QTimer::singleShot(0,this,[this,selected] {
         if (selected.isEmpty()) choose();
@@ -640,8 +645,7 @@ void PracticeDialog::openRecording(const QString& path)
         return load(std::move(data),target);
     }
     const auto title = QString::fromUtf8(raw.mid(132,128).split('\0').first());
-    auto* window = qobject_cast<UserInterface::MainWindow*>(parentWidget()->parentWidget());
-    const auto rom = window ? window->ResolvePracticeRom(title) : QString();
+    const auto rom = host->ResolvePracticeRom(title);
     if (rom.isEmpty()) return report("Add "+title+" to the ROM browser, refresh it, then reopen the recording.");
     if (!QDir().mkpath(library())) return report("Cannot create "+library());
     convert(info.absoluteFilePath(),target,rom);
@@ -697,10 +701,9 @@ void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& 
 {
     preview.reset();
     archive = std::move(data);
-    auto* window = qobject_cast<UserInterface::MainWindow*>(parentWidget()->parentWidget());
-    if (window && archive->compact())
+    if (archive->compact())
     {
-        const auto rom = window->ResolvePracticeRom({},archive->digest());
+        const auto rom = host->ResolvePracticeRom({},archive->digest());
         if (!rom.isEmpty())
         {
             preview = std::make_unique<PracticePreview>(archive->path(),rom);
@@ -1012,16 +1015,12 @@ void PracticeDialog::takeOver()
     d.duration = duration;
     if (!skipCache) archive->resumePoint(d);
     usedCache = bool(d.resume);
-    auto* window = qobject_cast<UserInterface::MainWindow*>(parentWidget()->parentWidget());
-    const auto rom = window ? window->ResolvePracticeRom({},archive->digest()) : QString();
+    const auto rom = host->ResolvePracticeRom({},archive->digest());
     if (rom.isEmpty()) return report("The exact ROM used for this recording is missing. Refresh your ROM library.");
     if (!play(archive->inputs,&d)) return report("Wait for the emulator to stop, then try again.");
-    window->SetPracticeRom(rom);
+    host->SetPracticeRom(rom);
     training = true;
-    hide();
-    parentWidget()->hide();
-    window->raise();
-    window->activateWindow();
+    setEnabled(false);
     launch.start();
 }
 
@@ -1029,16 +1028,12 @@ void PracticeDialog::finish()
 {
     if (!training) return;
     training = false;
-    if (auto* window = qobject_cast<UserInterface::MainWindow*>(parentWidget()->parentWidget()))
-        window->SetPracticeRom({});
+    host->SetPracticeRom({});
     practice::cancel();
     stop();
     report({});
     seek(cursor);
-    parentWidget()->show();
-    show();
-    raise();
-    activateWindow();
+    setEnabled(true);
 }
 
 void PracticeDialog::poll()

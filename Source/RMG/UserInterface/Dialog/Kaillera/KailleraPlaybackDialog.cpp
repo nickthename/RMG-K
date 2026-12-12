@@ -606,7 +606,7 @@ static constexpr double kExportMaxFinalizeSeconds = 5.0;
 KailleraPlaybackDialog::KailleraPlaybackDialog(QWidget* parent)
     : QDialog(parent)
 {
-    setWindowIcon(QIcon(":Resource/Kaillera.svg"));
+    if (parent) setWindowIcon(parent->windowIcon());
     setupUI();
 
     // Timer to detect playback ending naturally
@@ -899,7 +899,9 @@ void KailleraPlaybackDialog::openPractice(const QString& path)
         QMessageBox::information(this, tr("Replay practice"), tr("Stop playback before opening practice."));
         return;
     }
-    auto* dialog = new PracticeDialog(this, path,
+    auto* host = qobject_cast<UserInterface::MainWindow*>(parentWidget());
+    if (!host) return;
+    auto* dialog = new PracticeDialog(host, path,
         [this](const QByteArray& inputs, const practice::Drill* drill) {
             if (emulationAlive() || n02::isPlaybackActive() || m_playbackWasActive) return false;
             m_seekTarget = -1;
@@ -915,13 +917,18 @@ void KailleraPlaybackDialog::openPractice(const QString& path)
             stopPlayback(false);
             return false;
         }, [this] { stopPlayback(false); });
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    // Keep the playback timer alive while preventing concurrent seeks.
-    // The separate game window remains available to the player.
-    setEnabled(false);
-    dialog->setEnabled(true);
-    connect(dialog, &QDialog::finished, this, [this] { setEnabled(true); });
-    dialog->show();
+    // Keep the selected row and playback timer alive behind the practice page.
+    hide();
+    host->ShowPracticePage(dialog);
+    connect(dialog, &QDialog::finished, this, [this](int result) {
+        if (result == QDialog::Accepted) close();
+        else
+        {
+            show();
+            raise();
+            activateWindow();
+        }
+    });
 }
 
 int KailleraPlaybackDialog::rowForRecording(const QString& krecPath) const

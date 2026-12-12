@@ -15,8 +15,6 @@ struct Sampler
     Frame sample(const uint32_t* words, size_t bytes, int record);
 };
 
-constexpr int returnToViewerRow = 8;
-
 enum class Phase { Idle, Waiting, Scanning, Seeking, Playing, Done, Error };
 struct Status
 {
@@ -27,6 +25,7 @@ struct Status
     Defense defense{};
     bool leave = false;
     bool music = false;
+    int picker = -1; // tentative option, -1 on the main settings list
 };
 
 // UI thread. Queue only after playbackLoad, before the first state-machine tick.

@@ -4,6 +4,8 @@ Open **Replays**, select a KREC and click **Practice**. The first visit converts
 
 Add the matching .z64 to the ROM browser before converting or taking over. The mapped builds are Smash Remix 2.0.1, US and Japanese Smash 64, and US 19XX TE 1.6. Browsing without a ROM uses the embedded one-second previews. Full playback and exact frame stepping use the matching ROM. Conversion depends on the original recording playing in sync.
 
+Practice opens in the main RMG-K window. **Replays** goes back to your recordings and **ROM browser** goes straight to the games list.
+
 ## Find a situation
 
 - **You** defaults to the local port from the recording. Pick the two ports of interest. The two fighter filters apply across games, so you can isolate matches against one character.
@@ -19,9 +21,12 @@ Set **Start control** to the cursor or a few frames earlier, then click **Take o
 | --- | --- |
 | Start | Pause and open practice settings |
 | D-pad or stick | Move up or down and change values left or right |
-| A | Cycle the selected value or select Return to viewer |
-| B or Start | Keep changes and resume from the paused frame |
+| A | Open all choices for a setting, confirm the highlighted choice, or select Return to viewer |
+| B | Back out of the choices without changing the value, or resume from the main settings list |
+| Start while paused | Resume with confirmed changes |
 | D-pad left outside menu | Retry immediately |
+
+In the options grid, the dot marks your current choice. Use the stick or D-pad to move the highlight. Hold a direction to scroll.
 
 Music starts off in practice. Turn **Music** on to hear the soundtrack. Sound effects keep their normal volume.
 

@@ -12,6 +12,7 @@
 #include <RMG-Core/Directories.hpp>
 #ifdef NETPLAY
 #include <RMG-Core/Practice/Session.hpp>
+#include <RMG-Core/Practice/Menu.hpp>
 #endif
 #include <RMG-Core/Callback.hpp>
 #include <RMG-Core/Plugins.hpp>
@@ -26,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cfloat>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -689,6 +691,7 @@ static void renderPractice(const practice::Status& state)
     auto* draw = ImGui::GetForegroundDrawList();
     const auto size = ImGui::GetIO().DisplaySize;
     const float scale = std::min(size.x / 440.f, size.y / 390.f);
+    if (scale <= 0) return;
     const float x = (size.x - 380*scale)/2;
     const float y = state.menu < 0 ? size.y - 32*scale : (size.y - 342*scale)/2;
     auto pos = [&](float a, float b) { return ImVec2(x + a*scale, y + b*scale); };
@@ -705,30 +708,55 @@ static void renderPractice(const practice::Status& state)
         label(122,6,"START   Settings     D-left   Retry",white);
         return;
     }
-    const auto& d = state.defense;
-    static const char* tech[] = {"Recorded","Random","Left","Right","In place","Miss","Forward","Backward"};
-    static const char* di[] = {"Recorded","None","Smash","Slide","Random"};
-    static const char* direction[] = {"Away","Toward","Left","Right","Up","Down","Random"};
-    static const char* rate[] = {"Fast","Medium","Slow"};
-    static const char* escape[] = {"Recorded","Neutral","Jump","Neutral air","Up B","Down B","Fast fall",
-        "Shield","Up tilt","Neutral B","Jab","Down tilt","Forward air","Back air","Up air","Down air"};
-    const char* names[] = {"Tech","DI","Direction","DI speed","DI starts on hit","Act out",
-                            "Loop length","Music","Return to viewer"};
-    const std::string values[] = {tech[int(d.techs[0])], di[int(d.di)], direction[int(d.direction)],
-        rate[d.strength], std::to_string(d.firstHit), escape[int(d.escape)],
-        std::to_string(state.duration/60) + " sec", state.music ? "On" : "Off", ""};
+    namespace menu = practice::menu;
+    auto current = [&](int row) {
+        return menu::current(row, state.defense, state.duration, state.music);
+    };
     label(18,12,"PRACTICE PAUSED",mint);
-    constexpr int last = practice::returnToViewerRow;
-    static_assert(std::size(names) == last + 1 && std::size(values) == last + 1);
-    for (int i = 0; i <= last; ++i)
+    for (int i = 0; i <= menu::Return; ++i)
     {
+        const auto& setting = menu::settings[i];
         const float row = 42 + i*29;
         const bool selected = state.menu == i;
         if (selected) draw->AddRectFilled(pos(8,row-5),pos(372,row+21),IM_COL32(33,77,80,255),4*scale);
-        label(18,row,names[i],selected ? mint : white);
-        if (i < last) label(192,row,selected ? "<  " + values[i] + "  >" : values[i],white);
+        label(18,row,setting.name,selected ? mint : white);
+        if (i == menu::Return) continue;
+        auto value = setting.label(current(i));
+        if (i == menu::LoopLength) value += " sec";
+        label(192,row,selected ? "<  " + value + "  >" : value,white);
     }
-    label(18,310,state.menu == last ? "A   Return       B / START   Resume" : "A   Change       B / START   Resume",mint);
+    if (state.picker < 0)
+    {
+        label(18,310,state.menu == menu::Return ? "A   Return       B / START   Resume" :
+              "A   Options      B / START   Resume",mint);
+        return;
+    }
+
+    const auto& grid = menu::settings[state.menu];
+    const int rows = (grid.count + grid.columns - 1) / grid.columns;
+    const float width = 320.f / grid.columns;
+    const float top = (342 - (74 + rows*30)) / 2.f;
+    const float bottom = 342 - top;
+    draw->AddRectFilled(pos(0,0),pos(380,342),IM_COL32(3,8,16,190),6*scale);
+    draw->AddRectFilled(pos(18,top),pos(362,bottom),IM_COL32(18,30,47,255),7*scale);
+    draw->AddRect(pos(18,top),pos(362,bottom),IM_COL32(64,103,121,255),7*scale);
+    label(36,top+11,state.menu == menu::LoopLength ? "Loop length (sec)" : grid.name,mint);
+    const int active = current(state.menu);
+    for (int i = 0; i < grid.count; ++i)
+    {
+        const float left = 30 + (i % grid.columns)*width;
+        const float row = top + 36 + (i / grid.columns)*30;
+        const bool focused = state.picker == i;
+        draw->AddRectFilled(pos(left+2,row),pos(left+width-2,row+26),
+                            focused ? mint : IM_COL32(34,50,70,255),4*scale);
+        const auto text = grid.label(i);
+        const float textWidth = ImGui::GetFont()->CalcTextSizeA(15*scale,FLT_MAX,0,text.c_str()).x / scale;
+        const auto ink = focused ? IM_COL32(7,29,35,255) : white;
+        label(left+(width-textWidth)/2,row+5,text,ink);
+        if (i == active)
+            draw->AddCircleFilled(pos(left+11,row+13),2.5f*scale,focused ? ink : mint);
+    }
+    label(36,bottom-28,"A   Select       B   Back",white);
 }
 #endif
 

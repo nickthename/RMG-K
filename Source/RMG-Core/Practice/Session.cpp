@@ -1,6 +1,7 @@
 #define CORE_INTERNAL
 #include "Session.hpp"
 #include "Defense.hpp"
+#include "Menu.hpp"
 #include "Emulation.hpp"
 #include "Kaillera.hpp"
 #include "Library.hpp"
@@ -48,7 +49,8 @@ struct Run
     Timeline scan;
     bool started = false, failed = false, leave = false;
     uint32_t held = 0;
-    int menu = -1;
+    int menu = -1, picker = -1;
+    int repeatDelay = 0;
     uint32_t consumed = 0;
     float originalVolume = 0;
     bool muted = false, checkpointMuted = false;
@@ -233,7 +235,7 @@ void publish()
     std::lock_guard lock(mailbox.mutex);
     if (!mailbox.cancel)
         mailbox.state = {Phase::Playing, run.attempt, run.elapsed, {}, run.menu,
-                         d.duration, d.defense, run.leave, d.music};
+                         d.duration, d.defense, run.leave, d.music, run.picker};
 }
 
 // Stay at a single VI. Only the host pad and graphics plugin run here.
@@ -438,32 +440,52 @@ void menuInput(uint32_t pad)
     const auto press = nav & ~run.held;
     run.held = nav;
     auto& drill = *run.drill;
-    auto& d = drill.defense;
-    constexpr int last = returnToViewerRow;
-    const bool resume = press & (start | bButton);
+    constexpr int last = menu::Return;
+    const bool resume = (press & start) || (run.picker < 0 && (press & bButton));
     if (resume || (run.menu == last && (press & aButton)))
     {
         run.leave = !resume;
-        run.defender.configure(d);
+        run.defender.configure(drill.defense);
         run.consumed = pad & (aButton | bButton | up | down | right);
-        run.menu = -1;
+        run.menu = run.picker = -1;
+        return;
     }
-    else if (press & up) run.menu = (run.menu + last) % (last + 1);
-    else if (press & down) run.menu = (run.menu + 1) % (last + 1);
-    else if (press & (left | right | aButton))
+
+    const auto& setting = menu::settings[run.menu];
+    if (run.picker >= 0)
     {
-        const int delta = press & left ? -1 : 1;
-        auto cycle = [delta](auto value, int n) { return decltype(value)((int(value)+delta+n)%n); };
-        switch (run.menu)
+        if (press & (aButton | bButton))
         {
-        case 0: d.techs.fill(cycle(d.techs[0], 8)); break;
-        case 1: d.di = cycle(d.di, 5); break;
-        case 2: d.direction = cycle(d.direction, 7); break;
-        case 3: d.strength = cycle(d.strength, 3); break;
-        case 4: d.firstHit = 1 + cycle(d.firstHit-1, 10); break;
-        case 5: d.escape = cycle(d.escape, 16); break;
-        case 6: drill.duration = 60 * (1 + cycle(drill.duration/60 - 1, 30)); break;
-        case 7: drill.music = !drill.music; break;
+            if (!(press & bButton)) menu::select(drill, run.menu, run.picker);
+            run.picker = -1;
+            return;
+        }
+        // Repeat only inside the grid. Holding A never selects twice.
+        constexpr uint32_t directions = up | down | left | right;
+        if (!(nav & directions)) return;
+        if (press & directions) run.repeatDelay = 18;
+        else if (--run.repeatDelay > 0) return;
+        else run.repeatDelay = 5;
+        const int dy = (nav & up) ? -1 : (nav & down) ? 1 : 0;
+        const int dx = dy ? 0 : (nav & left) ? -1 : 1;
+        run.picker = setting.move(run.picker, dx, dy);
+        return;
+    }
+
+    if (press & up) run.menu = (run.menu + last) % (last + 1);
+    else if (press & down) run.menu = (run.menu + 1) % (last + 1);
+    else if (run.menu != last && (press & (left | right | aButton)))
+    {
+        const int index = menu::current(run.menu, drill.defense, drill.duration, drill.music);
+        if (press & aButton)
+        {
+            run.picker = index;
+            run.repeatDelay = 18;
+        }
+        else
+        {
+            const int delta = press & left ? -1 : 1;
+            menu::select(drill, run.menu, (index + delta + setting.count) % setting.count);
         }
     }
 }
