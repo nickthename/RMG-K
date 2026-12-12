@@ -36,6 +36,7 @@
 #endif
 
 #include "PreciseWait.hpp"
+#include "RollbackFrameBudget.hpp"
 
 #ifdef RMGK_HAVE_GEKKONET
 #include <gekkonet.h>
@@ -485,13 +486,8 @@ struct LobbyFrameTiming
     std::chrono::milliseconds presentLead{};
     std::chrono::milliseconds remoteDecisionShift{};
     std::chrono::steady_clock::time_point decisionStart{};
-    // Keep recent expensive frames in the reserve even after an easy frame.
-    std::array<std::chrono::steady_clock::duration, 16> recentWork{};
-    std::size_t nextWork = 0;
-    // The same work by how many frames it re-simulated (the last slot: 7 or
-    // more), for the pad wait's plan (pad_wait_latest).
-    std::array<std::array<std::chrono::steady_clock::duration, 16>, 8> workByDepth{};
-    std::array<std::uint8_t, 8> workByDepthCount{}, workByDepthNext{};
+    std::chrono::steady_clock::duration readAndSave{};
+    rmgk::timing::RollbackFrameBudget budget;
     int frameDepth = -1; // this frame's re-simulated frames, until its work is recorded
     // The lead in use: presentLead, or 0 while the driver holds the swap
     // (SwapBlock). It moves 1 ms a frame, so no picture interval jumps. -1 = not set yet.
@@ -693,13 +689,10 @@ struct RemoteInputWindow
 // least 4 ms. False until the pacer has timed enough frames.
 bool frame_work_latest(std::chrono::steady_clock::time_point& latest)
 {
-    using namespace std::chrono;
-    if (!g_RollbackPresentPacerInitialized || !g_LagMeter.pacerRan || !g_LobbyTiming.recentWork.back().count())
+    if (!g_RollbackPresentPacerInitialized || !g_LagMeter.pacerRan || !g_LobbyTiming.budget.ready())
         return false;
     const auto period = rollback_period();
-    const auto worst = *std::max_element(g_LobbyTiming.recentWork.begin(), g_LobbyTiming.recentWork.end());
-    const auto reserve = std::max<steady_clock::duration>(milliseconds{4}, worst + milliseconds{1});
-    latest = g_RollbackPresentTargetTime + period - present_lead(period) - reserve;
+    latest = g_RollbackPresentTargetTime + period - present_lead(period) - g_LobbyTiming.budget.remoteReserve();
     return true;
 }
 
@@ -2538,7 +2531,7 @@ void step_local_delay(const std::vector<uint32_t>& sampledInputs)
 // input goes out on average about 1 ms later. Keyboards, devices faster than
 // 2 ms and schedules that aren't steady make nothing wait.
 //
-// A wait never takes the time this frame's own work needs before its present
+// A wait reserves time for the work left before this frame's present
 // (pad_wait_latest). That work depends mostly on how many frames a rollback
 // re-simulates, and GekkoNet knows a pending rollback as soon as the inputs
 // that cause it arrive: the network is polled before the wait, and again
@@ -2788,38 +2781,25 @@ void record_pad_age_at_read()
     }
 }
 
-// The latest moment a pad wait may end and still leave this frame's own work
-// its room before the present deadline. The room is planned from the most work
-// of the last 16 frames that re-simulated as many frames as this one will
-// (depth: what GekkoNet knows is pending), plus 2 ms, at least 2.5 ms; a
-// deeper rollback's frames stand in while there are fewer than 4 of them.
-// Without those, the plan frame_work_latest uses: the most work of any recent
-// frame plus 1 ms, at least 4 ms. False until the pacer has timed enough frames.
+// Leave room for the read, previous frame's save, and any known replay.
+// Rechecked during the wait when the pending replay gets deeper.
 bool pad_wait_latest(int depth, std::chrono::steady_clock::time_point& latest)
 {
-    using namespace std::chrono;
-    if (!g_RollbackPresentPacerInitialized || !g_LagMeter.pacerRan || !g_LobbyTiming.recentWork.back().count())
+    if (!g_RollbackPresentPacerInitialized || !g_LagMeter.pacerRan || !g_LobbyTiming.budget.ready())
         return false;
-    steady_clock::duration reserve{};
-    bool planned = false;
-    for (int bucket = std::min(std::max(depth, 0), 7); bucket < 8 && !planned; bucket++)
-    {
-        const int count = g_LobbyTiming.workByDepthCount[static_cast<size_t>(bucket)];
-        if (count < 4)
-            continue;
-        const auto& work = g_LobbyTiming.workByDepth[static_cast<size_t>(bucket)];
-        const auto worst = *std::max_element(work.begin(), work.begin() + count);
-        reserve = std::max<steady_clock::duration>(microseconds{2500}, worst + milliseconds{2});
-        planned = true;
-    }
-    if (!planned)
-    {
-        const auto worst = *std::max_element(g_LobbyTiming.recentWork.begin(), g_LobbyTiming.recentWork.end());
-        reserve = std::max<steady_clock::duration>(milliseconds{4}, worst + milliseconds{1});
-    }
     const auto period = rollback_period();
-    latest = g_RollbackPresentTargetTime + period - present_lead(period) - reserve;
+    latest = g_RollbackPresentTargetTime + period - present_lead(period) - g_LobbyTiming.budget.padReserve(depth);
     return true;
+}
+
+// A user save or spectator keyframe can add a full copy even to an
+// otherwise optional save. Don't assume recent ordinary saves cover it.
+bool full_capture_pending()
+{
+    return !g_GekkoPendingSaves.empty() &&
+        (g_UserSavePhase == UserSavePhase::Armed ||
+         g_UserSaveRequested.load(std::memory_order_acquire) ||
+         (!g_GekkoKeyframePending && g_GekkoKeyframeRequested.load(std::memory_order_relaxed)));
 }
 
 // The wait itself, in steps of kPadWaitPollStep with a network poll after each:
@@ -2833,6 +2813,11 @@ long long pad_wait_until(PadWait& wait, std::chrono::steady_clock::time_point ta
     {
         wait_for_frame_phase(std::min(target, now + kPadWaitPollStep));
         gekko_network_poll(g_GekkoSession);
+        if (full_capture_pending())
+        {
+            ++wait.cutShort;
+            break;
+        }
         const int pending = gekko_pending_rollback(g_GekkoSession);
         if (pending > depth)
         {
@@ -3000,7 +2985,7 @@ void pad_wait_decide(PadWait& wait, bool steady, int intervalUs, int dueInUs, in
     ++wait.wanted;
     if (depth > 0)
         ++wait.rollbackKnown;
-    if (target > latest)
+    if (target > latest || full_capture_pending())
     {
         ++wait.budgetSkips;
         return;
@@ -3784,9 +3769,9 @@ bool create_ice_session(const std::vector<LobbyRemotePeer>& remotes, int localDe
     g_GekkoCurrentFrame.store(-1);
     g_GekkoSessionEpoch.store(epoch);
     g_TraceLocalSamples.fill({});
-    g_LobbyTiming.recentWork.fill({});
+    g_LobbyTiming.budget = {};
     g_LobbyTiming.decisionStart = {};
-    g_LobbyTiming.nextWork = 0;
+    g_LobbyTiming.readAndSave = {};
     g_LobbyTiming.frameDepth = -1;
     gekko_net_adapter_set(g_GekkoSession, &g_GekkoIceAdapter);
     gekko_set_runahead(g_GekkoSession, 0);
@@ -4278,9 +4263,9 @@ int rollback_execute_begin_frame(void* userData)
     }
 
     wait_for_pad_state();
-    const auto submitInputTime = timingEnabled
-        ? std::chrono::steady_clock::now()
-        : std::chrono::steady_clock::time_point{};
+    // Start after any optional wait. The pad budget needs this measurement
+    // even when logging and pacing traces are off.
+    const auto submitInputTime = std::chrono::steady_clock::now();
     if (!submit_local_input())
     {
         return 0;
@@ -4308,8 +4293,7 @@ int rollback_execute_begin_frame(void* userData)
     bool offerWindow = false;
     {
         const auto now = std::chrono::steady_clock::now();
-        // Every frame's own work is timed: the reserve below and the pad wait
-        // (wait_for_pad_state) both keep room for it.
+        g_LobbyTiming.readAndSave = now - submitInputTime;
         g_LobbyTiming.decisionStart = now;
         std::chrono::steady_clock::time_point latest;
         if (g_GekkoRemoteHandle >= 0 && g_LobbyTiming.remoteDecisionShift.count() && frame_work_latest(latest))
@@ -5880,19 +5864,9 @@ CORE_EXPORT void rmgk_gekko::pace_before_present()
     if (g_LobbyTiming.decisionStart != std::chrono::steady_clock::time_point{})
     {
         const auto work = now - g_LobbyTiming.decisionStart;
-        g_LobbyTiming.recentWork[g_LobbyTiming.nextWork] = work;
-        g_LobbyTiming.nextWork = (g_LobbyTiming.nextWork + 1) % g_LobbyTiming.recentWork.size();
+        g_LobbyTiming.budget.record(g_LobbyTiming.readAndSave, work, g_LobbyTiming.frameDepth);
         g_LobbyTiming.decisionStart = {};
-        if (g_LobbyTiming.frameDepth >= 0)
-        {
-            const std::size_t bucket = static_cast<std::size_t>(std::min(g_LobbyTiming.frameDepth, 7));
-            std::uint8_t& next = g_LobbyTiming.workByDepthNext[bucket];
-            g_LobbyTiming.workByDepth[bucket][next] = work;
-            next = static_cast<std::uint8_t>((next + 1) % g_LobbyTiming.workByDepth[bucket].size());
-            std::uint8_t& count = g_LobbyTiming.workByDepthCount[bucket];
-            count = static_cast<std::uint8_t>(std::min<int>(count + 1, static_cast<int>(g_LobbyTiming.workByDepth[bucket].size())));
-            g_LobbyTiming.frameDepth = -1;
-        }
+        g_LobbyTiming.frameDepth = -1;
     }
 
     step_present_lead();
