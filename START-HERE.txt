@@ -1,0 +1,52 @@
+RMG-K with Replay Practice
+==========================
+
+This source snapshot includes the practice changes on top of 38d43e9c.
+You can compile it directly. Git history, saved games and ROMs are excluded.
+
+Windows 10 or 11, 64-bit
+------------------------
+1. Extract the ZIP into C:\src. Check that the file
+   C:\src\RMG-K-Practice\build-windows.sh exists. Use a path without spaces.
+
+2. Install MSYS2 from https://www.msys2.org/ and open MSYS2 UCRT64 from Start.
+   In a new installation, update the toolchain first.
+
+   pacman -Syu
+
+   If the update closes the terminal, open MSYS2 UCRT64 again and run
+   pacman -Syu once more to finish updating.
+
+3. Run these commands in MSYS2 UCRT64.
+
+   cd /c/src/RMG-K-Practice
+   bash build-windows.sh
+
+   Review and accept the package installation when prompted. The helper uses
+   pacman for dependencies and CMake for a portable release with netplay enabled.
+   If the compiler runs out of memory, retry with JOBS=2 bash build-windows.sh.
+
+4. Open C:\src\RMG-K-Practice\Bin\Release\RMG-K.exe in File Explorer.
+   Keep the entire Release folder together. The helper creates portable.txt
+   so this copy has separate settings. To rebuild, repeat step 3.
+
+Linux
+-----
+Follow the package instructions for your distribution in README.md. You need
+SDL 3 and Qt 6 with WebSockets, SVG and LinguistTools. In the extracted folder run
+
+   bash Source/Script/Build.sh Release 4
+   ./Bin/Release/RMG-K
+
+Practice your first tech chase
+------------------------------
+Add your matching ROM to the emulator's ROM browser and refresh it.
+Open Replays > Practice > Open replay and use one of the scripted recordings.
+
+  Examples/remix-tech-right.krec    Smash Remix 2.0.1, frame 208
+  Examples/us-tech-right.krec       Original US Smash 64, frame 211
+
+Choose P1 versus P2. Set Situation to They teched and First response to Tech
+right. Select the result and switch to Opponent defense. Set Tech 1 to Random,
+leave Reroll on each retry checked, and click Start practice. Controller 1
+takes over P1. D-pad down retries. See docs/ReplayPractice.md for more options.

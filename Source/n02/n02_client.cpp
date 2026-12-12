@@ -1524,6 +1524,19 @@ bool isPlaybackActive() {
     return player_playing;
 }
 
+void playbackCopyPads(int frameIdx, unsigned int* pads, int count) {
+    std::lock_guard<std::recursive_mutex> lock(playbackMutex);
+    const auto& pb = PlayBackBuffer;
+    if (!player_playing || pb.streaming || frameIdx < 0 ||
+        size_t(frameIdx) >= pb.frameIndex.size() || count < 1 || count > 4) return;
+    const size_t offset = pb.frameIndex[frameIdx];
+    // scanFrames indexes only complete records.
+    unsigned short length;
+    memcpy(&length, pb.data.data() + offset + 1, 2);
+    if (length % sizeof(*pads) == 0)
+        memcpy(pads, pb.data.data() + offset + 3, std::min<size_t>(length, count * sizeof(*pads)));
+}
+
 bool playbackSeekToFrame(int frameIdx) {
     return player_seekToFrame(frameIdx);
 }

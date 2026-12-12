@@ -53,6 +53,11 @@ extern m64p_media_loader g_media_loader;
 
 extern m64p_frame_callback g_FrameCallback;
 
+/* Offline replay practice. Runs at the savestate boundary, after the VI handler. */
+typedef void (*replay_boundary_callback)(const uint32_t* words, size_t bytes);
+EXPORT void CALL set_replay_boundary_callback(replay_boundary_callback callback);
+void main_replay_boundary(void);
+
 extern int g_gs_vi_counter;
 
 const char* get_savestatepath(void);

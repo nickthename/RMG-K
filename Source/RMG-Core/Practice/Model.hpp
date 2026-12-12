@@ -1,0 +1,98 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace practice
+{
+// Common projection of the RMGR StateFrame and the live frame sampler.
+// record is the next .krec input after this frame, or -1 until paired.
+struct Fighter
+{
+    bool present = false;
+    bool human = false;
+    uint8_t character = 0;
+    int8_t stocks = 0;
+    uint16_t action = 0;
+    int facing = 0;
+    float x = 0, y = 0, vy = 0;
+    uint32_t damage = 0, hits = 0;
+    uint16_t stun = 0;
+    uint32_t hitlag = 0; // live state only
+    bool air = false;
+};
+
+struct Frame
+{
+    int record = -1;
+    int game = 1;
+    int number = 0;
+    std::array<Fighter, 4> ports{};
+};
+
+using Timeline = std::vector<Frame>;
+constexpr size_t maxFrames = 360000;
+
+enum class Event { Hit, HitTaken, Move, Shielded, Grab, Tech, Miss, Ledge, Landing, ComboEnd, LostStock, AtFrame };
+enum class Outcome { Any, Survived, KO };
+enum class Response { Any, Left, Right, InPlace, Miss, AnyTech };
+struct Query
+{
+    int player = 0, opponent = 1;
+    Event event = Event::Hit;
+    int firstAction = -1, lastAction = -1;
+    int minDamage = 0, maxDamage = 999;
+    int minHits = 0, frame = 1;
+    int window = 180;
+    Outcome outcome = Outcome::Any;
+    Response response = Response::Any;
+};
+
+struct Opportunity
+{
+    size_t index;
+    int action;
+    int koAfter; // -1 survived, -2 truncated
+    Response response;
+};
+
+bool tech(int action);
+bool missed(int action);
+std::vector<Opportunity> search(const Timeline&, const Query&);
+bool samePosition(const Frame&, const Frame&, int player, int opponent);
+// Find a unique matching run of frames, even when a recording covers several games.
+int align(const Timeline& rmgr, size_t index, const Timeline& recording, int player, int opponent);
+bool readRmgr(const std::string& bytes, Timeline& frames, std::string& error);
+
+enum class Tech { Recorded, Random, Left, Right, InPlace, Miss, Forward, Backward };
+enum class DI { Recorded, None, Smash, Slide, Random };
+enum class Direction { Away, Toward, Left, Right, Up, Down, Random };
+enum class Escape
+{
+    Recorded, Neutral, Jump, Nair, UpB, DownB, FastFall, Shield, UpTilt,
+    NeutralB, Jab, DownTilt, Fair, Bair, Uair, Dair
+};
+
+struct Defense
+{
+    std::array<Tech, 5> techs{};
+    std::array<int, 4> weights{30, 30, 30, 10};
+    DI di = DI::Recorded;
+    Direction direction = Direction::Away;
+    int strength = 0;
+    int firstHit = 1;
+    Escape escape = Escape::Recorded;
+    bool reroll = true;
+};
+
+struct Drill
+{
+    int player = 0, opponent = 1;
+    Frame start;   // checkpoint at the beginning of the recorded lead-in
+    Frame handoff; // first record the user controls
+    int duration = 240; // frames from handoff to automatic retry
+    Defense defense;
+};
+}

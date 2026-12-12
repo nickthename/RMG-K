@@ -866,5 +866,10 @@ void gen_interrupt(struct r4300_core* r4300)
         {
             return;
         }
+
+        /* The frontend may save or restore at this point. Never resume
+         * work on the old interrupt after a restore. */
+        if (event_type == VI_INT)
+            main_replay_boundary();
     }
 }

@@ -1,0 +1,294 @@
+#define CORE_INTERNAL
+#include "Session.hpp"
+#include "Defense.hpp"
+#include "Emulation.hpp"
+#include "Kaillera.hpp"
+#include "Library.hpp"
+#include "Replay/Smash64Memory.hpp"
+#include "RollbackNetcode.hpp"
+#include "RomSettings.hpp"
+#include "m64p/Api.hpp"
+#include "n02_client.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <mutex>
+#include <optional>
+
+namespace practice
+{
+namespace
+{
+namespace ssb = rmgk::replay::smash64;
+using rmgk::replay::RdramView;
+using Callback = void (*)(const uint32_t*, size_t);
+using SetBoundary = void (*)(Callback);
+
+// Only the mailbox crosses threads. All memory, pad and snapshot access is
+// confined to the emulation thread of a non-streaming playback.
+struct Mailbox
+{
+    std::mutex mutex;
+    Status state;
+    std::optional<Drill> next;
+    Timeline completed;
+    std::atomic<bool> cancel{false}, retry{false};
+} mailbox;
+
+struct Run
+{
+    SetBoundary hook = nullptr;
+    ssb::RomVariant variant = ssb::RomVariant::Unknown;
+    std::optional<Drill> drill;
+    Timeline scan;
+    bool started = false, inGame = false, failed = false, retryHeld = false;
+    int game = 0, number = 0, cursor = 0, attempt = 0, elapsed = 0, lastRecord = -1;
+    Frame live;
+    Defender defender;
+    CoreRollbackState snapshot;
+    std::vector<unsigned char> storage;
+} run;
+
+ssb::RomVariant identify()
+{
+    CoreRomSettings rom{};
+    if (!CoreGetCurrentRomSettings(rom)) return ssb::RomVariant::Unknown;
+    for (auto& c : rom.MD5) c = char(std::toupper(static_cast<unsigned char>(c)));
+    // Same ROM layout allowlist as the RMGR recorder (#310).
+    if (rom.MD5 == "2B2D6B295106C54216B7FC7A2F14346E") return ssb::RomVariant::Remix;
+    if (rom.MD5 == "F7C52568A31AADF26E14DC2B6416B2ED") return ssb::RomVariant::VanillaNa;
+    if (rom.MD5 == "66DB457B130D31A286A23D6E4DD9726E") return ssb::RomVariant::VanillaJp;
+    if (rom.MD5 == "C963D69990F4D7755D83E052E8158330") return ssb::RomVariant::Te16Na;
+    return ssb::RomVariant::Unknown;
+}
+
+void fail(const char* message)
+{
+    run.failed = true;
+    std::lock_guard lock(mailbox.mutex);
+    mailbox.state = {Phase::Error, 0, 0, message};
+}
+
+Frame sample(const RdramView& ram, int record)
+{
+    Frame result;
+    result.record = record;
+    auto match = ssb::ReadMatchInfo(ram, run.variant);
+    if (!match || ssb::ReadCurrentScreen(ram, run.variant) != ssb::kVsBattleScreenId ||
+        match->gameStatus != 1)
+    {
+        if (!match || (match->gameStatus != 2 && match->gameStatus != 3)) run.inGame = false;
+        return result;
+    }
+    if (!run.inGame)
+    {
+        ++run.game;
+        run.number = 0;
+        run.inGame = true;
+    }
+    result.game = run.game;
+    result.number = run.number++;
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto port = ssb::ReadPortMatchInfo(ram, match->matchInfoPtr, i);
+        if (!port || !port->seated) continue;
+        const auto s = ssb::ReadPortPlayerState(ram, match->matchInfoPtr, i);
+        if (!s) continue;
+        auto& f = result.ports[i];
+        f.present = true;
+        f.human = port->slotType == 0;
+        f.character = port->characterId;
+        f.stocks = port->stocksRemaining;
+        f.action = s->actionStateId;
+        f.x = s->positionX;
+        f.y = s->positionY;
+        f.vy = s->velocityY;
+        f.facing = s->facingDirection;
+        f.air = s->groundedState != 0;
+        f.damage = s->damagePercent;
+        f.hits = port->comboHitCount;
+        f.stun = s->hitstunCounter;
+        // The sampler has validated both pointers. FTStruct + 0x40 is
+        // hitlag_tics, distinct from the hitstun counter in StateFrame.
+        auto obj = ram.ReadU32(match->matchInfoPtr + 0x78 + i * 0x74);
+        if (obj)
+            if (auto ft = ram.ReadU32(*obj + 0x84)) f.hitlag = ram.ReadU32(*ft + 0x40).value_or(0);
+    }
+    return result;
+}
+
+void resetAttempt()
+{
+    const auto& d = *run.drill;
+    run.live = d.start;
+    run.cursor = d.start.record;
+    run.elapsed = run.cursor - d.handoff.record;
+    ++run.attempt;
+    run.defender.reset(d.defense, uint32_t(run.cursor) ^ (d.defense.reroll ? run.attempt : 0));
+}
+
+void boundary(const uint32_t* words, size_t bytes)
+{
+    if (run.failed || mailbox.cancel || !CoreIsKailleraPlaybackMode() || n02::playbackIsStream()) return;
+    int record = n02::playbackGetCurrentFrame();
+    const RdramView ram(words, bytes);
+    if (!run.started)
+    {
+        run.started = true;
+        int target = run.drill ? run.drill->start.record : n02::playbackGetTotalFrames();
+        if (target > record) CoreStartPlaybackSeek(target);
+    }
+    if (!run.drill)
+    {
+        // Multiple VIs can share the same PIF cursor. Only the first is
+        // addressable by a seek to that cursor.
+        if (record == run.lastRecord) return;
+        run.lastRecord = record;
+        auto frame = sample(ram, record);
+        if (!run.inGame || !std::any_of(frame.ports.begin(), frame.ports.end(),
+                                        [](const Fighter& f) { return f.present; })) return;
+        if (run.scan.size() >= maxFrames) return fail("Recording exceeds the 360,000 frame scan limit.");
+        run.scan.push_back(frame);
+        return;
+    }
+
+    const Drill& d = *run.drill;
+    if (!run.attempt)
+    {
+        if (record < d.start.record) return;
+        auto frame = sample(ram, record);
+        if (record != d.start.record || !samePosition(frame, d.start, d.player, d.opponent) ||
+            !frame.ports[d.player].human || !frame.ports[d.opponent].human ||
+            std::max(d.player, d.opponent) >= CoreGetKailleraNumPlayers())
+            return fail("The replay did not reach the saved human players and positions. Rescan the recording.");
+        run.storage.resize(17u << 20);
+        if (!CoreRollbackSaveFullStateInto(run.snapshot, run.storage.data(), int(run.storage.size()), record))
+            return fail("Unable to capture the practice checkpoint.");
+        run.drill->start = frame;
+        resetAttempt();
+    }
+    else if (mailbox.retry.exchange(false) || (run.elapsed >= 0 && ++run.elapsed >= d.duration))
+    {
+        if (!CoreRollbackLoadGameState(run.snapshot))
+            return fail("Could not restore the practice checkpoint.");
+        resetAttempt();
+    }
+    else
+    {
+        run.live = sample(ram, run.cursor);
+        if (run.elapsed < 0)
+        {
+            // A VI need not consume exactly one input record. Pauses also
+            // consume pads without advancing the match frame counter.
+            run.elapsed = run.cursor - d.handoff.record;
+            if (run.elapsed > 0 || (run.elapsed == 0 &&
+                (!samePosition(run.live, d.handoff, d.player, d.opponent) ||
+                 !run.live.ports[d.player].human || !run.live.ports[d.opponent].human)))
+                return fail("The recorded lead-in diverged before takeover. Rescan the recording.");
+        }
+    }
+    std::lock_guard lock(mailbox.mutex);
+    mailbox.state = {Phase::Playing, run.attempt, run.elapsed, {}};
+}
+}
+
+CORE_EXPORT bool queue(const Drill* d)
+{
+    if (!n02::isPlaybackActive() || n02::playbackIsStream()) return false;
+    if (d && (d->player < 0 || d->player >= 4 || d->opponent < 0 || d->opponent >= 4 ||
+              d->opponent == d->player || d->start.record < 1 ||
+              d->start.record >= n02::playbackGetTotalFrames() ||
+              d->handoff.record < d->start.record || d->handoff.record >= n02::playbackGetTotalFrames() ||
+              d->duration < 1 || d->duration > 3600)) return false;
+    std::lock_guard lock(mailbox.mutex);
+    mailbox.cancel = mailbox.retry = false;
+    mailbox.state = {Phase::Waiting, 0, 0, {}};
+    mailbox.next = d ? std::make_optional(*d) : std::nullopt;
+    mailbox.completed.clear();
+    return true;
+}
+
+CORE_EXPORT void cancel()
+{
+    std::lock_guard lock(mailbox.mutex);
+    mailbox.cancel = true;
+    mailbox.state = {};
+}
+
+CORE_EXPORT void retry() { mailbox.retry = true; }
+
+CORE_EXPORT Status status()
+{
+    std::lock_guard lock(mailbox.mutex);
+    return mailbox.state;
+}
+
+CORE_EXPORT Timeline takeScan()
+{
+    std::lock_guard lock(mailbox.mutex);
+    return std::move(mailbox.completed);
+}
+
+void beginFile()
+{
+    {
+        std::lock_guard lock(mailbox.mutex);
+        if (mailbox.state.phase != Phase::Waiting || mailbox.cancel) return;
+        run.drill = mailbox.next;
+        mailbox.state.phase = run.drill ? Phase::Seeking : Phase::Scanning;
+    }
+    run.variant = identify();
+    if (run.variant == ssb::RomVariant::Unknown)
+        return fail("Practice supports Smash Remix 2.0.1, Smash 64 US/JP and 19XX TE 1.6 US.");
+    run.hook = reinterpret_cast<SetBoundary>(CoreGetLibrarySymbol(
+        (CoreLibraryHandle)m64p::Core.GetHandle(), "set_replay_boundary_callback"));
+    if (!run.hook) return fail("Update the bundled emulator core to enable replay practice.");
+    run.hook(boundary);
+}
+
+void endFile()
+{
+    if (run.hook) run.hook(nullptr);
+    if (run.hook && !run.failed && !mailbox.cancel)
+    {
+        std::lock_guard lock(mailbox.mutex);
+        if (run.drill && !run.attempt)
+            mailbox.state = {Phase::Error, 0, 0, "Recording ended before the practice checkpoint."};
+        else
+        {
+            mailbox.completed = std::move(run.scan);
+            mailbox.state.phase = Phase::Done;
+        }
+    }
+    run = {};
+}
+
+// Called once per input record by the file-only PIF path. The normal playback
+// cursor stays parked at the checkpoint. Read just the pads by index so chat,
+// port changes and the end of the original recording cannot end a new attempt.
+bool overrideInput(uint32_t* values, int players)
+{
+    if (!run.attempt || mailbox.cancel || run.failed || n02::playbackIsStream()) return false;
+    const auto& d = *run.drill;
+    const int count = std::min(players, 4);
+    if (count <= std::max(d.player, d.opponent)) return false;
+    n02::playbackCopyPads(run.cursor++, values, count);
+    uint32_t pad = 0;
+    if (!CoreRollbackSampleInput(&pad, sizeof(pad), 1))
+    {
+        fail("Controller 1 cannot be sampled by the active input plugin.");
+        return false;
+    }
+    constexpr uint32_t retryButtons = 0x04000000u; // D-pad down
+    if ((pad & retryButtons) && !run.retryHeld) mailbox.retry = true;
+    run.retryHeld = (pad & retryButtons) != 0;
+    if (run.elapsed >= 0)
+    {
+        values[d.player] = pad & ~retryButtons;
+        values[d.opponent] = run.defender.input(run.live.ports[d.opponent],
+                                                run.live.ports[d.player], values[d.opponent]);
+    }
+    return true;
+}
+}

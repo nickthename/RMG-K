@@ -53,6 +53,7 @@ This fork is focused around netplay with the Kaillera protocol, supporting both 
 - Configurable storage cap to auto-disable recording when full
 - Playback with pause, resume, and frame-advance controls
 - Player names visible in the replay list
+- [Replay practice for Smash 64](docs/ReplayPractice.md) lets you find situations in a recording, take over a player, vary the opponent's defense and save drills locally.
 
 <img width="702" height="482" alt="image" src="https://github.com/user-attachments/assets/99a90662-7cae-400f-b5bf-0831750b8375" />
 

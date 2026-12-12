@@ -234,6 +234,10 @@ bool isPlaybackActive();
 // Seek playback to a specific frame index (0-based). Only safe while paused.
 bool playbackSeekToFrame(int frameIdx);
 
+// Copy up to four recorded pads for an offline practice attempt without
+// advancing playback. Leaves the caller's neutral pads past the end.
+void playbackCopyPads(int frameIdx, unsigned int* pads, int count);
+
 // Get the current playback frame index
 int playbackGetCurrentFrame();
 

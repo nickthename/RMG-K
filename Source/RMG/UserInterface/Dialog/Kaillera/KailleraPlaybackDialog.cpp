@@ -10,6 +10,7 @@
 #include "KailleraPlaybackDialog.hpp"
 #include "KailleraTableStyle.hpp"
 #include "PlaybackTimeline.hpp"
+#include "PracticeDialog.hpp"
 #include "UserInterface/MainWindow.hpp"
 #include "Utilities/KailleraExport/FfmpegEncoder.hpp"
 #include "Utilities/KailleraExport/KrecParser.hpp"
@@ -873,6 +874,33 @@ void KailleraPlaybackDialog::setupUI()
     bottomLayout->setSpacing(8);
     bottomLayout->addWidget(m_btnPBDelete);
     bottomLayout->addWidget(m_btnExport);
+    auto* practiceButton = makePlaybackButton(tr("Practice"), LobbyButton::Kind::Secondary, {}, this);
+    bottomLayout->addWidget(practiceButton);
+    connect(practiceButton, &QPushButton::clicked, this, [this] {
+        if (m_playbackWasActive || m_restartSeekTarget >= 0 || n02::isPlaybackActive() || emulationAlive())
+        {
+            QMessageBox::information(this, tr("Replay practice"), tr("Stop playback before opening practice."));
+            return;
+        }
+        auto* dialog = new PracticeDialog(this, getSelectedRecordingPath(),
+            [this](const QString& path, const practice::Drill* drill) {
+                if (emulationAlive() || n02::isPlaybackActive() || m_playbackWasActive) return false;
+                m_seekTarget = -1;
+                m_seekPause = false;
+                startPlayback(path);
+                if (!m_playbackWasActive) return false;
+                if (practice::queue(drill)) return true;
+                stopPlayback(false);
+                return false;
+            }, [this] { stopPlayback(false); });
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        // Keep the playback timer alive while preventing concurrent seeks.
+        // The separate game window remains available to the player.
+        setEnabled(false);
+        dialog->setEnabled(true);
+        connect(dialog, &QDialog::finished, this, [this] { setEnabled(true); });
+        dialog->show();
+    });
     bottomLayout->addStretch();
     bottomLayout->addWidget(m_btnOpenFolder);
     auto* btnClose = makePlaybackButton(tr("Close"), LobbyButton::Kind::Secondary, QString(), this);

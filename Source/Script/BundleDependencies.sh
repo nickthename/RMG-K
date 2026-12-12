@@ -17,7 +17,7 @@ function copyForOBJ() {
 
 function findAndCopyDLL() {
     local file="$path/$1"
-    
+
 	if [ -f "$file" ] && [ ! -f "$bin_dir/$1" ]
 	then
 		cp "$file" "$bin_dir"

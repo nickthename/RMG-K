@@ -103,6 +103,18 @@
 m64p_handle g_CoreConfig = NULL;
 
 m64p_frame_callback g_FrameCallback = NULL;
+static replay_boundary_callback l_ReplayBoundary = NULL;
+
+EXPORT void CALL set_replay_boundary_callback(replay_boundary_callback callback)
+{
+    l_ReplayBoundary = callback;
+}
+
+void main_replay_boundary(void)
+{
+    if (l_ReplayBoundary != NULL)
+        l_ReplayBoundary(g_dev.rdram.dram, g_dev.rdram.dram_size);
+}
 
 int         g_RomWordsLittleEndian = 0; // after loading, ROM words are in native N64 byte order (big endian). We will swap them on x86
 int         g_EmulatorRunning = 0;      // need separate boolean to tell if emulator is running, since --nogui doesn't use a thread

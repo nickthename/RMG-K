@@ -30,6 +30,7 @@
 #include "rmgk_gekko.hpp"
 #ifdef RMGK_HAVE_P2P_TRANSPORT
 #include "n02_client.h"
+#include "Practice/Session.hpp"
 #endif
 
 #include "m64p/Api.hpp"
@@ -723,7 +724,13 @@ static void KailleraPifSyncCallback(struct pif* pif)
         }
 
         // Synchronize with Kaillera - this must be called exactly ONCE per emulator frame
-        int ret = CoreModifyKailleraPlayValues(sync_buffer, sizeof(uint32_t), sizeof(sync_buffer));
+        int ret;
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+        if (inPlayback && practice::overrideInput(sync_buffer, num_players))
+            ret = std::min(num_players, 4) * sizeof(uint32_t);
+        else
+#endif
+            ret = CoreModifyKailleraPlayValues(sync_buffer, sizeof(uint32_t), sizeof(sync_buffer));
 
         if (ret < 0) {
             // Game ended or network error. For live netplay we keep emulation
@@ -1547,7 +1554,14 @@ CORE_EXPORT bool CoreStartEmulation(std::filesystem::path n64rom, std::filesyste
         }
         else
         {
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+            const bool replayFile = address == "KAILLERA" && CoreIsKailleraPlaybackMode() && !n02::playbackIsStream();
+            if (replayFile) practice::beginFile();
+#endif
             m64p_ret = m64p::Core.DoCommand(M64CMD_EXECUTE, 0, nullptr);
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+            if (replayFile) practice::endFile();
+#endif
         }
         if (m64p_ret != M64ERR_SUCCESS)
         {
