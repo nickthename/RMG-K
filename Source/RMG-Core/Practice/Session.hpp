@@ -25,6 +25,7 @@ struct Status
     Defense defense{};
     bool leave = false;
     bool music = false;
+    bool playlist = false, next = false;
     int picker = -1; // tentative option, -1 on the main settings list
 };
 

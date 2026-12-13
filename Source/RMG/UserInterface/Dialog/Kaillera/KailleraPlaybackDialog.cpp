@@ -876,6 +876,9 @@ void KailleraPlaybackDialog::setupUI()
     bottomLayout->addWidget(m_btnExport);
     auto* practiceButton = makePlaybackButton(tr("Practice"), LobbyButton::Kind::Secondary, {}, this);
     bottomLayout->addWidget(practiceButton);
+    auto* saved = makePlaybackButton(tr("Saved situations"), LobbyButton::Kind::Secondary, {}, this);
+    bottomLayout->addWidget(saved);
+    connect(saved, &QPushButton::clicked, this, [this] { openPractice({},true); });
     connect(practiceButton, &QPushButton::clicked, this, [this] {
         openPractice(getSelectedRecordingPath());
     });
@@ -892,7 +895,7 @@ void KailleraPlaybackDialog::setupUI()
     refreshBookmarks();
 }
 
-void KailleraPlaybackDialog::openPractice(const QString& path)
+void KailleraPlaybackDialog::openPractice(const QString& path, bool saved)
 {
     if (m_playbackWasActive || m_restartSeekTarget >= 0 || n02::isPlaybackActive() || emulationAlive())
     {
@@ -916,7 +919,7 @@ void KailleraPlaybackDialog::openPractice(const QString& path)
             if (practice::queue(drill)) return true;
             stopPlayback(false);
             return false;
-        }, [this] { stopPlayback(false); });
+        }, [this] { stopPlayback(false); }, saved);
     // Keep the selected row and playback timer alive behind the practice page.
     hide();
     host->ShowPracticePage(dialog);

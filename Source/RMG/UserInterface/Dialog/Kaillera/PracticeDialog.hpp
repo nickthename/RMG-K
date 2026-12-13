@@ -5,8 +5,11 @@
 #include <functional>
 #include <memory>
 
-namespace UserInterface { class MainWindow; }
+namespace UserInterface { class MainWindow; namespace Dialog { class IconButton; } }
+class QButtonGroup;
 class QComboBox;
+class QSpinBox;
+class QLineEdit;
 class QLabel;
 class QListWidget;
 class QProcess;
@@ -23,7 +26,7 @@ class PracticeDialog final : public QDialog
 public:
     using Play = std::function<bool(const QByteArray&, const practice::Drill*)>;
     ~PracticeDialog() override;
-    PracticeDialog(UserInterface::MainWindow* parent, const QString& selected, Play play, std::function<void()> stop);
+    PracticeDialog(UserInterface::MainWindow* parent, const QString& selected, Play play, std::function<void()> stop, bool saved = false);
     void done(int result) override;
     void changeEvent(QEvent* event) override;
 
@@ -41,6 +44,17 @@ private:
     void updateStamp(int start,int end);
     void toggle();
     void pause();
+    void resetFilters();
+    int handoffIndex() const;
+    practice::Drill selectedDrill() const;
+    void saveSituation();
+    void buildLibrary();
+    void showLibrary(bool show);
+    void filterLibrary();
+    void refreshLibrary(const QString& select = {});
+    void playSaved();
+    void nextSituation();
+    void startDrill(practice::Drill drill, const QByteArray& inputs, const QString& digest);
     void takeOver();
     void finish();
     void poll();
@@ -64,7 +78,17 @@ private:
     int cursor = 0, duration = 240, styled = -1;
     QHash<int,int> headers;
     bool skipCache = false, usedCache = false;
-    bool training = false, updating = false;
+    bool training = false, updating = false, browsing = false, advancing = false;
+    QString savedPath;
+    QWidget* collection;
+    QListWidget* situations;
+    QLineEdit* findSaved;
+    QLabel* emptyLibrary;
+    QPushButton *libraryButton, *saveButton;
+    QButtonGroup* you;
+    QSpinBox *minimum[2], *maximum[2];
+    QLabel* filterCount = nullptr;
+    UserInterface::Dialog::IconButton *filters = nullptr, *clearFilters;
     practice::Defense defense;
     bool music = false;
     QWidget* body;
@@ -73,7 +97,7 @@ private:
     QProgressBar* progress;
     QLabel *legend = nullptr;
     QLabel *fileName, *stamp, *headline, *notice, *count;
-    QComboBox *you, *rival, *yourCharacter, *theirCharacter, *kind, *moveFilter, *game, *speed, *early;
+    QComboBox *yourCharacter, *theirCharacter, *kind, *moveFilter, *game, *speed, *early;
     QPushButton *openButton, *transport, *practiceButton, *cancelButton;
     QListWidget* moments;
 };

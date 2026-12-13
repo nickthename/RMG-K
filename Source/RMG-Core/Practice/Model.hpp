@@ -69,7 +69,7 @@ int align(const Timeline& rmgr, size_t index, const Timeline& recording, int pla
 bool readRmgr(const std::string& bytes, Timeline& frames, std::string& error);
 
 enum class Tech { Recorded, Random, Left, Right, InPlace, Miss, Forward, Backward };
-enum class DI { Recorded, None, Smash, Slide, Random };
+enum class DI { Recorded, None, Low, Medium, High, Max, Random };
 enum class Direction { Away, Toward, Left, Right, Up, Down, Random };
 enum class Escape
 {
@@ -83,7 +83,7 @@ struct Defense
     std::array<int, 4> weights{30, 30, 30, 10};
     DI di = DI::Recorded;
     Direction direction = Direction::Away;
-    int strength = 0;
+    bool playback = true;
     int firstHit = 1;
     Escape escape = Escape::Recorded;
 };
@@ -96,9 +96,9 @@ struct Drill
     int player = 0, opponent = 1;
     Frame start;   // checkpoint at the beginning of the recorded lead-in
     Frame handoff; // first record the user controls
-    int duration = 240; // minimum frames from handoff to automatic retry
+    int duration = 240; // minimum frames from handoff to automatic retry, zero for manual
     Defense defense;
-    bool music = false;
+    bool music = false, playlist = false;
     // Optional acceleration from this installation's own conversion worker.
     int resumeRecord = -1;
     std::shared_ptr<std::vector<unsigned char>> resume;

@@ -563,6 +563,69 @@ bool ExportPractice(EmulatorProxy& core, const KrecData& data, const std::filesy
     return true;
 }
 
+namespace
+{
+bool validInputs(const QByteArray& inputs)
+{
+    if (inputs.size() < 272 || !(inputs.startsWith("KRC0") ||
+        (inputs.startsWith("KRC1") && inputs.size() >= 400))) return false;
+    const auto players = qFromLittleEndian<qint32>(inputs.constData()+268);
+    return players >= 2 && players <= 4 && inputs.mid(132,128).contains('\0');
+}
+}
+
+bool Situation::save(const QString& path, const QByteArray& inputs) const
+{
+    const auto title = name.toUtf8();
+    if (title.isEmpty() || title.size()>512 || romHash.size()!=16 || !validInputs(inputs)) return false;
+    QByteArray thumb;
+    QBuffer buf(&thumb);
+    if (!buf.open(QIODevice::WriteOnly) ||
+        !picture.scaled(192,144,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).save(&buf,"JPEG",85))
+        return false;
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) return false;
+    QDataStream stream(&out);
+    configure(stream);
+    out.write("S64DRL01",8);
+    out.write(romHash);
+    stream << drill.player << drill.opponent << drill.start << drill.handoff
+           << int(title.size()) << int(thumb.size());
+    out.write(title);
+    out.write(thumb);
+    out.write(qCompress(inputs,4));
+    return stream.status()==QDataStream::Ok && out.commit();
+}
+
+bool Situation::read(const QString& path, QByteArray* inputs)
+{
+    QFile in(path);
+    if (!in.open(QIODevice::ReadOnly) || in.read(8)!="S64DRL01") return false;
+    romHash = in.read(16);
+    QDataStream stream(&in);
+    configure(stream);
+    int names = 0, bytes = 0;
+    stream >> drill.player >> drill.opponent >> drill.start >> drill.handoff >> names >> bytes;
+    if (stream.status()!=QDataStream::Ok || names<1 || names>512 || bytes<1 || bytes>maxPicture ||
+        drill.player<0 || drill.player>3 || drill.opponent<0 || drill.opponent>3 ||
+        drill.player==drill.opponent || drill.start.record<1 ||
+        drill.handoff.record<drill.start.record || drill.handoff.game!=drill.start.game ||
+        drill.handoff.number<0 || drill.handoff.number>int(practice::maxFrames)) return false;
+    name = QString::fromUtf8(in.read(names));
+    QBuffer buf;
+    buf.setData(in.read(bytes));
+    buf.open(QIODevice::ReadOnly);
+    QImageReader reader(&buf,"JPEG");
+    if (reader.size()!=QSize(192,144) || !reader.read(&picture) ||
+        in.bytesAvailable()<5 || in.bytesAvailable()>maxInput+65536) return false;
+    if (inputs)
+    {
+        *inputs = decompress(in.readAll(),maxInput);
+        if (!validInputs(*inputs) || drill.handoff.record>inputs->size()) return false;
+    }
+    return true;
+}
+
 bool PracticeArchive::openHeader(const QString& path, QString& error)
 {
     file.close();
@@ -586,11 +649,7 @@ bool PracticeArchive::openHeader(const QString& path, QString& error)
     stream >> size;
     if (size <= 0 || size > maxInput + 65536) return false;
     inputs = decompress(file.read(size), maxInput);
-    if (inputs.size() < 272 || !(inputs.startsWith("KRC0") ||
-        (inputs.startsWith("KRC1") && inputs.size() >= 400))) return false;
-    const auto players = qFromLittleEndian<qint32>(inputs.constData()+268);
-    if (players < 2 || players > 4 || !inputs.mid(132,128).contains('\0')) return false;
-    return true;
+    return validInputs(inputs);
 }
 
 QString PracticeArchive::workingDirectory() const
@@ -736,10 +795,16 @@ QImage PracticeArchive::image(int i)
 
 void PracticeArchive::resumePoint(practice::Drill& drill) const
 {
+    resumePoint(drill,inputs,romHash,workingCache);
+}
+
+void PracticeArchive::resumePoint(practice::Drill& drill, const QByteArray& inputs,
+                                  const QByteArray& romHash, const QString& workingCache)
+{
     drill.resume.reset();
     drill.resumeRecord = -1;
     const int target = drill.start.record - (drill.music ? 0 : practice::musicLeadRecords);
-    auto bytes = growing() ? restore(workingCache,target,drill.resumeRecord) : QByteArray{};
+    auto bytes = !workingCache.isEmpty() ? restore(workingCache,target,drill.resumeRecord) : QByteArray{};
     if (bytes.isEmpty()) bytes = restore(cachePath(inputs,romHash),target,drill.resumeRecord);
     if (!bytes.isEmpty()) drill.resume = std::make_shared<std::vector<unsigned char>>(bytes.begin(),bytes.end());
 }

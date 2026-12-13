@@ -113,6 +113,56 @@ static void defenseTests()
     Defense d;
     cpu.reset(d,123);
     assert(cpu.input(f,other,0xabcd) == 0xabcd);
+    // With playback off, only recorded defensive input survives. R must
+    // tech without the attack half of the grab macro.
+    d.playback = false;
+    d.escape = Escape::Jab;
+    cpu.reset(d,1);
+    f.hitlag = 4;
+    assert(cpu.input(f,other,0xc0104050) == 0x20004050);
+    f.hitlag = 0;
+    assert(cpu.input(f,other,0xc0104050) == 0x20004000);
+    Fighter idle = f;
+    idle.action = 10;
+    idle.stun = 0;
+    assert(cpu.input(idle,other,0xffffffff) == 0);
+    assert(cpu.input(idle,other,0xffffffff) == 0);
+    d.techs.fill(Tech::Right);
+    cpu.reset(d,1);
+    assert(cpu.input(f,other,0) == 0x20005000);
+    d.techs.fill(Tech::Miss);
+    d.firstHit = 3;
+    d.di = DI::Low;
+    cpu.reset(d,1);
+    f.hitlag = 3;
+    f.hits = 1;
+    assert(!cpu.input(f,other,0xffffffff));
+    d.firstHit = 1;
+    // Count displacement along the intended axis with Smash's tap gate.
+    int last = 0;
+    for (DI level : {DI::None,DI::Low,DI::Medium,DI::High,DI::Max})
+    {
+        d.di = level;
+        cpu.reset(d,1);
+        int prevX = 0, prevY = 0, distance = 0;
+        for (f.hitlag=30; f.hitlag; --f.hitlag)
+        {
+            const auto input = cpu.input(f,other,0xffffffff);
+            assert(!(input >> 16));
+            const int x = int8_t(input>>8), y = int8_t(input);
+            if ((x >= 20 && prevX < 20) || (y >= 20 && prevY < 20) || (y <= -20 && prevY > -20))
+            {
+                assert(x*x + y*y >= 53*53);
+                distance += x;
+            }
+            prevX=x;
+            prevY=y;
+        }
+        assert(level == DI::None ? !distance : distance > last);
+        if (level == DI::Low) assert(distance == 240);
+        last = distance;
+    }
+    d = {};
     d.techs.fill(Tech::Random);
     d.weights = {0,0,0,0};
     cpu.reset(d,123);
@@ -120,7 +170,7 @@ static void defenseTests()
     d.weights = {100,0,0,0};
     d.techs[1] = Tech::InPlace;
     d.escape = Escape::UpTilt;
-    d.di = DI::Smash;
+    d.di = DI::High;
     cpu.reset(d,123);
     f.hitlag = 3;
     assert(cpu.input(f,other,1) == 0x5000);

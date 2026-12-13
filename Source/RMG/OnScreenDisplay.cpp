@@ -705,7 +705,8 @@ static void renderPractice(const practice::Status& state)
     {
         label(12,6,state.elapsed < 0 ? "Ready  " + std::to_string(-state.elapsed) :
               "Try  " + std::to_string(state.attempt),mint);
-        label(122,6,"START   Settings     D-left   Retry",white);
+        label(98,6,state.playlist ? "Start Menu   D-left Retry   D-right Next" :
+              "START   Settings     D-left   Retry",white);
         return;
     }
     namespace menu = practice::menu;
@@ -719,11 +720,14 @@ static void renderPractice(const practice::Status& state)
         const float row = 42 + i*29;
         const bool selected = state.menu == i;
         if (selected) draw->AddRectFilled(pos(8,row-5),pos(372,row+21),IM_COL32(33,77,80,255),4*scale);
-        label(18,row,setting.name,selected ? mint : white);
+        const bool enabled = menu::enabled(i,state.defense);
+        const auto ink = enabled ? white : IM_COL32(130,142,158,255);
+        label(18,row,i == menu::Return && state.playlist ? "Return to library" : setting.name,selected ? mint : ink);
         if (i == menu::Return) continue;
         auto value = setting.label(current(i));
-        if (i == menu::LoopLength) value += " sec";
-        label(192,row,selected ? "<  " + value + "  >" : value,white);
+        if (i == menu::LoopLength && state.duration) value += " sec";
+        if (i == menu::ActOut && !enabled) value = "Neutral";
+        label(192,row,selected ? "<  " + value + "  >" : value,ink);
     }
     if (state.picker < 0)
     {
@@ -754,7 +758,10 @@ static void renderPractice(const practice::Status& state)
         const auto ink = focused ? IM_COL32(7,29,35,255) : white;
         label(left+(width-textWidth)/2,row+5,text,ink);
         if (i == active)
-            draw->AddCircleFilled(pos(left+11,row+13),2.5f*scale,focused ? ink : mint);
+        {
+            if (textWidth+26 < width) draw->AddCircleFilled(pos(left+11,row+13),2.5f*scale,focused ? ink : mint);
+            else draw->AddLine(pos(left+10,row+22),pos(left+width-10,row+22),focused ? ink : mint,scale);
+        }
     }
     label(36,bottom-28,"A   Select       B   Back",white);
 }

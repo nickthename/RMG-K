@@ -8,6 +8,7 @@ namespace
 {
 // PIF order: two bytes of buttons, signed X, signed Y.
 constexpr uint32_t A = 0x80000000, B = 0x40000000, Z = 0x20000000, CUp = 0x00080000;
+constexpr uint32_t R = 0x00100000u;
 constexpr uint32_t stick(int x, int y)
 {
     return (uint32_t(uint8_t(x)) << 8) | uint8_t(y);
@@ -31,6 +32,8 @@ void Defender::configure(const Defense& config)
     const auto old = settings;
     settings = config;
     for (int& weight : settings.weights) weight = std::clamp(weight, 0, 100);
+    if (!settings.playback || old.escape != settings.escape)
+        holdingShield = neutral = false;
     if (pendingTech && old.techs != settings.techs) choice = chooseTech();
     if (previous.present && old.di != settings.di) di = chooseDI();
     if (previous.present && old.direction != settings.direction) direction = chooseDirection();
@@ -38,7 +41,7 @@ void Defender::configure(const Defense& config)
 
 DI Defender::chooseDI()
 {
-    return settings.di == DI::Random ? (random() & 1 ? DI::Slide : DI::Smash) : settings.di;
+    return settings.di == DI::Random ? DI(int(DI::Low) + int(random() % 4)) : settings.di;
 }
 
 Direction Defender::chooseDirection()
@@ -65,11 +68,12 @@ uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t record
     const Fighter before = previous;
     previous = f;
     const int a = f.action;
+    const uint32_t ordinary = settings.playback ? recorded : 0;
     if (!f.present || a <= 9)
     {
         sequence = 0;
         armed = pendingTech = holdingShield = neutral = false;
-        return recorded;
+        return ordinary;
     }
     const bool down = a >= 0x43 && a <= 0x51;
     const bool contact = (tech(a) || missed(a)) && !tech(before.action) && !missed(before.action);
@@ -98,31 +102,42 @@ uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t record
             direction = chooseDirection();
         }
     }
-    if (pendingTech && choice != Tech::Recorded && f.hitlag)
-        recorded &= ~(Z | 0x00100000u);
-    if (down) return settings.escape == Escape::Recorded ? recorded : 0;
-    if (f.hitlag && damaged(a) && int(std::max(1u, f.hits)) >= settings.firstHit && di != DI::Recorded)
+    if (down) return settings.escape == Escape::Recorded ? ordinary : 0;
+    if (!damaged(a)) pendingTech = false;
+    if (f.hitlag && damaged(a))
     {
-        // Smash DI returns to center. Slide DI alternates the perpendicular
-        // component. Strength controls the interval between stick transitions.
-        if (di == DI::None) return 0;
-        const int phase = (diTicks++ / (1 + 2 * std::clamp(settings.strength, 0, 2))) % 4;
-        if (di == DI::Smash && phase % 2) return 0;
-        int side = di == DI::Slide && phase % 2 ? (phase == 1 ? -80 : 80) : 0;
+        // R is a grab macro (A+Z). Preserve its tech press without the attack.
+        const auto techPress = choice == Tech::Recorded && (recorded & (Z | R)) ? Z : 0u;
+        const bool early = int(std::max(1u, f.hits)) < settings.firstHit;
+        if (di == DI::Recorded || (settings.playback && di != DI::None && early))
+        {
+            if (!settings.playback) return (recorded & 0xffffu) | techPress;
+            return choice == Tech::Recorded ? recorded : recorded & ~(Z | R);
+        }
+        if (di == DI::None || early) return techPress;
+        // ftCommonDamageCommonProcLagUpdate consumes a fresh axis tap at
+        // magnitude >= 53. Low keeps the old slow five-on/five-off rhythm.
+        // Max alternates a perpendicular tap above the 20-unit threshold.
+        const int tick = diTicks++;
+        if ((di == DI::Low && tick % 10 >= 5) || (di == DI::Medium && tick % 3) ||
+            (di == DI::High && tick % 2)) return techPress;
+        // Keep the first tap at full range even during very short hitlag.
+        const int power = di == DI::Medium && tick ? 68 : 80;
+        const int side = di == DI::Max ? (tick % 2 ? -24 : 24) : 0;
         if (direction == Direction::Up || direction == Direction::Down)
-            return stick(side, direction == Direction::Up ? 80 : -80);
-        int away = f.x < other.x ? -80 : 80;
-        int x = direction == Direction::Away ? away : direction == Direction::Toward ? -away :
-                direction == Direction::Left ? -80 : 80;
-        return stick(x, side);
+            return stick(side, direction == Direction::Up ? power : -power) | techPress;
+        const int away = f.x < other.x ? -power : power;
+        const int x = direction == Direction::Away ? away : direction == Direction::Toward ? -away :
+                      direction == Direction::Left ? -power : power;
+        return stick(x, side) | techPress;
     }
     const bool customTech = pendingTech && choice != Tech::Recorded;
     // Landing can coincide with the final tick of DamageFly. The game reads
     // the stick on impact, even if Z was buffered on a previous frame.
-    const bool techLanding = customTech && (a == 0x39 || (a >= 0x33 && f.air));
-    if (damaged(a) && (f.hitlag || f.stun > 1 || techLanding))
+    const bool techLanding = (customTech || (!settings.playback && pendingTech)) && (a == 0x39 || (a >= 0x33 && f.air));
+    if (damaged(a) && (f.stun > 1 || techLanding))
     {
-        if (customTech && !f.hitlag)
+        if (customTech)
         {
             // Keep a fresh press in the game's tech buffer through descent.
             // Only advance the sequence when the game actually enters a tech/bounce.
@@ -132,11 +147,20 @@ uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t record
                     choice == Tech::Backward ? (f.facing > 0 ? -80 : 80) : 0;
             return stick(x, 0) | (ticks++ % 4 == 0 ? Z : 0);
         }
+        if (!settings.playback)
+        {
+            const auto techPress = (recorded & (Z | R)) ? Z : 0u;
+            return techPress | (recorded & 0xff00u);
+        }
         return recorded;
+    }
+    if (!settings.playback)
+    {
+        armed = false;
+        return 0;
     }
     if (holdingShield) return Z;
     if (neutral) return 0;
-    if (!damaged(a)) pendingTech = false;
     if (settings.escape == Escape::Recorded || !armed) return recorded;
     // Give priority to the tech through tumble. Otherwise request an action
     // as hitstun ends, including during an actionable airborne tumble.

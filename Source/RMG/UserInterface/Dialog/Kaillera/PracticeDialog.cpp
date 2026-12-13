@@ -7,6 +7,16 @@
 #include <RMG-Core/Directories.hpp>
 #include "n02_client.h"
 
+#include <QButtonGroup>
+#include <QDateTime>
+#include <QInputDialog>
+#include <QGridLayout>
+#include <QSignalBlocker>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QSpinBox>
+#include <QUuid>
+#include <RMG-Core/Emulation.hpp>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -32,9 +42,11 @@
 #include <set>
 
 using KailleraExport::PracticeArchive;
+using KailleraExport::Situation;
 
 namespace Theme = UserInterface::Dialog::LobbyTheme;
 using UserInterface::Dialog::LobbyButton;
+using UserInterface::Dialog::IconButton;
 
 namespace
 {
@@ -126,6 +138,40 @@ public:
             const auto space = r.adjusted(56,0,-94,0);
             p->drawText(space,Qt::AlignVCenter,p->fontMetrics().elidedText(index.data().toString(),Qt::ElideRight,space.width()));
         }
+        p->restore();
+    }
+};
+
+enum SituationRole { Path = Qt::UserRole, Matchup, Location };
+
+class SituationDelegate final : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override
+    {
+        return {460,94};
+    }
+    void paint(QPainter* p,const QStyleOptionViewItem& opt,const QModelIndex& idx) const override
+    {
+        const auto& t = Theme::tokens();
+        const auto r = opt.rect;
+        const bool selected = opt.state & QStyle::State_Selected;
+        p->save();
+        p->setClipRect(r);
+        p->fillRect(r,selected ? t.accentTint : opt.state & QStyle::State_MouseOver ? t.raise : t.panel);
+        if (selected) p->fillRect(r.x(),r.y(),4,r.height(),t.accent);
+        p->fillRect(r.x(),r.bottom(),r.width(),1,t.line);
+        p->setRenderHint(QPainter::SmoothPixmapTransform);
+        p->drawPixmap(r.x()+16,r.y()+11,96,72,idx.data(Qt::DecorationRole).value<QPixmap>());
+        auto line = [&](const QRect& rect, const QString& text,int size,QFont::Weight weight,QColor color,int align) {
+            p->setPen(color);
+            p->setFont(Theme::uiFont(size,weight));
+            p->drawText(rect,Qt::AlignVCenter|align,p->fontMetrics().elidedText(text,Qt::ElideRight,rect.width()));
+        };
+        line(r.adjusted(132,14,-215,-46),idx.data().toString(),16,QFont::Bold,selected ? t.accentInk : t.ink,Qt::AlignLeft);
+        line(r.adjusted(132,46,-215,-14),idx.data(Matchup).toString(),14,QFont::DemiBold,t.ink2,Qt::AlignLeft);
+        line(r.adjusted(r.width()-210,0,-18,0),idx.data(Location).toString(),13,QFont::Medium,t.ink2,Qt::AlignRight);
         p->restore();
     }
 };
@@ -393,7 +439,7 @@ public:
 
 PracticeDialog::~PracticeDialog() = default;
 
-PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString& selected, Play start, std::function<void()> halt)
+PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString& selected, Play start, std::function<void()> halt, bool saved)
     : QDialog(parent), host(parent), play(std::move(start)), stop(std::move(halt))
 {
     setWindowTitle("Replay practice");
@@ -416,10 +462,10 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     cancelButton = button("Cancel");
     cancelButton->hide();
     auto* replays = button("Replays","arrow-left-s-line");
-    auto* browser = button("ROM browser");
+    libraryButton = button("Saved situations","panels-cards");
+    connect(libraryButton,&QPushButton::clicked,this,[this] { showLibrary(!browsing); });
     connect(replays,&QPushButton::clicked,this,&QDialog::reject);
-    connect(browser,&QPushButton::clicked,this,&QDialog::accept);
-    auto* top = row({replays,title,fileName,cancelButton,openButton,browser});
+    auto* top = row({replays,title,fileName,cancelButton,openButton,libraryButton});
     top->setSpacing(12);
     top->setStretch(2,1);
     layout->addLayout(top);
@@ -434,6 +480,8 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     progress->hide();
     layout->addWidget(progress);
 
+    buildLibrary();
+    layout->addWidget(collection,1);
     body = new QWidget;
     auto* columns = new QHBoxLayout(body);
     columns->setContentsMargins(0,0,0,0);
@@ -455,25 +503,31 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     screen->setMinimumSize(400,220);
     left->addWidget(screen,1);
 
-    transport = button("Play","header-play");
-    transport->setFixedWidth(91);
+    transport = button({},"play-fill",true);
+    transport->setAccessibleName("Play");
+    transport->setFixedWidth(54);
     auto* prev = button("1f","arrow-left-s-line");
     auto* next = button("1f","arrow-right-s-line");
-    auto* backFive = button("«  5s");
-    auto* aheadFive = button("5s  »");
-    backFive->setToolTip("Back 5 seconds  (Left)");
-    aheadFive->setToolTip("Forward 5 seconds  (Right)");
+    auto* rewind = button("«  2s");
+    auto* forward = button("2s  »");
+    rewind->setToolTip("Back 2 seconds  (Left)");
+    forward->setToolTip("Forward 2 seconds  (Right)");
     prev->setToolTip("Previous frame  (Shift + Left)");
     next->setToolTip("Next frame  (Shift + Right)");
     transport->setToolTip("Play or pause  (Space)");
     stamp = new QLabel;
+    stamp->setFont(Theme::uiFont(12,QFont::DemiBold));
     speed = choices({"0.25×","0.5×","1×","2×"});
     speed->setCurrentIndex(2);
+    speed->setMinimumWidth(82);
     speed->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
-    speed->setFixedWidth(96);
-    auto* controls = row({transport,backFive,prev,next,aheadFive,stamp,speed});
-    controls->setStretch(5,1);
-    stamp->setAlignment(Qt::AlignCenter);
+    auto* controls = row({stamp,rewind,prev,transport,next,forward});
+    auto* speedSide = new QHBoxLayout;
+    speedSide->addStretch();
+    speedSide->addWidget(speed);
+    controls->addLayout(speedSide,1);
+    controls->setSpacing(6);
+    controls->setStretch(0,1);
     left->addLayout(controls);
     timeline = new PracticeTrack;
     left->addWidget(timeline);
@@ -483,15 +537,17 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     left->addSpacing(4);
     early = choices({"At cursor","6 frames early","15 frames early","30 frames early","60 frames early"});
     early->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
-    early->setFixedWidth(183);
+    early->setFixedWidth(148);
     practiceButton = button("Take over","gamepad-line",true);
     practiceButton->setObjectName("primary");
     practiceButton->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     static_cast<LobbyButton*>(practiceButton)->setButtonSize(LobbyButton::Size::Large);
     auto* timing = new QLabel("START CONTROL");
     timing->setFont(Theme::pixelFont(12,0.5));
-    auto* action = row({timing,early,practiceButton});
-    action->setStretch(2,1);
+    saveButton = button("Save situation",":/icons/white/svg/save-3-line.svg");
+    connect(saveButton,&QPushButton::clicked,this,&PracticeDialog::saveSituation);
+    auto* action = row({timing,early,saveButton,practiceButton});
+    action->setStretch(3,1);
     left->addLayout(action);
     auto* panel = new QWidget;
     panel->setObjectName("panel");
@@ -500,22 +556,83 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     right->setContentsMargins(15,14,15,12);
     right->setSpacing(10);
     columns->addWidget(panel);
-    you = choices();
-    rival = choices();
+    auto heading = [](const QString& text) {
+        auto* label = new QLabel(text);
+        label->setFont(Theme::pixelFont(12,0.6));
+        return label;
+    };
+    you = new QButtonGroup(this);
+    auto* ports = new QHBoxLayout;
+    for (int i=0;i<4;++i)
+    {
+        auto* side = button(QString("P%1").arg(i+1));
+        side->setCheckable(true);
+        side->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        side->hide();
+        you->addButton(side,i);
+        ports->addWidget(side,1);
+    }
+    right->addWidget(heading("PLAY AS"));
+    right->addLayout(ports);
+    count = heading("MOMENTS");
+    count->setProperty("accent",true);
+    filters = new IconButton("filter-3-line",26,panel);
+    filters->setAccessibleName("Filter moments");
+    filters->setToolTip("Filter fighters and damage");
+    filters->setCheckable(true);
+    clearFilters = new IconButton("arrow-go-back-line",26,panel);
+    clearFilters->setAccessibleName("Reset filters");
+    clearFilters->setToolTip("Reset filters");
+    clearFilters->hide();
+    filterCount = new QLabel;
+    filterCount->setProperty("accent",true);
+    filterCount->setFont(Theme::uiFont(12,QFont::Bold));
+    auto* results = row({count,clearFilters,filterCount,filters});
+    results->setSpacing(2);
+    results->setStretch(0,1);
+    right->addLayout(results);
+    auto* extra = new QWidget;
+    auto* grid = new QGridLayout(extra);
+    grid->setContentsMargins(0,0,0,4);
+    grid->setSpacing(6);
     yourCharacter = choices();
     theirCharacter = choices();
-    auto* ports = row({new QLabel("YOU"),new QLabel("OPPONENT")});
-    for (int i=0;i<2;++i) ports->itemAt(i)->widget()->setFont(Theme::pixelFont(12,0.6));
-    ports->setStretch(0,1);
-    ports->setStretch(1,1);
-    right->addLayout(ports);
-    right->addLayout(row({you,rival}));
-    right->addLayout(row({yourCharacter,theirCharacter}));
-    right->addSpacing(6);
-    count = new QLabel;
-    count->setFont(Theme::pixelFont(14,0.6));
-    count->setProperty("accent",true);
-    right->addWidget(count);
+    for (int i=0;i<2;++i)
+    {
+        grid->addWidget(heading(i ? "OPPONENT" : "YOU"),0,i);
+        grid->addWidget(i ? theirCharacter : yourCharacter,1,i);
+        auto percent = [](const QString& title, int value) {
+            auto* field = new QSpinBox;
+            field->setRange(0,999);
+            field->setValue(value);
+            field->setSuffix("%");
+            field->setAccessibleName(title);
+            field->setToolTip(title);
+            field->setKeyboardTracking(false);
+            field->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            field->setAlignment(Qt::AlignCenter);
+            return field;
+        };
+        auto who = i ? QString("Opponent") : QString("Your");
+        minimum[i] = percent(who+" minimum damage",0);
+        maximum[i] = percent(who+" maximum damage",999);
+        auto* range = row({minimum[i],new QLabel("–"),maximum[i]});
+        range->setStretch(0,1);
+        range->setStretch(2,1);
+        grid->addLayout(range,2,i);
+        connect(minimum[i],&QSpinBox::valueChanged,this,[this,i](int n){
+            if (n>maximum[i]->value()) maximum[i]->setValue(n);
+            else if (archive) search();
+        });
+        connect(maximum[i],&QSpinBox::valueChanged,this,[this,i](int n){
+            if (n<minimum[i]->value()) minimum[i]->setValue(n);
+            else if (archive) search();
+        });
+    }
+    connect(clearFilters,&IconButton::clicked,this,[this] { resetFilters(); search(); });
+    extra->hide();
+    connect(filters,&IconButton::toggled,extra,&QWidget::setVisible);
+    right->addWidget(extra);
     kind = choices({"All highlights","My combos","Opponent combos","Stocks taken","Stocks lost",
                     "Hits landed","Hits received","My moves","Shield pressure","My grabs",
                     "Opponent techs","Opponent missed techs","My ledge grabs"});
@@ -558,15 +675,18 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     };
     connect(prev,&QPushButton::clicked,this,[this]{ timeline->jump(cursor-1); });
     connect(next,&QPushButton::clicked,this,[this]{ timeline->jump(cursor+1); });
-    connect(backFive,&QPushButton::clicked,this,[this]{ timeline->jump(cursor-300); });
-    connect(aheadFive,&QPushButton::clicked,this,[this]{ timeline->jump(cursor+300); });
+    connect(rewind,&QPushButton::clicked,this,[this]{ timeline->jump(cursor-120); });
+    connect(forward,&QPushButton::clicked,this,[this]{ timeline->jump(cursor+120); });
     connect(game,&QComboBox::activated,this,[this](int i){ timeline->jump(timeline->games[i].start); });
     connect(practiceButton,&QPushButton::clicked,this,&PracticeDialog::takeOver);
     auto shortcut = [body=this->body](QKeySequence key,QPushButton* button) {
-        connect(new QShortcut(key,body),&QShortcut::activated,button,&QPushButton::click);
+        auto* shortcut = new QShortcut(key,body);
+        connect(shortcut,&QShortcut::activated,button,[button] {
+            if (button->isVisible()) button->click();
+        });
     };
-    shortcut(QKeySequence(Qt::Key_Left),backFive);
-    shortcut(QKeySequence(Qt::Key_Right),aheadFive);
+    shortcut(QKeySequence(Qt::Key_Left),rewind);
+    shortcut(QKeySequence(Qt::Key_Right),forward);
     shortcut(QKeySequence(Qt::SHIFT | Qt::Key_Left),prev);
     shortcut(QKeySequence(Qt::SHIFT | Qt::Key_Right),next);
     shortcut(QKeySequence(Qt::Key_Comma),prev);
@@ -578,18 +698,23 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     connect(moments,&QListWidget::itemClicked,this,[this](QListWidgetItem* item) {
         timeline->jump(item->data(FrameIndex).toInt());
     });
-    for (auto* who : {you,rival})
-        connect(who,&QComboBox::activated,this,[this,who](int) {
-            auto* other = who == you ? rival : you;
-            if (player()==opponent()) other->setCurrentIndex((who->currentIndex()+1)%other->count());
-            indexGames();
-        });
+    connect(you,&QButtonGroup::idToggled,this,[this](int,bool checked) {
+        if (!checked || updating) return;
+        resetFilters();
+        indexGames();
+    });
     for (auto* field : {kind,moveFilter,yourCharacter,theirCharacter})
         connect(field,&QComboBox::activated,this,[this](int){ search(); });
     auto* back = new QShortcut(QKeySequence(Qt::Key_Escape),host);
     back->setAutoRepeat(false);
     connect(back,&QShortcut::activated,this,[this] {
-        if (training) finish();
+        if (advancing)
+        {
+            advancing = false;
+            setEnabled(true);
+        }
+        else if (training) finish();
+        else if (browsing && archive) showLibrary(false);
         else reject();
     });
     connect(this,&QObject::destroyed,back,&QObject::deleteLater);
@@ -597,8 +722,9 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     auto* timer = new QTimer(this);
     connect(timer,&QTimer::timeout,this,&PracticeDialog::poll);
     timer->start(90);
-    QTimer::singleShot(0,this,[this,selected] {
-        if (selected.isEmpty()) choose();
+    QTimer::singleShot(0,this,[this,selected,saved] {
+        if (saved) showLibrary(true);
+        else if (selected.isEmpty()) choose();
         else openRecording(selected);
     });
 }
@@ -612,6 +738,7 @@ void PracticeDialog::changeEvent(QEvent* event)
     styled = key;
     setStyleSheet(practiceStyle());
     if (legend) legend->setText(legendText());
+    if (filters && filterCount && !filterCount->text().isEmpty()) filters->setIconColorOverride(Theme::tokens().accentInk);
     if (archive && !timeline->games.empty()) seek(cursor);
 }
 
@@ -626,8 +753,9 @@ void PracticeDialog::busy(bool converting)
     openButton->setEnabled(!converting);
     cancelButton->setVisible(converting);
     progress->setVisible(converting);
-    body->setVisible(converting || archive != nullptr);
+    body->setVisible(!browsing && (converting || archive != nullptr));
     body->setEnabled(archive != nullptr);
+    libraryButton->setVisible(!browsing || archive || converting);
     if (converting && !archive) count->setText("MOMENTS");
     if (converting)
     {
@@ -642,7 +770,11 @@ void PracticeDialog::choose()
     QDir().mkpath(library());
     const auto path = QFileDialog::getOpenFileName(this,"Open recording",library(),
         "Practice recordings (*.rmgr *.krec)");
-    if (!path.isEmpty()) openRecording(path);
+    if (!path.isEmpty())
+    {
+        if (browsing) showLibrary(false);
+        openRecording(path);
+    }
 }
 
 void PracticeDialog::openRecording(const QString& path)
@@ -811,14 +943,19 @@ void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& 
     cursor = 0;
     skipCache = false;
     const int ports = qFromLittleEndian<qint32>(archive->inputs.constData()+268);
-    for (auto* field : {you,rival})
+    QSignalBlocker loading(you);
+    const int local = std::min(ports-1,archive->localPort());
+    for (int i=0;i<4;++i)
     {
-        field->clear();
-        for (int i=0; i<ports; ++i)
-            field->addItem(QString("P%1   %2").arg(i+1).arg(archive->name(i)),i);
+        auto* side = static_cast<LobbyButton*>(you->button(i));
+        side->setVisible(i<ports);
+        if (i>=ports) continue;
+        const auto name = QString("P%1  %2").arg(i+1).arg(archive->name(i)).trimmed();
+        side->setText(QFontMetrics(Theme::uiFont(13,QFont::Bold)).elidedText(name,Qt::ElideRight,338/ports-30));
+        side->setToolTip(name);
+        side->setChecked(i==local);
     }
-    you->setCurrentIndex(std::min(ports-1,archive->localPort()));
-    rival->setCurrentIndex(player()==0 ? 1 : 0);
+    resetFilters();
     kind->setCurrentIndex(Highlights);
     moveFilter->setCurrentIndex(0);
     if (worker) body->setEnabled(true);
@@ -826,8 +963,19 @@ void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& 
     indexGames();
 }
 
-int PracticeDialog::player() const { return you->currentData().toInt(); }
-int PracticeDialog::opponent() const { return rival->currentData().toInt(); }
+int PracticeDialog::player() const { return you->checkedId(); }
+int PracticeDialog::opponent() const { return player()==0 ? 1 : 0; }
+
+void PracticeDialog::resetFilters()
+{
+    for (auto* field : {yourCharacter,theirCharacter}) field->setCurrentIndex(0);
+    for (int i=0;i<2;++i)
+    {
+        QSignalBlocker low(minimum[i]), high(maximum[i]);
+        minimum[i]->setValue(0);
+        maximum[i]->setValue(999);
+    }
+}
 
 void PracticeDialog::indexGames(int from)
 {
@@ -835,6 +983,8 @@ void PracticeDialog::indexGames(int from)
     auto& games = timeline->games;
     if (!from)
     {
+        for (auto* side : you->buttons())
+            static_cast<LobbyButton*>(side)->setKind(side->isChecked() ? LobbyButton::Kind::Primary : LobbyButton::Kind::Secondary);
         games.clear();
         game->clear();
     }
@@ -923,11 +1073,19 @@ void PracticeDialog::search(int from)
     struct Entry { int index; QString title; };
     std::vector<Entry> found;
     const int mine = yourCharacter->currentData().toInt(), theirs = theirCharacter->currentData().toInt();
+    const auto minMe = uint32_t(minimum[0]->value()), maxMe = uint32_t(maximum[0]->value());
+    const auto minThem = uint32_t(minimum[1]->value()), maxThem = uint32_t(maximum[1]->value());
+    const int applied = (mine>=0) + (theirs>=0) + (minMe || maxMe<999) + (minThem || maxThem<999);
+    clearFilters->setVisible(applied>0);
+    filterCount->setText(applied ? QString::number(applied) : QString{});
+    filters->setIconColorOverride(applied ? Theme::tokens().accentInk : QColor());
     auto add = [&](int i,const QString& title) {
         const auto& ports = frames[i].ports;
         if ((mine>=0 && (!ports[me].present || ports[me].character!=mine)) ||
             (theirs>=0 && (!ports[them].present || ports[them].character!=theirs))) return;
         if (!ports[me].present || !ports[them].present) return;
+        if (ports[me].damage<minMe || ports[me].damage>maxMe ||
+            ports[them].damage<minThem || ports[them].damage>maxThem) return;
         found.push_back({i,title});
     };
     for (int port : {me,them})
@@ -1116,20 +1274,22 @@ void PracticeDialog::seek(int i)
         headline->setPixmap(hud);
     }
     updateStamp(g.start,g.end);
-    practiceButton->setEnabled(training || (p.present && p.human && o.present && o.human));
+    const bool playable = p.present && p.human && o.present && o.human;
+    practiceButton->setEnabled(playable);
+    saveButton->setEnabled(playable);
 }
 
 void PracticeDialog::updateStamp(int start,int end)
 {
-    stamp->setText(QString("%1  /  %2     ·     Frame %3").arg(timecode(cursor-start),
+    stamp->setText(QString("%1  /  %2\nFrame %3").arg(timecode(cursor-start),
                     timecode(end-start+1)).arg(archive->frames[cursor].number+1));
 }
 
 void PracticeDialog::pause()
 {
     clock->stop();
-    transport->setText("Play");
-    static_cast<LobbyButton*>(transport)->setIconName("header-play");
+    transport->setAccessibleName("Play");
+    static_cast<LobbyButton*>(transport)->setIconName("play-fill");
 }
 
 void PracticeDialog::toggle()
@@ -1141,31 +1301,248 @@ void PracticeDialog::toggle()
     elapsed.start();
     clock->start();
     updatePicture();
-    transport->setText("Pause");
+    transport->setAccessibleName("Pause");
     static_cast<LobbyButton*>(transport)->setIconName("header-pause");
+}
+
+namespace
+{
+QString situationDir() { return library()+"/Situations"; }
+
+QString situationName(QWidget* parent,const QString& title,const QString& suggested)
+{
+    QInputDialog input(parent);
+    input.setWindowTitle(title);
+    input.setLabelText("Name");
+    input.setTextValue(suggested);
+    input.setOkButtonText("Save");
+    if (auto* field = input.findChild<QLineEdit*>()) field->setMaxLength(100);
+    input.resize(380,input.sizeHint().height());
+    return input.exec() ? input.textValue().trimmed() : QString{};
+}
+}
+
+void PracticeDialog::saveSituation()
+{
+    if (training || !archive) return;
+    pause();
+    Situation item;
+    item.drill = selectedDrill();
+    item.romHash = QByteArray::fromHex(archive->digest().toLatin1());
+    const auto& f = item.drill.handoff;
+    const int at = handoffIndex();
+    item.picture = at==cursor && !screen->frame.isNull() ? screen->frame : archive->image(at);
+    QString name = QString("%1 vs %2").arg(fighter(f.ports[player()].character),fighter(f.ports[opponent()].character));
+    if (auto* row = moments->currentItem(); row && row->isSelected() &&
+        !row->data(Header).toBool() && row->data(FrameIndex).toInt()==cursor) name = row->text();
+    item.name = situationName(this,"Save situation",name);
+    if (item.name.isEmpty()) return;
+    auto path = situationDir()+"/"+QDateTime::currentDateTimeUtc().toString("yyyyMMddhhmmsszzz")+
+                "-"+QUuid::createUuid().toString(QUuid::WithoutBraces)+".drill";
+    if (!QDir().mkpath(situationDir()) || !item.save(path,archive->inputs))
+        return report("Could not save the situation in "+situationDir());
+    savedPath = path;
+    findSaved->clear();
+    saveButton->setMinimumWidth(saveButton->sizeHint().width());
+    saveButton->setText("Saved");
+    static_cast<LobbyButton*>(saveButton)->setIconName("check-line");
+    QTimer::singleShot(1600,this,[this] {
+        saveButton->setText("Save situation");
+        static_cast<LobbyButton*>(saveButton)->setIconName(":/icons/white/svg/save-3-line.svg");
+    });
+}
+
+void PracticeDialog::buildLibrary()
+{
+    collection = new QWidget;
+    collection->setObjectName("panel");
+    collection->hide();
+    auto* layout = new QVBoxLayout(collection);
+    layout->setContentsMargins(16,16,16,16);
+    layout->setSpacing(12);
+    auto* heading = new QLabel("SAVED SITUATIONS");
+    heading->setFont(Theme::pixelFont(14,0.5));
+    findSaved = new QLineEdit;
+    findSaved->setPlaceholderText("Search by name or fighter");
+    findSaved->setClearButtonEnabled(true);
+    findSaved->setMaximumWidth(360);
+    auto* top = row({heading,findSaved});
+    top->setStretch(1,1);
+    layout->addLayout(top);
+    situations = new QListWidget;
+    situations->setItemDelegate(new SituationDelegate(situations));
+    situations->setMouseTracking(true);
+    situations->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    situations->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    situations->setUniformItemSizes(true);
+    layout->addWidget(situations,1);
+    emptyLibrary = new QLabel;
+    emptyLibrary->setAlignment(Qt::AlignCenter);
+    layout->addWidget(emptyLibrary,1);
+    auto* rename = button("Rename","edit-line");
+    auto* remove = button("Remove",":/icons/white/svg/delete-bin-line.svg");
+    auto* playButton = button("Practice","gamepad-line",true);
+    playButton->setButtonSize(LobbyButton::Size::Large);
+    auto* actions = row({rename,remove});
+    actions->addStretch();
+    actions->addWidget(playButton);
+    layout->addLayout(actions);
+    connect(situations,&QListWidget::currentRowChanged,this,[=](int i) {
+        for (auto* b : {rename,remove,playButton}) b->setEnabled(i>=0);
+    });
+    connect(findSaved,&QLineEdit::textChanged,this,&PracticeDialog::filterLibrary);
+    connect(playButton,&QPushButton::clicked,this,&PracticeDialog::playSaved);
+    connect(situations,&QListWidget::itemActivated,this,&PracticeDialog::playSaved);
+    connect(rename,&QPushButton::clicked,this,[this] {
+        if (!situations->currentItem()) return;
+        const auto path = situations->currentItem()->data(Path).toString();
+        Situation item;
+        QByteArray inputs;
+        if (!item.read(path,&inputs)) return report("Could not read the saved situation.");
+        item.name = situationName(this,"Rename situation",item.name);
+        if (item.name.isEmpty()) return;
+        if (!item.save(path,inputs)) return report("Could not rename the situation.");
+        refreshLibrary(path);
+    });
+    connect(remove,&QPushButton::clicked,this,[this] {
+        auto* item = situations->currentItem();
+        if (!item) return;
+        if (QMessageBox::question(this,"Remove situation","Remove “"+item->text()+"” from your library?",
+                                  QMessageBox::Yes | QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        if (!QFile::moveToTrash(item->data(Path).toString())) return report("Could not move the situation to the trash.");
+        refreshLibrary();
+    });
+    for (auto* b : {rename,remove,playButton}) b->setEnabled(false);
+}
+
+void PracticeDialog::showLibrary(bool show)
+{
+    pause();
+    browsing = show;
+    if (!worker) report({});
+    collection->setVisible(show);
+    body->setVisible(!show && (archive || worker));
+    fileName->setVisible(!show);
+    libraryButton->setVisible(!show || archive || worker);
+    libraryButton->setText(show ? "Back to replay" : "Saved situations");
+    static_cast<LobbyButton*>(libraryButton)->setIconName(show ? "arrow-left-s-line" : "panels-cards");
+    if (show) refreshLibrary(savedPath);
+    else if (archive) seek(cursor);
+}
+
+void PracticeDialog::refreshLibrary(const QString& select)
+{
+    situations->clear();
+    QDir dir(situationDir());
+    const auto files = dir.entryList({"*.drill"},QDir::Files | QDir::NoSymLinks,QDir::Name | QDir::Reversed);
+    int invalid = 0;
+    for (const auto& file : files)
+    {
+        const auto path = dir.filePath(file);
+        Situation item;
+        if (!item.read(path)) { ++invalid; continue; }
+        auto* row = new QListWidgetItem(item.name,situations);
+        row->setData(Path,path);
+        row->setData(Qt::DecorationRole,QPixmap::fromImage(item.picture));
+        const auto& frame = item.drill.handoff;
+        const auto& mine = frame.ports[item.drill.player];
+        const auto& other = frame.ports[item.drill.opponent];
+        auto matchup = QString("P%1   %2  %3%     vs     %4  %5%").arg(item.drill.player+1)
+                       .arg(fighter(mine.character)).arg(mine.damage).arg(fighter(other.character)).arg(other.damage);
+        auto where = QString("Game %1     %2    ·    F%3").arg(frame.game).arg(timecode(frame.number)).arg(frame.number+1);
+        row->setData(Matchup,matchup);
+        row->setData(Location,where);
+        row->setData(Qt::AccessibleTextRole,item.name+"   "+matchup+"   "+where);
+        if (path==select) situations->setCurrentItem(row);
+    }
+    filterLibrary();
+    if (invalid) report(QString("Could not read %1 saved situation(s).").arg(invalid));
+}
+
+void PracticeDialog::filterLibrary()
+{
+    const auto query = findSaved->text().trimmed();
+    QListWidgetItem* first = nullptr;
+    for (int i=0;i<situations->count();++i)
+    {
+        auto* row = situations->item(i);
+        row->setHidden(!row->data(Qt::AccessibleTextRole).toString().contains(query,Qt::CaseInsensitive));
+        if (!row->isHidden() && !first) first = row;
+    }
+    auto* current = situations->currentItem();
+    if (!current || current->isHidden()) situations->setCurrentItem(first);
+    situations->setVisible(first!=nullptr);
+    emptyLibrary->setVisible(!first);
+    emptyLibrary->setText(situations->count() ? "No matching situations" : "Use Save situation in a replay to start your library.");
+}
+
+void PracticeDialog::playSaved()
+{
+    if (!browsing || training || !situations->currentItem() || situations->currentItem()->isHidden()) return;
+    if (!worker) report({});
+    savedPath = situations->currentItem()->data(Path).toString();
+    Situation item;
+    QByteArray inputs;
+    if (!item.read(savedPath,&inputs)) return report("Could not read the saved situation.");
+    item.drill.playlist = true;
+    startDrill(item.drill,inputs,QString::fromLatin1(item.romHash.toHex()));
+}
+
+void PracticeDialog::nextSituation()
+{
+    const int n = situations->count();
+    for (int i=1;i<=n;++i)
+    {
+        const int next = (situations->currentRow()+i)%n;
+        if (situations->item(next)->isHidden()) continue;
+        situations->setCurrentRow(next);
+        advancing = true;
+        setEnabled(false);
+        launch.start();
+        return;
+    }
+}
+
+int PracticeDialog::handoffIndex() const
+{
+    constexpr int advance[] = {0,6,15,30,60};
+    return std::max(timeline->games[timeline->current].start,cursor-advance[early->currentIndex()]);
+}
+
+practice::Drill PracticeDialog::selectedDrill() const
+{
+    const auto& frames = archive->frames;
+    const int first = timeline->games[timeline->current].start;
+    const int at = handoffIndex();
+    practice::Drill d;
+    d.player = player();
+    d.opponent = opponent();
+    d.handoff = frames[at];
+    d.start = frames[std::max(first,at-45)];
+    return d;
 }
 
 void PracticeDialog::takeOver()
 {
     if (training || !archive) return;
     pause();
-    const auto& frames = archive->frames;
-    const int first = timeline->games[timeline->current].start;
-    const int advance[] = {0,6,15,30,60};
-    const int at = std::max(first,cursor-advance[early->currentIndex()]);
-    practice::Drill d;
-    d.player = player();
-    d.opponent = opponent();
-    d.handoff = frames[at];
-    d.start = frames[std::max(first,at-45)];
+    startDrill(selectedDrill(),archive->inputs,archive->digest());
+}
+
+void PracticeDialog::startDrill(practice::Drill d,const QByteArray& inputs,const QString& digest)
+{
     d.defense = defense;
     d.music = music;
     d.duration = duration;
-    if (!skipCache) archive->resumePoint(d);
+    if (!skipCache)
+    {
+        if (d.playlist) PracticeArchive::resumePoint(d,inputs,QByteArray::fromHex(digest.toLatin1()));
+        else archive->resumePoint(d);
+    }
     usedCache = bool(d.resume);
-    const auto rom = host->ResolvePracticeRom({},archive->digest());
+    const auto rom = host->ResolvePracticeRom({},digest);
     if (rom.isEmpty()) return report("The exact ROM used for this recording is missing. Refresh your ROM library.");
-    if (!play(archive->inputs,&d)) return report("Wait for the emulator to stop, then try again.");
+    if (!play(inputs,&d)) return report("Wait for the emulator to stop, then try again.");
     host->SetPracticeRom(rom);
     training = true;
     setEnabled(false);
@@ -1180,12 +1557,31 @@ void PracticeDialog::finish()
     practice::cancel();
     stop();
     report({});
-    seek(cursor);
+    if (archive && !browsing) seek(cursor);
     setEnabled(true);
 }
 
 void PracticeDialog::poll()
 {
+    if (advancing)
+    {
+        // The emulator tears down asynchronously, including its audio/video
+        // plugins. Do not load a second replay until the previous one stops.
+        if (isVisible() && !CoreIsEmulationRunning() && !CoreIsEmulationPaused() && !n02::isPlaybackActive())
+        {
+            advancing = false;
+            setEnabled(true);
+            report({});
+            playSaved();
+        }
+        else if (launch.elapsed()>10000)
+        {
+            advancing = false;
+            setEnabled(true);
+            report("The emulator is still closing. Try the selected situation again.");
+        }
+        return;
+    }
     if (!training) return;
     const auto state = practice::status();
     if (state.phase == practice::Phase::Playing)
@@ -1199,6 +1595,7 @@ void PracticeDialog::poll()
         (!n02::isPlaybackActive() && launch.elapsed()>1500))
     {
         finish();
+        if (state.next && browsing) return nextSituation();
         if (state.phase==practice::Phase::Error && usedCache && !state.attempt)
         {
             skipCache = true;
@@ -1210,6 +1607,7 @@ void PracticeDialog::poll()
 
 void PracticeDialog::done(int result)
 {
+    advancing = false;
     pause();
     if (worker)
     {

@@ -41,14 +41,18 @@ struct Mailbox
     std::atomic<bool> cancel{false}, retry{false}, stopping{false};
 } mailbox;
 
+constexpr uint32_t start = 0x10000000, up = 0x08000000, down = 0x04000000,
+                   left = 0x02000000, right = 0x01000000;
+constexpr uint32_t aButton = 0x80000000, bButton = 0x40000000;
+
 struct Run
 {
     SetBoundary hook = nullptr;
     Sampler sampler;
     std::optional<Drill> drill;
     Timeline scan;
-    bool started = false, failed = false, leave = false;
-    uint32_t held = 0;
+    bool started = false, failed = false, leave = false, next = false;
+    uint32_t held = right; // Require release after using D-right to advance a playlist.
     int menu = -1, picker = -1;
     int repeatDelay = 0;
     uint32_t consumed = 0;
@@ -235,7 +239,7 @@ void publish()
     std::lock_guard lock(mailbox.mutex);
     if (!mailbox.cancel)
         mailbox.state = {Phase::Playing, run.attempt, run.elapsed, {}, run.menu,
-                         d.duration, d.defense, run.leave, d.music, run.picker};
+                         d.duration, d.defense, run.leave, d.music, d.playlist, run.next, run.picker};
 }
 
 // Stay at a single VI. Only the host pad and graphics plugin run here.
@@ -324,7 +328,8 @@ void boundary(const uint32_t* words, size_t bytes)
         auto next = run.sampler.sample(words, bytes, run.cursor);
         trackCombo(run.live.ports[d.opponent], next.ports[d.opponent]);
         run.live = next;
-        const bool expired = run.elapsed >= 0 && ++run.elapsed >= d.duration;
+        if (run.elapsed >= 0) ++run.elapsed;
+        const bool expired = d.duration > 0 && run.elapsed >= d.duration;
         if (mailbox.retry.exchange(false) || (expired && !run.comboGrace))
         {
             if (!CoreRollbackLoadGameState(run.snapshot))
@@ -354,7 +359,7 @@ CORE_EXPORT bool queue(const Drill* d)
               d->opponent == d->player || d->start.record < 1 ||
               d->start.record >= n02::playbackGetTotalFrames() ||
               d->handoff.record < d->start.record || d->handoff.record >= n02::playbackGetTotalFrames() ||
-              d->duration < 1 || d->duration > 3600)) return false;
+              d->duration < 0 || d->duration > 3600)) return false;
     std::lock_guard lock(mailbox.mutex);
     mailbox.stopping = mailbox.cancel = mailbox.retry = false;
     mailbox.state = {Phase::Waiting, 0, 0, {}};
@@ -424,11 +429,6 @@ void endFile()
 
 namespace
 {
-constexpr uint32_t start = 0x10000000, up = 0x08000000, down = 0x04000000,
-                   left = 0x02000000, right = 0x01000000;
-
-constexpr uint32_t aButton = 0x80000000, bButton = 0x40000000;
-
 void menuInput(uint32_t pad)
 {
     uint32_t nav = pad;
@@ -472,8 +472,12 @@ void menuInput(uint32_t pad)
         return;
     }
 
-    if (press & up) run.menu = (run.menu + last) % (last + 1);
-    else if (press & down) run.menu = (run.menu + 1) % (last + 1);
+    if (press & (up | down))
+    {
+        const int delta = press & up ? last : 1;
+        do run.menu = (run.menu + delta) % (last + 1);
+        while (!menu::enabled(run.menu, drill.defense));
+    }
     else if (run.menu != last && (press & (left | right | aButton)))
     {
         const int index = menu::current(run.menu, drill.defense, drill.duration, drill.music);
@@ -517,9 +521,16 @@ bool overrideInput(uint32_t* values, int players)
     run.consumed &= pad;
     if (press & start) run.menu = 0;
     else if (press & left) mailbox.retry = true;
+    else if (d.playlist && (press & right))
+    {
+        run.next = run.leave = true;
+        std::fill_n(values, count, 0);
+        publish();
+        return true;
+    }
     if (run.elapsed >= 0)
     {
-        values[d.player] = pad & ~(start | left | run.consumed);
+        values[d.player] = pad & ~(start | left | (d.playlist ? right : 0u) | run.consumed);
         values[d.opponent] = run.defender.input(run.live.ports[d.opponent],
                                                 run.live.ports[d.player], values[d.opponent]);
     }

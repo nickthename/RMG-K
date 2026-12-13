@@ -14,6 +14,18 @@ bool ExportPractice(EmulatorProxy&, const KrecData&, const std::filesystem::path
                     const std::filesystem::path& rom, const std::filesystem::path& destination,
                     std::string* error, const QString& pipe, const PracticeArchive* preview);
 
+// A saved situation can outlive both its source recording and the local seek
+// cache. Listing the library only reads the small header and preview.
+struct Situation
+{
+    QString name;
+    QImage picture;
+    QByteArray romHash;
+    practice::Drill drill;
+    bool save(const QString& path, const QByteArray& inputs) const;
+    bool read(const QString& path, QByteArray* inputs = nullptr);
+};
+
 class PracticeArchive
 {
 public:
@@ -28,6 +40,8 @@ public:
     QString path() const { return file.fileName(); }
     bool compact() const { return sparse; }
     void resumePoint(practice::Drill& drill) const;
+    static void resumePoint(practice::Drill& drill, const QByteArray& inputs,
+                            const QByteArray& rom, const QString& workingCache = {});
     practice::Timeline frames;
     QByteArray inputs;
     QString digest() const { return QString::fromLatin1(romHash.toHex()); }

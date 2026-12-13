@@ -105,6 +105,11 @@ int main()
             assert(next >= 0 && next < grid.count && grid.move(next,-1,0) == i);
         }
     }
+    Defense config;
+    assert(!menu::enabled(menu::DIDirection,config) && !menu::enabled(menu::FirstHit,config));
+    config.di = DI::Low;
+    config.playback = false;
+    assert(menu::enabled(menu::FirstHit,config) && !menu::enabled(menu::ActOut,config));
     std::string file(400, 0);
     file.replace(0, 4, "KRC1");
     file[264] = 1;
@@ -186,7 +191,7 @@ int main()
     d.duration = 2;
     d.player = 1;
     d.opponent = 0;
-    d.defense.di = DI::Smash;
+    d.defense.di = DI::High;
     d.defense.direction = Direction::Left;
     assert(queue(&d));
     beginFile();
@@ -327,6 +332,44 @@ int main()
     word(0x40040) = 4; // hit on the timer boundary
     frame(3);
     assert(status().attempt == 3 && status().elapsed == 2);
+    cancel();
+    endFile();
+    d.handoff = scan[3];
+    word(0x40024) = 10;
+    word(0x40040) = 0;
+    d.playlist = true;
+    d.duration = 0;
+    d.defense = {};
+    pad = 0;
+    assert(queue(&d));
+    beginFile();
+    frame(3);
+    word(0x40024) = 0x33;
+    word(0x40040) = 4;
+    openMenu({Down,0,Down,Right,B}); // skips the inactive DI controls
+    assert(!status().defense.playback);
+    assert(values[0] == 103 && values[1] == 203); // lead-in unchanged
+    word(0x40024) = 0x33;
+    word(0x40040) = 4;
+    frame(3);
+    assert(overrideInput(values,2) && values[0] == 104); // recorded DI
+    word(0x40024) = 10;
+    word(0x40040) = 0;
+    frame(3);
+    assert(overrideInput(values,2) && !values[0]);
+    for (int i=0;i<400;++i) frame(3);
+    assert(status().attempt == 1);
+    pad = Right;
+    assert(overrideInput(values,2) && status().next && status().leave);
+    cancel();
+    endFile();
+    // Still holding Next when the following drill starts must not skip it.
+    word(0x40024) = 10;
+    d.handoff = d.start;
+    assert(queue(&d));
+    beginFile();
+    frame(3);
+    assert(overrideInput(values,2) && !status().next && !values[1]);
     cancel();
     endFile();
     n02::playbackBeginStream();

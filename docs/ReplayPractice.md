@@ -4,20 +4,27 @@ Open **Replays**, select a KREC and click **Practice**. The first visit converts
 
 Add the matching .z64 to the ROM browser before converting or taking over. The mapped builds are Smash Remix 2.0.1, US and Japanese Smash 64, and US 19XX TE 1.6. Browsing without a ROM uses the embedded one-second previews. Full playback and exact frame stepping use the matching ROM. Conversion depends on the original recording playing in sync.
 
-Practice opens in the main RMG-K window. **Replays** goes back to your recordings and **ROM browser** goes straight to the games list.
+Practice opens in the main RMG-K window. **Replays** goes back to your recordings. **Saved situations** opens your practice library from either window.
 
 You can scrub, play, filter moments and take over as soon as the first playable frames appear. The timeline grows as conversion continues. Playback waits if it reaches the newest available frame. A combo’s hit count can increase as more hits arrive. The finished file keeps your place in the viewer. Cancelling leaves the available portion open for this session only.
 
 ## Find a situation
 
-- **You** defaults to the local port from the recording. Pick the two ports of interest. The two fighter filters apply across games, so you can isolate matches against one character.
+- **Play as** defaults to your local port. In singles, the other player is automatically the opponent. With three or four ports, the first other port is used.
+- The filter icon beside **Moments** opens fighter and damage ranges for both players. Ranges include both endpoints and use the percentages displayed on the event row. Filters stay applied when collapsed. Use the curved arrow to clear them.
 - The upper strip shows the entire session, split by game and colored by opponent. Hover over a game for its matchup and time. The game selector lists every matchup. The lower strip zooms into the current game. Stock losses appear above it and search results below.
 - Each game has one matchup header. The percentages on each event follow the same left-to-right order as the fighters. Select a moment to jump to it. Try **My combos**, **Hits landed** with a move filter, or **Opponent missed techs**. The combo list tracks the victim's in-game combo counter. Hits use damage and nearby attack animations. Treat attribution as approximate, especially with items, projectiles or more than two fighters.
-- Drag either strip or press Space to play or pause. Left and Right jump five seconds. Shift with Left or Right steps one frame, as do comma and period. Time and frame numbers are relative to the current game. Only sampled VS gameplay is included. The preview is silent.
+- Drag either strip or press Space to play or pause. Left and Right jump two seconds. Shift with Left or Right steps one frame, as do comma and period. Time and frame numbers are relative to the current game. Only sampled VS gameplay is included. The preview is silent.
+
+## Saved situations
+
+Choose a player and **Start control** timing, then click **Save situation** and name the drill. Open **Saved situations** from Replays or the viewer to search by name or fighter, rename, remove, or practice a drill. D-pad right cycles through the visible list in order, wrapping at the end. Your current defense, music and loop settings carry over. **Back to replay** returns to the moment you were reviewing.
+
+Each file in `Data/Practice/Situations` contains a preview, the selected player and opponent, the lead-in and takeover frames, a ROM digest and the full compressed original KREC. That includes any embedded chat, player names and save data. The drill works without the source files. Keep the matching ROM in your ROM library. Local seek caches still speed up loading.
 
 ## Take over
 
-Set **Start control** to the cursor or a few frames earlier, then click **Take over**. Up to 45 frames of recorded play lead into each attempt. Physical controller 1 takes over your chosen port. Both selected slots must be human. The other ports follow the original inputs. The loop timer defaults to four seconds after handoff. If you’re still landing hits when it runs out, practice waits until the opponent has been clear of hitlag, hitstun, grabs and throws for half a second. Each new hit restarts that grace period.
+Set **Start control** to the cursor or a few frames earlier, then click **Take over**. Up to 45 frames of recorded play lead into each attempt. Physical controller 1 takes over your chosen port. Both selected slots must be human. The opponent follows the original inputs by default. The loop timer defaults to four seconds after handoff. If you’re still landing hits when it runs out, practice waits until the opponent has been clear of hitlag, hitstun, grabs and throws for half a second. Each new hit restarts that grace period.
 
 | Controller 1 | Action |
 | --- | --- |
@@ -27,14 +34,17 @@ Set **Start control** to the cursor or a few frames earlier, then click **Take o
 | B | Back out of the choices without changing the value, or resume from the main settings list |
 | Start while paused | Resume with confirmed changes |
 | D-pad left outside menu | Retry immediately |
+| D-pad right outside menu | Next saved situation in the current list |
 
 In the options grid, the dot marks your current choice. Use the stick or D-pad to move the highlight. Hold a direction to scroll.
 
 Music starts off in practice. Turn **Music** on to hear the soundtrack. Sound effects keep their normal volume.
 
-Random techs, DI and DI direction roll again on each retry. The same result can still come up twice.
+Turn **Opponent playback** off for a stationary practice partner after handoff. The recorded lead-in still plays. Existing actions and momentum can finish. Only DI and tech inputs pass through, including the recorded choices if selected. Recorded inputs follow the original timing, so changing the timing of a hit can change the result. Use **Loop length → Manual** to practice until you retry.
 
-Choose tech direction, DI, response after hitstun and loop length. These are controller inputs, so timing and the game state determine whether an action succeeds. Select **Return to viewer** in the menu or press Escape to go back to the timeline. The emulator draws this menu over the game. No patched ROM is needed.
+**DI strength** offers Recorded, None, Low, Medium, High, Max and Random. Low uses the old slow Smash pattern. Max attempts a fresh tap every hitlag frame. Recorded and None disable Direction and DI starts on hit. Turning playback off disables Act out. The cursor skips grayed-out rows. Random techs, DI and DI direction roll again on each retry.
+
+Choose tech direction, DI, response after hitstun and loop length. These are controller inputs, so timing and the game state determine whether an action succeeds. Select **Return to viewer** or **Return to library** in the menu, or press Escape to go back. The emulator draws this menu over the game. No patched ROM is needed.
 
 ## Files and tradeoffs
 
