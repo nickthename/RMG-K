@@ -1114,11 +1114,13 @@ void PracticeDialog::search(int from)
                 if (filter==Highlights || filter==(ours ? Taken : Lost))
                     add(i,ours ? "Stock taken" : "Stock lost");
             }
-            if (b.hits<a.hits || a.stocks!=b.stocks || !b.hits) endCombo();
-            if (b.hits)
+            if (a.stocks!=b.stocks || b.hits<a.hits) endCombo();
+            // The old hit count can linger after a KO. Wait for a new
+            // counter change on the same stock before starting another combo.
+            if (a.stocks==b.stocks && b.hits && b.hits!=a.hits)
             {
                 if (start<0) start=i;
-                peak = std::max(peak,b.hits);
+                peak = b.hits;
             }
         }
         endCombo();
