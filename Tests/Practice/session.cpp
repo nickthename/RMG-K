@@ -332,6 +332,48 @@ int main()
     word(0x40040) = 4; // hit on the timer boundary
     frame(3);
     assert(status().attempt == 3 && status().elapsed == 2);
+    // The opponent crosses the blast zone just as the combo grace runs out.
+    // Give the KO its own second, even when the death animation ends sooner.
+    word(0x40040) = 0;
+    word(0x40024) = 10;
+    word(0x20028) = 1; // opponent's stock count (signed byte at 0x2002b)
+    for (int i = 0; i < 29; ++i) frame(3);
+    word(0x40024) = 1; // side KO
+    word(0x20028) = 0;
+    frame(3);
+    for (int i = 0; i < 44; ++i) frame(3);
+    word(0x40024) = 7; // respawn
+    for (int i = 0; i < 15; ++i) frame(3);
+    assert(status().attempt == 3);
+    frame(3);
+    assert(status().attempt == 4);
+
+    // On the last stock the sampler may go straight to the game-end screen.
+    word(0x40024) = 10;
+    frame(3);
+    word(0x20010) = 0x00050000;
+    word(0x20028) = 0xff;
+    frame(3);
+    for (int i = 0; i < 59; ++i) frame(3);
+    assert(status().attempt == 4);
+    frame(3);
+    assert(status().attempt == 5);
+
+    // A star KO precedes the stock change. D-pad left still skips the wait.
+    word(0x20010) = 0x00010000;
+    word(0x20028) = 0;
+    frame(3);
+    word(0x40024) = 2;
+    frame(3);
+    assert(status().attempt == 5);
+    pad = 0x02000000;
+    assert(overrideInput(values, 2));
+    frame(3);
+    assert(status().attempt == 6);
+    word(0x40024) = 10;
+    frame(3);
+    frame(3);
+    assert(status().attempt == 7); // retry clears the previous KO grace
     cancel();
     endFile();
     d.handoff = scan[3];
@@ -357,6 +399,7 @@ int main()
     word(0x40040) = 0;
     frame(3);
     assert(overrideInput(values,2) && !values[0]);
+    word(0x40024) = 0; // even a KO cannot auto-retry a manual loop
     for (int i=0;i<400;++i) frame(3);
     assert(status().attempt == 1);
     pad = Right;

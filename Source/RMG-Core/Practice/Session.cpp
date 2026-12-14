@@ -59,7 +59,7 @@ struct Run
     float originalVolume = 0;
     bool muted = false, checkpointMuted = false;
     int cursor = 0, attempt = 0, elapsed = 0, lastRecord = -1;
-    int comboGrace = 0;
+    int retryGrace = 0;
     Frame live;
     Defender defender;
     CoreRollbackState snapshot;
@@ -173,28 +173,47 @@ CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int recor
 
 namespace
 {
-// Wait half a second after the last hit, including gaps between hits.
-// Hitstun shares storage with other moves, so only read it in damage states.
-// The combo counter itself can linger after the opponent regains control.
-void trackCombo(const Fighter& before, const Fighter& now)
+bool startsKO(const Fighter& before, const Fighter& now, const RdramView& ram)
 {
-    constexpr int graceFrames = 30;
+    // DeadDown through DeadUpFall. Star KOs start well before the stock
+    // count changes, so trigger once on entry into the animation.
+    if (!before.present || before.action <= 3) return false;
+    if (now.present) return now.action <= 3 || now.stocks < before.stocks;
+
+    // The last stock can end the match before the sampler sees a KO frame.
+    const auto match = ssb::ReadMatchInfo(ram, run.sampler.variant);
+    if (!match || ssb::ReadCurrentScreen(ram, run.sampler.variant) != ssb::kVsBattleScreenId)
+        return false;
+    const auto port = ssb::ReadPortMatchInfo(ram, match->matchInfoPtr, run.drill->opponent);
+    return port && port->seated && port->stocksRemaining < before.stocks;
+}
+
+void updateRetryGrace(const Fighter& before, const Fighter& now, const RdramView& ram)
+{
+    constexpr int comboFrames = 30, koFrames = 60;
+    if (run.retryGrace > 0) --run.retryGrace;
+    if (run.elapsed >= 0 && startsKO(before, now, ram))
+    {
+        run.retryGrace = koFrames;
+        return;
+    }
+
+    // Hitstun shares storage with other moves, so only read it in damage states.
+    // The combo counter itself can linger after the opponent regains control.
     const bool stunned = now.action >= 0x25 && now.action <= 0x39 && (now.hitlag || now.stun);
     const bool captured = now.action >= 0xab && now.action <= 0xbc;
     const bool hit = before.present && before.stocks == now.stocks &&
                      (now.damage > before.damage || now.hits > before.hits);
     if (now.present && (stunned || captured || hit))
-        run.comboGrace = graceFrames;
-    else if (run.comboGrace > 0)
-        --run.comboGrace;
+        run.retryGrace = std::max(run.retryGrace, comboFrames);
 }
 
 void resetAttempt()
 {
     const auto& d = *run.drill;
     run.live = d.start;
-    run.comboGrace = 0;
-    trackCombo({}, run.live.ports[d.opponent]);
+    run.retryGrace = 0;
+    updateRetryGrace({}, run.live.ports[d.opponent], {});
     run.cursor = d.start.record;
     run.elapsed = run.cursor - d.handoff.record;
     run.muted = run.checkpointMuted;
@@ -326,11 +345,11 @@ void boundary(const uint32_t* words, size_t bytes)
         }
         // Sample before testing the deadline so a hit on the last frame counts.
         auto next = run.sampler.sample(words, bytes, run.cursor);
-        trackCombo(run.live.ports[d.opponent], next.ports[d.opponent]);
+        updateRetryGrace(run.live.ports[d.opponent], next.ports[d.opponent], {words, bytes});
         run.live = next;
         if (run.elapsed >= 0) ++run.elapsed;
         const bool expired = d.duration > 0 && run.elapsed >= d.duration;
-        if (mailbox.retry.exchange(false) || (expired && !run.comboGrace))
+        if (mailbox.retry.exchange(false) || (expired && !run.retryGrace))
         {
             if (!CoreRollbackLoadGameState(run.snapshot))
                 return fail("Could not restore the practice checkpoint.");
