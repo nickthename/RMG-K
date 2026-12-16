@@ -296,8 +296,7 @@ static bool emulationAlive()
     return CoreIsEmulationRunning() || CoreIsEmulationPaused();
 }
 
-// the selected recording's row, -1 for none: the selection, which
-// accessibility tools can move without the current cell
+// Qt can keep a current cell after the selection has been cleared.
 static int selectedPlaybackRow(const QTableWidget* table)
 {
     if (table == nullptr)
@@ -305,7 +304,7 @@ static int selectedPlaybackRow(const QTableWidget* table)
         return -1;
     }
     const QList<QTableWidgetSelectionRange> ranges = table->selectedRanges();
-    return ranges.isEmpty() ? table->currentRow() : ranges.first().topRow();
+    return ranges.isEmpty() ? -1 : ranges.first().topRow();
 }
 
 // A button of the Replays window and the windows it opens: the lobby's raised
@@ -874,13 +873,14 @@ void KailleraPlaybackDialog::setupUI()
     bottomLayout->setSpacing(8);
     bottomLayout->addWidget(m_btnPBDelete);
     bottomLayout->addWidget(m_btnExport);
-    auto* practiceButton = makePlaybackButton(tr("Practice"), LobbyButton::Kind::Secondary, {}, this);
-    bottomLayout->addWidget(practiceButton);
+    m_btnPractice = makePlaybackButton(tr("Practice"), LobbyButton::Kind::Secondary, {}, this);
+    bottomLayout->addWidget(m_btnPractice);
     auto* saved = makePlaybackButton(tr("Saved situations"), LobbyButton::Kind::Secondary, {}, this);
     bottomLayout->addWidget(saved);
     connect(saved, &QPushButton::clicked, this, [this] { openPractice({},true); });
-    connect(practiceButton, &QPushButton::clicked, this, [this] {
-        openPractice(getSelectedRecordingPath());
+    connect(m_btnPractice, &QPushButton::clicked, this, [this] {
+        const QString path = getSelectedRecordingPath();
+        if (!path.isEmpty()) openPractice(path);
     });
     bottomLayout->addStretch();
     bottomLayout->addWidget(m_btnOpenFolder);
@@ -1018,6 +1018,10 @@ void KailleraPlaybackDialog::updateListState()
     if (m_btnPBDelete != nullptr)
     {
         m_btnPBDelete->setEnabled(selected);
+    }
+    if (m_btnPractice != nullptr)
+    {
+        m_btnPractice->setEnabled(selected);
     }
     if (m_btnExport != nullptr)
     {

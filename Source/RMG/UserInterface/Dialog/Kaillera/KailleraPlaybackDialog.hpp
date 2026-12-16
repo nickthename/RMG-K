@@ -185,6 +185,7 @@ private:
     QPushButton* m_btnPBDelete = nullptr;
     QAbstractButton* m_btnPBRefresh = nullptr;
     QPushButton* m_btnExport = nullptr;
+    QPushButton* m_btnPractice = nullptr;
     QPushButton* m_btnOpenFolder = nullptr;
     QLabel* m_frameLabel = nullptr;
     QLabel* m_countLabel = nullptr;        // the list heading's count
