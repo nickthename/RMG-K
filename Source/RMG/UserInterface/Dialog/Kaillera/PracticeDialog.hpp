@@ -97,7 +97,7 @@ private:
     QProgressBar* progress;
     QLabel *legend = nullptr;
     QLabel *fileName, *stamp, *headline, *notice, *count;
-    QComboBox *yourCharacter, *theirCharacter, *kind, *moveFilter, *game, *speed, *early;
+    QComboBox *yourCharacter, *theirCharacter, *kind, *moveFilter, *techFilter, *game, *speed, *early;
     QPushButton *openButton, *transport, *practiceButton, *cancelButton;
     QListWidget* moments;
 };

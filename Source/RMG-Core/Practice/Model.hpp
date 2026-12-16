@@ -37,9 +37,15 @@ struct Frame
 using Timeline = std::vector<Frame>;
 constexpr size_t maxFrames = 360000;
 
-enum class Event { Hit, HitTaken, Move, Shielded, Grab, Tech, Miss, Ledge, Landing, ComboEnd, LostStock, AtFrame };
+enum class Event
+{
+    Hit, HitTaken, Move, Shielded, Grab, Tech, Miss, Ledge, Landing,
+    ComboEnd, LostStock, AtFrame, TechChase, MissedChase
+};
+// A missed tech can lead directly into a get-up animation. Leave room for both.
+constexpr int maxTechChaseFrames = 96;
 enum class Outcome { Any, Survived, KO };
-enum class Response { Any, Left, Right, InPlace, Miss, AnyTech };
+enum class Response { Any, Left, Right, InPlace, Miss, AnyTech, Away, Toward };
 struct Query
 {
     int player = 0, opponent = 1;
@@ -58,6 +64,7 @@ struct Opportunity
     int action;
     int koAfter; // -1 survived, -2 truncated
     Response response;
+    Response relative = Response::Any; // roll direction from the chaser at contact
 };
 
 bool tech(int action);

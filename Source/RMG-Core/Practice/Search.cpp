@@ -29,6 +29,47 @@ static bool validPorts(int a, int b)
     return a >= 0 && a < 4 && b >= 0 && b < 4 && a != b;
 }
 
+static bool missedChase(const Timeline& frames, size_t i, const Query& q)
+{
+    constexpr int grace = 8;
+    const auto& start = frames[i];
+    int recovery = start.ports[q.opponent].action;
+    bool canGetUp = missed(recovery);
+    int freeFrames = 0;
+    for (int n = 1; n <= maxTechChaseFrames && i+n < frames.size(); ++n)
+    {
+        const auto& frame = frames[i+n];
+        if (frame.game != start.game || frame.number != start.number + n) return false;
+        for (int port : {q.player, q.opponent})
+        {
+            const auto& f = frame.ports[port];
+            if (!f.present || f.stocks != start.ports[port].stocks || f.action <= 3) return false;
+        }
+
+        // A fresh hit still counts after the combo counter resets. Capture
+        // states include command grabs and exclude an empty grab animation.
+        const auto& before = frames[i+n-1].ports[q.opponent];
+        const auto& o = frame.ports[q.opponent];
+        if (o.damage > before.damage || o.hits > before.hits ||
+            (o.action >= 0xab && o.action <= 0xbc)) return false;
+
+        if (o.action == recovery) continue;
+        // Follow an immediate stand, roll or get-up attack out of a missed
+        // tech. Staying prone consumes the same short window as neutral.
+        if (canGetUp && ((o.action >= 0x47 && o.action <= 0x48) ||
+                         (o.action >= 0x4b && o.action <= 0x50)))
+        {
+            recovery = o.action;
+            canGetUp = false;
+            freeFrames = 0;
+            continue;
+        }
+        if (o.action != 0x45 && o.action != 0x46) canGetUp = false;
+        if (++freeFrames == grace) return true;
+    }
+    return false; // The recording or current conversion batch ended too soon.
+}
+
 CORE_EXPORT std::vector<Opportunity> search(const Timeline& frames, const Query& q)
 {
     std::vector<Opportunity> results;
@@ -73,6 +114,12 @@ CORE_EXPORT std::vector<Opportunity> search(const Timeline& frames, const Query&
         case Event::Grab: found = p.action == 0xa7 && pp.action != 0xa7; break;
         case Event::Tech: found = tech(o.action) && !tech(po.action); break;
         case Event::Miss: found = missed(o.action) && !missed(po.action); break;
+        case Event::TechChase:
+        case Event::MissedChase:
+            found = (tech(o.action) || missed(o.action)) && !tech(po.action) && !missed(po.action) &&
+                    o.stocks == po.stocks && p.stocks == pp.stocks &&
+                    (q.event == Event::TechChase || missedChase(frames, i, q));
+            break;
         case Event::Ledge: found = p.action == 0x54 && pp.action != 0x54; break;
         case Event::Landing: found = pp.air && !p.air; break;
         case Event::ComboEnd: found = po.hits >= 2 && !o.hits && o.stocks == po.stocks; break;
@@ -93,7 +140,17 @@ CORE_EXPORT std::vector<Opportunity> search(const Timeline& frames, const Query&
                 break;
             }
             if (row.response == Response::Any && (j == i ||
-                f.action != frames[j-1].ports[q.opponent].action)) row.response = reaction(f);
+                f.action != frames[j-1].ports[q.opponent].action))
+            {
+                row.response = reaction(f);
+                const auto& chaser = next.ports[q.player];
+                if ((row.response == Response::Left || row.response == Response::Right) &&
+                    chaser.present && f.x != chaser.x)
+                {
+                    const bool away = (row.response == Response::Right) == (f.x > chaser.x);
+                    row.relative = away ? Response::Away : Response::Toward;
+                }
+            }
             if (int(j - i) == window)
             {
                 row.koAfter = -1;
@@ -106,7 +163,7 @@ CORE_EXPORT std::vector<Opportunity> search(const Timeline& frames, const Query&
         {
             if (row.response == Response::Any || row.response == Response::Miss) continue;
         }
-        else if (q.response != Response::Any && row.response != q.response) continue;
+        else if (q.response != Response::Any && row.response != q.response && row.relative != q.response) continue;
         results.push_back(row);
     }
     return results;

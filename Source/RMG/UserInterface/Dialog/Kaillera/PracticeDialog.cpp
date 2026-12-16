@@ -294,7 +294,18 @@ QComboBox* choices(QStringList items = {})
     return c;
 }
 
-enum Filter { Highlights, Combos, Against, Taken, Lost, Hits, HitBy, Moves, Shield, Grabs, Techs, Missed, Ledge };
+enum Filter { Highlights, Combos, Against, Taken, Lost, Hits, HitBy, Moves, Shield, Grabs, Chases, MissedChases, Ledge };
+
+QString techName(const practice::Opportunity& chase)
+{
+    using practice::Response;
+    if (chase.response == Response::Miss) return "Missed tech";
+    if (chase.response == Response::InPlace) return "Tech in place";
+    QString name = chase.response == Response::Left ? "Tech left" : "Tech right";
+    if (chase.relative == Response::Away) name += " · Away";
+    if (chase.relative == Response::Toward) name += " · Toward";
+    return name;
+}
 }
 
 // One stop per controller port. Only commit a drag on release, since changing
@@ -795,11 +806,21 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     right->addWidget(extra);
     kind = choices({"All highlights","My combos","Opponent combos","Stocks taken","Stocks lost",
                     "Hits landed","Hits received","My moves","Shield pressure","My grabs",
-                    "Opponent techs","Opponent missed techs","My ledge grabs"});
+                    "My tech chases","Missed tech chases","My ledge grabs"});
     moveFilter = choices();
     for (const auto& m : moves) moveFilter->addItem(m.name);
+    using practice::Response;
+    techFilter = choices();
+    techFilter->addItem("Any tech option",int(Response::Any));
+    techFilter->addItem("Tech in place",int(Response::InPlace));
+    techFilter->addItem("Roll away",int(Response::Away));
+    techFilter->addItem("Roll toward me",int(Response::Toward));
+    techFilter->addItem("Roll left",int(Response::Left));
+    techFilter->addItem("Roll right",int(Response::Right));
+    techFilter->addItem("Missed tech",int(Response::Miss));
     right->addWidget(kind);
     right->addWidget(moveFilter);
+    right->addWidget(techFilter);
     moments = new QListWidget;
     moments->setItemDelegate(new MomentsDelegate(moments));
     moments->setMouseTracking(true);
@@ -863,7 +884,7 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
         resetFilters();
         indexGames();
     });
-    for (auto* field : {kind,moveFilter,yourCharacter,theirCharacter})
+    for (auto* field : {kind,moveFilter,techFilter,yourCharacter,theirCharacter})
         connect(field,&QComboBox::activated,this,[this](int){ search(); });
     auto* back = new QShortcut(QKeySequence(Qt::Key_Escape),host);
     back->setAutoRepeat(false);
@@ -1107,6 +1128,7 @@ void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& 
     resetFilters();
     kind->setCurrentIndex(Highlights);
     moveFilter->setCurrentIndex(0);
+    techFilter->setCurrentIndex(0);
     if (worker) body->setEnabled(true);
     else busy(false);
     indexGames();
@@ -1194,9 +1216,13 @@ void PracticeDialog::search(int from)
     const int filter = kind->currentIndex(), me = player(), them = opponent();
     const auto& frames = archive->frames;
     const bool byMove = filter>=Hits && filter<=Shield;
+    const bool byTech = filter==Chases || filter==MissedChases;
     moveFilter->setVisible(byMove);
+    techFilter->setVisible(byTech);
     updating = true;
     const int scroll = moments->verticalScrollBar()->value();
+    // A chase at the previous batch boundary may now have a known outcome.
+    if (filter==MissedChases && from) from = std::max(1,from-practice::maxTechChaseFrames);
     // Re-evaluate the unfinished combo at a batch boundary. Everything
     // before it, including the selected QListWidgetItem, stays in place.
     if (from)
@@ -1278,28 +1304,16 @@ void PracticeDialog::search(int from)
     if (base && (filter==Highlights || filter>=Hits)) tail.assign(frames.begin()+base,frames.end());
     const auto& range = tail.empty() ? frames : tail;
     // Include tech chases even in short clips with no multi-hit strings.
-    if (filter==Highlights)
-    {
-        practice::Query q;
-        q.player = me;
-        q.opponent = them;
-        q.window = 1;
-        for (auto event : {Event::Tech,Event::Miss})
-        {
-            q.event = event;
-            for (const auto& hit : practice::search(range,q))
-                add(base+int(hit.index),event==Event::Tech ? "Opponent tech" : "Missed tech");
-        }
-    }
-    if (filter>=Hits)
+    if (filter==Highlights || filter>=Hits)
     {
         static const Event types[] = {Event::Hit,Event::HitTaken,Event::Move,Event::Shielded,
-                                      Event::Grab,Event::Tech,Event::Miss,Event::Ledge};
+                                      Event::Grab,Event::TechChase,Event::MissedChase,Event::Ledge};
         practice::Query q;
         q.player = me;
         q.opponent = them;
-        q.event = types[filter-Hits];
+        q.event = filter==Highlights ? Event::TechChase : types[filter-Hits];
         q.window = 1;
+        if (byTech) q.response = practice::Response(techFilter->currentData().toInt());
         if (byMove)
         {
             const auto& move = moves[moveFilter->currentIndex()];
@@ -1308,6 +1322,11 @@ void PracticeDialog::search(int from)
         }
         for (const auto& hit : practice::search(range,q))
         {
+            if (byTech || filter==Highlights)
+            {
+                add(base+int(hit.index),techName(hit));
+                continue;
+            }
             const auto name = actionName(hit.action);
             add(base+int(hit.index),byMove && !name.startsWith("0x") ? name : kind->currentText());
         }
