@@ -43,7 +43,7 @@ static bool missedChase(const Timeline& frames, size_t i, const Query& q)
         for (int port : {q.player, q.opponent})
         {
             const auto& f = frame.ports[port];
-            if (!f.present || f.stocks != start.ports[port].stocks || f.action <= 3) return false;
+            if (!f.present || f.stocks != start.ports[port].stocks || f.action <= 9) return false;
         }
 
         // A fresh hit still counts after the combo counter resets. Capture
@@ -116,8 +116,9 @@ CORE_EXPORT std::vector<Opportunity> search(const Timeline& frames, const Query&
         case Event::Miss: found = missed(o.action) && !missed(po.action); break;
         case Event::TechChase:
         case Event::MissedChase:
+            // A late hit can knock them down while we're KO'd or respawning.
             found = (tech(o.action) || missed(o.action)) && !tech(po.action) && !missed(po.action) &&
-                    o.stocks == po.stocks && p.stocks == pp.stocks &&
+                    p.action > 9 && o.stocks == po.stocks && p.stocks == pp.stocks &&
                     (q.event == Event::TechChase || missedChase(frames, i, q));
             break;
         case Event::Ledge: found = p.action == 0x54 && pp.action != 0x54; break;

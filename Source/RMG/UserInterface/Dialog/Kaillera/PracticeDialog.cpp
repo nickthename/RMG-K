@@ -1213,6 +1213,7 @@ void PracticeDialog::indexGames(int from)
 void PracticeDialog::search(int from)
 {
     using practice::Event;
+    if (!archive || archive->frames.empty()) return;
     const int filter = kind->currentIndex(), me = player(), them = opponent();
     const auto& frames = archive->frames;
     const bool byMove = filter>=Hits && filter<=Shield;
