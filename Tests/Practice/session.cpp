@@ -90,10 +90,14 @@ int main()
     using namespace practice;
     // Cycling and the popup must cover the same values. Moving along the
     // short last row of DI or Direction must never select an empty cell.
+    for (bool playback : {false, true})
     for (int row = 0; row < menu::Return; ++row)
     {
         Drill drill;
-        const auto& grid = menu::settings[row];
+        drill.defense.playback = playback;
+        const auto grid = menu::setting(row, drill.defense);
+        if (row == menu::ActOut)
+            assert(grid.label(0) == (playback ? "Recorded" : "Neutral"));
         for (int i = 0; i < grid.count; ++i)
         {
             menu::select(drill,row,i);
@@ -109,7 +113,7 @@ int main()
     assert(!menu::enabled(menu::DIDirection,config) && !menu::enabled(menu::FirstHit,config));
     config.di = DI::Low;
     config.playback = false;
-    assert(menu::enabled(menu::FirstHit,config) && !menu::enabled(menu::ActOut,config));
+    assert(menu::enabled(menu::FirstHit,config) && menu::enabled(menu::ActOut,config));
     std::string file(400, 0);
     file.replace(0, 4, "KRC1");
     file[264] = 1;
@@ -388,15 +392,28 @@ int main()
     frame(3);
     word(0x40024) = 0x33;
     word(0x40040) = 4;
-    openMenu({Down,0,Down,Right,B}); // skips the inactive DI controls
-    assert(!status().defense.playback);
+    // Skip inactive DI controls, turn playback off and pick Up B from Act out.
+    openMenu({Down,0,Down,Right,Down,A,Down,Right,A,B});
+    assert(!status().defense.playback && status().defense.escape == Escape::UpB);
     assert(values[0] == 103 && values[1] == 203); // lead-in unchanged
     word(0x40024) = 0x33;
     word(0x40040) = 4;
     frame(3);
     assert(overrideInput(values,2) && values[0] == 104); // recorded DI
-    word(0x40024) = 10;
     word(0x40040) = 0;
+    word(0x4014c) = 1; // airborne
+    word(0x4018c) = 1;
+    word(0x40b18) = 2;
+    frame(3);
+    assert(overrideInput(values,2) && !values[0]);
+    word(0x40b18) = 1;
+    frame(3);
+    assert(overrideInput(values,2) && values[0] == 0x40000050);
+    word(0x4014c) = word(0x4018c) = word(0x40b18) = 0;
+    word(0x40024) = 0xe0;
+    frame(3);
+    assert(overrideInput(values,2) && !values[0]);
+    word(0x40024) = 10;
     frame(3);
     assert(overrideInput(values,2) && !values[0]);
     word(0x40024) = 0; // even a KO cannot auto-retry a manual loop

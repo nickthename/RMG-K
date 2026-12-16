@@ -13,10 +13,11 @@ struct Setting
     int columns, count;
     const char* labels[16]{};
     const char* lastLabel = nullptr;
+    int offset = 0;
 
     std::string label(int index) const
     {
-        if (labels[0]) return labels[index];
+        if (labels[0]) return labels[index + offset];
         if (lastLabel && index == count - 1) return lastLabel;
         return std::to_string(index + 1);
     }
@@ -50,10 +51,22 @@ inline constexpr Setting settings[] = {
 };
 static_assert(std::size(settings) == Return + 1);
 
+inline Setting setting(int row, const Defense& d)
+{
+    auto grid = settings[row];
+    // Without playback the default is Neutral. Omit Recorded from both
+    // the picker and cycling, but remember it if playback is turned back on.
+    if (row == ActOut && !d.playback)
+    {
+        grid.offset = int(Escape::Neutral);
+        grid.count -= grid.offset;
+    }
+    return grid;
+}
+
 inline bool enabled(int row, const Defense& d)
 {
     if (row == DIDirection || row == FirstHit) return d.di != DI::Recorded && d.di != DI::None;
-    if (row == ActOut) return d.playback;
     return true;
 }
 
@@ -66,7 +79,7 @@ inline int current(int row, const Defense& d, int duration, bool music)
     case DIDirection: return int(d.direction);
     case Playback: return int(d.playback);
     case FirstHit: return d.firstHit - 1;
-    case ActOut: return int(d.escape);
+    case ActOut: return std::max(0, int(d.escape) - setting(row, d).offset);
     case LoopLength: return duration ? std::clamp(duration / 60 - 1, 0, 29) : 30;
     case Music: return int(music);
     default: return -1;
@@ -83,7 +96,7 @@ inline void select(Drill& drill, int row, int index)
     case DIDirection: d.direction = Direction(index); break;
     case Playback: d.playback = index != 0; break;
     case FirstHit: d.firstHit = index + 1; break;
-    case ActOut: d.escape = Escape(index); break;
+    case ActOut: d.escape = Escape(index + setting(row, d).offset); break;
     case LoopLength: drill.duration = index == 30 ? 0 : 60 * (index + 1); break;
     case Music: drill.music = index != 0; break;
     }

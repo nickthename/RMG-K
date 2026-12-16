@@ -116,7 +116,6 @@ static void defenseTests()
     // With playback off, only recorded defensive input survives. R must
     // tech without the attack half of the grab macro.
     d.playback = false;
-    d.escape = Escape::Jab;
     cpu.reset(d,1);
     f.hitlag = 4;
     assert(cpu.input(f,other,0xc0104050) == 0x20004050);
@@ -125,8 +124,43 @@ static void defenseTests()
     Fighter idle = f;
     idle.action = 10;
     idle.stun = 0;
+    idle.air = false;
     assert(cpu.input(idle,other,0xffffffff) == 0);
     assert(cpu.input(idle,other,0xffffffff) == 0);
+
+    // Stay neutral until hit, then interrupt airborne damage with Up B on
+    // the first legal poll. A recorded attack must never leak into the setup
+    // or resume after the special starts.
+    d.escape = Escape::UpB;
+    for (auto tech : {Tech::Recorded, Tech::Right, Tech::Miss})
+    {
+        d.techs.fill(tech);
+        cpu.reset(d,1);
+        assert(!cpu.input(idle,other,0xffffffff));
+        auto hit = f;
+        hit.character = 8; // Pikachu
+        hit.action = 0x36;
+        hit.stun = 2;
+        const auto prior = cpu.input(hit,other,0xc0104050);
+        assert(prior == (tech == Tech::Recorded ? 0x20004000u :
+                         tech == Tech::Right ? 0x20005000u : 0u));
+        hit.stun = 1;
+        assert(cpu.input(hit,other,0xc0104050) == 0x40000050);
+        hit.stun = 0;
+        hit.action = 0xe0;
+        assert(!cpu.input(hit,other,0xffffffff));
+        assert(!cpu.input(idle,other,0xffffffff));
+        hit.action = 0x39; // actionable tumble on a subsequent hit
+        assert(cpu.input(hit,other,0xffffffff) == 0x40000050);
+    }
+    d.escape = Escape::Shield;
+    cpu.reset(d,1);
+    assert(!cpu.input(idle,other,0xffffffff));
+    cpu.input(f,other,0);
+    assert(cpu.input(idle,other,0xffffffff) == 0x20000000);
+    cpu.configure(d);
+    assert(cpu.input(idle,other,0xffffffff) == 0x20000000);
+    d.escape = Escape::Recorded;
     d.techs.fill(Tech::Right);
     cpu.reset(d,1);
     assert(cpu.input(f,other,0) == 0x20005000);

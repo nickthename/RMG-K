@@ -470,7 +470,7 @@ void menuInput(uint32_t pad)
         return;
     }
 
-    const auto& setting = menu::settings[run.menu];
+    const auto setting = menu::setting(run.menu, drill.defense);
     if (run.picker >= 0)
     {
         if (press & (aButton | bButton))

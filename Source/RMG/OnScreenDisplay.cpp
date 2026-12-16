@@ -716,7 +716,7 @@ static void renderPractice(const practice::Status& state)
     label(18,12,"PRACTICE PAUSED",mint);
     for (int i = 0; i <= menu::Return; ++i)
     {
-        const auto& setting = menu::settings[i];
+        const auto setting = menu::setting(i, state.defense);
         const float row = 42 + i*29;
         const bool selected = state.menu == i;
         if (selected) draw->AddRectFilled(pos(8,row-5),pos(372,row+21),IM_COL32(33,77,80,255),4*scale);
@@ -726,7 +726,6 @@ static void renderPractice(const practice::Status& state)
         if (i == menu::Return) continue;
         auto value = setting.label(current(i));
         if (i == menu::LoopLength && state.duration) value += " sec";
-        if (i == menu::ActOut && !enabled) value = "Neutral";
         label(192,row,selected ? "<  " + value + "  >" : value,ink);
     }
     if (state.picker < 0)
@@ -736,7 +735,7 @@ static void renderPractice(const practice::Status& state)
         return;
     }
 
-    const auto& grid = menu::settings[state.menu];
+    const auto grid = menu::setting(state.menu, state.defense);
     const int rows = (grid.count + grid.columns - 1) / grid.columns;
     const float width = 320.f / grid.columns;
     const float top = (342 - (74 + rows*30)) / 2.f;

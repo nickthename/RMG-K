@@ -42,11 +42,13 @@ In the options grid, the dot marks your current choice. Use the stick or D-pad t
 
 Music starts off in practice. Turn **Music** on to hear the soundtrack. Sound effects keep their normal volume.
 
-Turn **Opponent playback** off for a stationary practice partner after handoff. The recorded lead-in still plays. Existing actions and momentum can finish. Only DI and tech inputs pass through, including the recorded choices if selected. Recorded inputs follow the original timing, so changing the timing of a hit can change the result. Use **Loop length → Manual** to practice until you retry.
+Turn **Opponent playback** off to stop replaying ordinary movement and attacks at handoff. The recorded lead-in still plays, and existing actions and momentum can finish. DI and tech settings still work. Recorded DI and tech inputs follow the original timing, so changing the timing of a hit can change the result. Use **Loop length → Manual** to practice until you retry.
 
-**DI strength** offers Recorded, None, Low, Medium, High, Max and Random. Low uses the old slow Smash pattern. Max attempts a fresh tap every hitlag frame. Recorded and None disable Direction and DI starts on hit. Turning playback off disables Act out. The cursor skips grayed-out rows. Random techs, DI and DI direction roll again on each retry.
+**Act out** works with playback on or off. With playback off, leave it on **Neutral** for a stationary partner or choose a response such as **Up B**. The opponent tries that move as soon as hitstun ends, then returns to neutral input. With playback on, **Recorded** follows the original inputs. The game determines whether a move can come out.
 
-Choose tech direction, DI, response after hitstun and loop length. These are controller inputs, so timing and the game state determine whether an action succeeds. Select **Return to viewer** or **Return to library** in the menu, or press Escape to go back. The emulator draws this menu over the game. No patched ROM is needed.
+**DI strength** offers Recorded, None, Low, Medium, High, Max and Random. Low uses the old slow Smash pattern. Max attempts a fresh tap every hitlag frame. Recorded and None disable Direction and DI starts on hit. The cursor skips grayed-out rows. Random techs, DI and DI direction roll again on each retry.
+
+Select **Return to viewer** or **Return to library** in the menu, or press Escape to go back. The emulator draws this menu over the game. No patched ROM is needed.
 
 ## Files and tradeoffs
 

@@ -32,7 +32,7 @@ void Defender::configure(const Defense& config)
     const auto old = settings;
     settings = config;
     for (int& weight : settings.weights) weight = std::clamp(weight, 0, 100);
-    if (!settings.playback || old.escape != settings.escape)
+    if (old.escape != settings.escape)
         holdingShield = neutral = false;
     if (pendingTech && old.techs != settings.techs) choice = chooseTech();
     if (previous.present && old.di != settings.di) di = chooseDI();
@@ -132,9 +132,18 @@ uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t record
         return stick(x, side) | techPress;
     }
     const bool customTech = pendingTech && choice != Tech::Recorded;
-    // Landing can coincide with the final tick of DamageFly. The game reads
-    // the stick on impact, even if Z was buffered on a previous frame.
-    const bool techLanding = (customTech || (!settings.playback && pendingTech)) && (a == 0x39 || (a >= 0x33 && f.air));
+    const auto escape = settings.escape;
+    const bool groundOnly = escape == Escape::UpTilt || escape == Escape::DownTilt ||
+                            escape == Escape::Shield || escape == Escape::Jab;
+    const bool airOnly = escape == Escape::Nair || escape == Escape::FastFall ||
+                         (escape >= Escape::Fair && escape <= Escape::Dair);
+    const bool available = (f.air ? !groundOnly : !airOnly) &&
+                           (escape != Escape::FastFall || f.vy < 0);
+    // Smash decrements hitstun before checking interrupts. On the last tick
+    // an available action can beat landing. Otherwise keep the tech direction.
+    const bool respond = armed && available && escape != Escape::Recorded && escape != Escape::Neutral;
+    const bool techLanding = !respond && (customTech || (!settings.playback && pendingTech)) &&
+                             (a == 0x39 || (a >= 0x33 && f.air));
     if (damaged(a) && (f.stun > 1 || techLanding))
     {
         if (customTech)
@@ -154,40 +163,32 @@ uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t record
         }
         return recorded;
     }
-    if (!settings.playback)
-    {
-        armed = false;
-        return 0;
-    }
     if (holdingShield) return Z;
     if (neutral) return 0;
-    if (settings.escape == Escape::Recorded || !armed) return recorded;
-    // Give priority to the tech through tumble. Otherwise request an action
-    // as hitstun ends, including during an actionable airborne tumble.
+    if (escape == Escape::Recorded || !armed)
+    {
+        armed = false;
+        return ordinary;
+    }
     const bool actionable = groundedAction(a) || a == 0x1a || a == 0x1b || damaged(a);
     if (presses && !actionable)
     {
         armed = false;
-        return recorded;
+        return ordinary;
     }
     if (!actionable || f.hitlag || f.stun > 1) return 0;
     pendingTech = false;
-    const auto escape = settings.escape;
-    if (f.air && (escape == Escape::UpTilt || escape == Escape::DownTilt ||
-                  escape == Escape::Shield || escape == Escape::Jab)) return 0;
-    if (!f.air && (escape == Escape::Nair || escape == Escape::FastFall ||
-                   (escape >= Escape::Fair && escape <= Escape::Dair)))
+    if (!available)
     {
-        armed = false;
+        if (!f.air) armed = false;
         return 0;
     }
-    if (escape == Escape::FastFall && f.vy >= 0) return 0;
     // A press can land just before the interrupt window. Release for one
     // poll, then try again only while still in a possible recovery state.
     if (release) { release = false; return 0; }
     release = true;
     armed = ++presses < 3;
-    switch (settings.escape)
+    switch (escape)
     {
     case Escape::Neutral: neutral = true; return 0;
     case Escape::Jump: return CUp;
