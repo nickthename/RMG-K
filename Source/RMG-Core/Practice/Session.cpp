@@ -221,6 +221,32 @@ void resetAttempt()
     run.defender.reset(d.defense, uint32_t(run.cursor) ^ uint32_t(run.attempt));
 }
 
+// A drill starts mid-match, after Smash has already created the timer sprites.
+// Infinite time stops the countdown and announcer, but the existing HUD object
+// must be hidden separately. Leave the stock rules and elapsed match ticks alone.
+void disableMatchClock(const uint32_t* words, size_t bytes)
+{
+    const RdramView ram(words, bytes);
+    const auto variant = run.sampler.variant;
+    const auto match = ssb::ReadMatchInfo(ram, variant);
+    if (!match || match->gameStatus != 1 || ssb::ReadCurrentScreen(ram, variant) != ssb::kVsBattleScreenId)
+        return;
+
+    const auto timer = ssb::FindMatchTimerGObj(ram, variant);
+    if (!(match->gameType & 1) && !timer) return;
+
+    // Host-order RDRAM words. SCBattleState.time_limit is the byte at +6.
+    auto* live = const_cast<uint32_t*>(words);
+    if (auto offset = ram.TranslateAddress(match->matchInfoPtr + 4))
+    {
+        auto& settings = live[*offset / 4];
+        settings = (settings & ~0xff00u) | (100u << 8); // SCBATTLE_TIMELIMIT_INFINITE
+    }
+    if (!timer) return;
+    if (auto offset = ram.TranslateAddress(*timer + 0x7c))
+        live[*offset / 4] |= 1u; // GObj.flags |= GOBJ_FLAG_HIDDEN
+}
+
 // syAudioSetBGMVolumeFade uses three consecutive words (timer, volume,
 // rate). Ask the game's audio thread to set the sequence volume on its
 // next tick. This updates already sounding notes and leaves SFX alone.
@@ -328,6 +354,8 @@ void boundary(const uint32_t* words, size_t bytes)
             !frame.ports[d.player].human || !frame.ports[d.opponent].human ||
             std::max(d.player, d.opponent) >= CoreGetKailleraNumPlayers())
             return fail("The replay did not reach the saved human players and positions. Check the ROM and recording settings.");
+        // Capture the untimed state once so every retry starts without a clock.
+        disableMatchClock(words, bytes);
         run.storage.resize(17u << 20);
         if (!CoreRollbackSaveFullStateInto(run.snapshot, run.storage.data(), int(run.storage.size()), record))
             return fail("Unable to capture the practice checkpoint.");
@@ -345,6 +373,9 @@ void boundary(const uint32_t* words, size_t bytes)
         }
         // Sample before testing the deadline so a hit on the last frame counts.
         auto next = run.sampler.sample(words, bytes, run.cursor);
+        // Resuming a recorded pause clears the hidden flag on every HUD object.
+        if (!run.live.ports[d.player].present && next.ports[d.player].present)
+            disableMatchClock(words, bytes);
         updateRetryGrace(run.live.ports[d.opponent], next.ports[d.opponent], {words, bytes});
         run.live = next;
         if (run.elapsed >= 0) ++run.elapsed;

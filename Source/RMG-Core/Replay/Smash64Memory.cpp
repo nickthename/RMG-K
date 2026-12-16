@@ -6,7 +6,7 @@ namespace rmgk::replay::smash64
 {
 namespace
 {
-// Nine global addresses that shift between NA-layout and JP-layout builds; all
+// Global addresses that shift between NA-layout and JP-layout builds; all
 // struct-relative offsets below are identical across all five recognized builds.
 struct RegionAddrs
 {
@@ -19,15 +19,18 @@ struct RegionAddrs
     std::uint32_t whispyLr;
     std::uint32_t controllerDevices; // gSYControllerDevices[4] (stride 0x0A)
     std::uint32_t pausePlayer;       // sIFCommonBattlePausePlayer (u8, 0..3)
+    std::uint32_t timerDisplay;      // ifCommonTimerProcDisplay
 };
 
 constexpr RegionAddrs kNaAddrs = {
     0x800A4AD0u, 0x800A4AE2u, 0x800A50E8u, 0x8003B940u, 0x800466F0u,
     0x80131416u, 0x8013141Au, 0x80045228u, 0x801317E4u,
+    0x80112C18u,
 };
 constexpr RegionAddrs kJpAddrs = {
     0x800A2A90u, 0x800A2AA2u, 0x800A30A8u, 0x8003BD50u, 0x800466E0u,
     0x8012EFA6u, 0x8012EFAAu, 0x80045218u, 0x8012F374u,
+    0x80110828u,
 };
 
 const RegionAddrs* AddrsFor(RomVariant variant) noexcept
@@ -73,10 +76,12 @@ constexpr std::uint32_t kPortPlayerObject = 0x58u;
 // GObj, DObj, and FTStruct offsets (docs/RMGR_SPEC.md §5.2, §5.3).
 constexpr std::uint32_t kGObjNext = 0x04u;
 constexpr std::uint32_t kGObjLinkId = 0x0Cu;
+constexpr std::uint32_t kGObjProcDisplay = 0x2Cu;
 constexpr std::uint32_t kGObjDObjPtr = 0x74u;
 constexpr std::uint32_t kGObjUserDataPtr = 0x84u;
 constexpr std::uint8_t kGObjLinkItem = 4u;
 constexpr std::uint8_t kGObjLinkWeapon = 5u;
+constexpr std::uint8_t kGObjLinkInterface = 11u;
 constexpr std::uint32_t kItOrWpKind = 0x0Cu;
 constexpr std::uint32_t kDObjPosX = 0x1Cu;
 constexpr std::uint32_t kDObjPosY = 0x20u;
@@ -212,6 +217,24 @@ std::optional<MatchInfo> ReadMatchInfo(const RdramView& rdram, RomVariant varian
     info.handicapMode = r.U8(*ptr + kMiHandicapMode);
     info.rngSeed = r.S32(addrs->rngSeed);
     return r.ok ? std::optional<MatchInfo>{info} : std::nullopt;
+}
+
+std::optional<std::uint32_t> FindMatchTimerGObj(const RdramView& rdram, RomVariant variant) noexcept
+{
+    const auto* addrs = AddrsFor(variant);
+    if (!addrs) { return std::nullopt; }
+
+    auto obj = rdram.ReadU32(addrs->gcCommonLinks + kGObjLinkInterface * 4u);
+    for (std::size_t i = 0; i < kMaxNodesPerGObjList && obj && IsRdramPtr(rdram, *obj); ++i)
+    {
+        if (rdram.ReadU8(*obj + kGObjLinkId) == kGObjLinkInterface &&
+            rdram.ReadU32(*obj + kGObjProcDisplay) == addrs->timerDisplay)
+        {
+            return obj;
+        }
+        obj = rdram.ReadU32(*obj + kGObjNext);
+    }
+    return std::nullopt;
 }
 
 std::optional<PortMatchInfo> ReadPortMatchInfo(

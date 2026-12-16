@@ -26,7 +26,7 @@ Each file in `Data/Practice/Situations` contains a preview, the selected player 
 
 Set **Start control** to the cursor or a few frames earlier, then click **Take over**. Up to 45 frames of recorded play lead into each attempt. Physical controller 1 takes over your chosen port. Both selected slots must be human. The opponent follows the original inputs by default.
 
-The loop timer defaults to four seconds after handoff. If you’re still landing hits when it runs out, practice waits until the opponent has been clear of hitlag, hitstun, grabs and throws for half a second. Each new hit restarts that grace period. After a KO, you get at least one second from the start of the opponent’s KO animation before the loop restarts. Press **D-pad left** to retry sooner.
+The match clock is hidden and cannot time you out during practice. The separate loop timer defaults to four seconds after handoff. If you’re still landing hits when it runs out, practice waits until the opponent has been clear of hitlag, hitstun, grabs and throws for half a second. Each new hit restarts that grace period. After a KO, you get at least one second from the start of the opponent’s KO animation before the loop restarts. Press **D-pad left** to retry sooner.
 
 | Controller 1 | Action |
 | --- | --- |

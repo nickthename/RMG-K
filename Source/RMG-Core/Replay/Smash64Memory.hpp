@@ -134,6 +134,9 @@ std::optional<std::int32_t> ReadRngSeed(const RdramView& rdram, RomVariant varia
 // Reads *gSCManagerBattleState, or nullopt if variant is Unknown or any pointer/read fails.
 std::optional<MatchInfo> ReadMatchInfo(const RdramView& rdram, RomVariant variant) noexcept;
 
+// Find the live timer digits on the HUD object list, if this match has a clock.
+std::optional<std::uint32_t> FindMatchTimerGObj(const RdramView& rdram, RomVariant variant) noexcept;
+
 // Reads SCPlayerData for port 0..3 from a valid matchInfoPtr, or nullopt if out of range.
 std::optional<PortMatchInfo> ReadPortMatchInfo(
     const RdramView& rdram, std::uint32_t matchInfoPtr, int port) noexcept;

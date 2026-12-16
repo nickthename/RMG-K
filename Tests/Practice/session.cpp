@@ -3,6 +3,7 @@
 #define CORE_INTERNAL
 #include "Practice/Session.hpp"
 #include "Practice/Menu.hpp"
+#include "Replay/Smash64Memory.hpp"
 #include "Emulation.hpp"
 #include "Kaillera.hpp"
 #include "RollbackNetcode.hpp"
@@ -22,7 +23,7 @@ void setBoundary(Callback cb) { tick = cb; }
 uint32_t pad = 0x80000000;
 std::vector<uint32_t> menuPads;
 int savedAttempt, savedElapsed;
-uint32_t savedVolume;
+uint32_t savedVolume, savedSettings, savedClockFlags;
 int saves = 0, restores = 0, seek = -1;
 std::vector<uint32_t> ram(0x100000 / 4);
 uint32_t& word(int address) { return ram.at(address / 4); }
@@ -67,6 +68,8 @@ bool CoreStartPlaybackSeek(int target, bool pause) { assert(!pause); seek = targ
 bool CoreRollbackSaveFullStateInto(CoreRollbackState& state, unsigned char*, int, int record)
 {
     savedVolume = word(0x9d97c);
+    savedSettings = word(0x20004);
+    savedClockFlags = word(0x6017c);
     ++saves;
     state.frame = record;
     return true;
@@ -75,6 +78,8 @@ bool CoreRollbackLoadGameState(const CoreRollbackState& state)
 {
     assert(state.frame == 3);
     word(0x9d97c) = savedVolume;
+    word(0x20004) = savedSettings;
+    word(0x6017c) = savedClockFlags;
     ++restores;
     return true;
 }
@@ -134,6 +139,26 @@ int main()
     assert(values[0] == 0 && values[1] == 0);
     word(0xa4ad0) = 0x16000000;
     word(0xa50e8) = 0x80020000;
+    word(0x20000) = 0x01060003; // timed stock
+    word(0x20004) = 0x02000803; // two players, eight minutes, four stocks
+    word(0x20014) = 2; // two ticks from timeout
+    word(0x466f0 + 11*4) = 0x80060000;
+    word(0x60004) = 0x80060100;
+    word(0x6000c) = word(0x6010c) = 0x0b170002;
+    word(0x6002c) = 0x80111a3c; // unrelated HUD element
+    word(0x6012c) = 0x80112c18; // timer
+    word(0x6017c) = 4;
+    // JP has a different object list and timer callback. Ignore other sprites
+    // even if a damaged list loops back on itself.
+    namespace ssb = rmgk::replay::smash64;
+    const rmgk::replay::RdramView view(ram.data(), ram.size()*4);
+    word(0x466e0 + 11*4) = 0x80060200;
+    word(0x6020c) = 0x0b170002;
+    word(0x60204) = 0x80060200;
+    word(0x6022c) = 0x80112c18;
+    assert(!ssb::FindMatchTimerGObj(view, ssb::RomVariant::VanillaJp));
+    word(0x6022c) = 0x80110828;
+    assert(ssb::FindMatchTimerGObj(view, ssb::RomVariant::VanillaJp) == 0x80060200);
     word(0x20010) = 0x00010000;
     for (int i = 0; i < 2; ++i)
     {
@@ -189,6 +214,7 @@ int main()
     assert(scan[2].record == 3 && scan[2].number == 2 && scan[2].ports[1].human);
 
     assert(word(0x9d97c) == 0x46f00000); // scan did not alter music
+    assert(word(0x20004) == 0x02000803 && word(0x6017c) == 4); // scan kept the match clock
     Drill d;
     d.start = scan[2];
     d.handoff = scan[3];
@@ -201,8 +227,11 @@ int main()
     beginFile();
     frame(1);
     assert(seek == 3 && !overrideInput(values, 2));
+    assert(word(0x20004) == 0x02000803 && word(0x6017c) == 4); // still seeking
     frame(3);
     assert(saves == 1 && status().attempt == 1);
+    assert(word(0x20004) == 0x02006403 && word(0x20000) == 0x01060003);
+    assert(word(0x6017c) == 5 && !word(0x6007c) && word(0x20014) == 2);
     assert(!status().music && word(0x9d978)==1 && !word(0x9d97c));
     frame(3); // no PIF read on this VI, lead-in must still be active
     assert(status().elapsed == -1);
@@ -217,8 +246,11 @@ int main()
     assert(overrideInput(values, 2) && values[1] == 0x80000000);
     word(0x40024) = 10;
     word(0x40040) = 0;
+    word(0x6017c) = 0;
+    word(0x20004) = 0x02000803;
     frame(3);
     assert(restores == 1 && status().attempt == 2);
+    assert(word(0x20004) == 0x02006403 && word(0x6017c) == 5);
     assert(overrideInput(values, 2) && values[0] == 103 && values[1] == 203);
     word(0x40024) = 0x33;
     word(0x40040) = 4;
@@ -430,6 +462,22 @@ int main()
     beginFile();
     frame(3);
     assert(overrideInput(values,2) && !status().next && !values[1]);
+    word(0x20010) = 0x00020000; // recorded pause
+    frame(3);
+    word(0x20010) = 0x00010000;
+    word(0x6017c) = 0; // Smash unhides all HUD elements on resume
+    frame(3);
+    assert(word(0x6017c) == 1 && !word(0x6007c));
+    cancel();
+    endFile();
+    // Stock-only matches have no timer object.
+    word(0x20000) = 0x01060002;
+    word(0x20004) = 0x02000803;
+    word(0x60004) = 0;
+    assert(queue(&d));
+    beginFile();
+    frame(3);
+    assert(status().attempt == 1 && word(0x20004) == 0x02000803 && !word(0x6007c));
     cancel();
     endFile();
     n02::playbackBeginStream();
