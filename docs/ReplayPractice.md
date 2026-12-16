@@ -10,7 +10,7 @@ You can scrub, play, filter moments and take over as soon as the first playable 
 
 ## Find a situation
 
-- **Play as** defaults to your local port. In singles, the other player is automatically the opponent. With three or four ports, the first other port is used.
+- **Play as** starts on your local port. Click a player or drag the slider to switch sides. Stock icons follow the current game, and your selected port stays the same when characters change. In singles, the other player is automatically the opponent. With three or four ports, the first other port is used.
 - The filter icon beside **Moments** opens fighter and damage ranges for both players. Ranges include both endpoints and use the percentages displayed on the event row. Filters stay applied when collapsed. Use the curved arrow to clear them.
 - The upper strip shows the entire session, split by game and colored by opponent. Hover over a game for its matchup and time. The game selector lists every matchup. The lower strip zooms into the current game. Stock losses appear above it and search results below.
 - Each game has one matchup header. The percentages on each event follow the same left-to-right order as the fighters. Select a moment to jump to it. Try **My combos**, **Hits landed** with a move filter, or **Opponent missed techs**. The combo list tracks the victim's in-game combo counter. Hits use damage and nearby attack animations. Treat attribution as approximate, especially with items, projectiles or more than two fighters.

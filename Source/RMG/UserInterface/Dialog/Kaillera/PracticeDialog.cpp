@@ -7,7 +7,8 @@
 #include <RMG-Core/Directories.hpp>
 #include "n02_client.h"
 
-#include <QButtonGroup>
+#include <QSlider>
+#include <QVariantAnimation>
 #include <QDateTime>
 #include <QInputDialog>
 #include <QGridLayout>
@@ -26,6 +27,7 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
@@ -38,6 +40,7 @@
 #include <QVBoxLayout>
 #include <QtEndian>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
 
@@ -293,6 +296,173 @@ QComboBox* choices(QStringList items = {})
 
 enum Filter { Highlights, Combos, Against, Taken, Lost, Hits, HitBy, Moves, Shield, Grabs, Techs, Missed, Ledge };
 }
+
+// One stop per controller port. Only commit a drag on release, since changing
+// perspective rebuilds the list of moments for the entire recording.
+class PracticePlayerSlider final : public QSlider
+{
+    struct Seat { QString name, description; QPixmap stock; };
+    std::array<Seat,4> seats;
+    int match = -1, hover = -1;
+    qreal thumb = 0;
+    QVariantAnimation slide;
+
+    qreal span() const { return std::max(1.,(width()-8.)/maximum()); }
+    qreal position(qreal x) const
+    {
+        return std::clamp((x-4)/span()-0.5,0.,maximum()-1.);
+    }
+    void snap()
+    {
+        slide.stop();
+        slide.setStartValue(thumb);
+        slide.setEndValue(qreal(value()-1));
+        slide.start();
+    }
+
+public:
+    PracticePlayerSlider() : QSlider(Qt::Horizontal)
+    {
+        setRange(1,2);
+        setStyleSheet("QSlider:horizontal { min-height:42px; max-height:42px; }");
+        setFocusPolicy(Qt::TabFocus);
+        setCursor(Qt::PointingHandCursor);
+        setMouseTracking(true);
+        setAccessibleName("Play as");
+        setTracking(false);
+        slide.setDuration(145);
+        slide.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&slide,&QVariantAnimation::valueChanged,this,[this](const QVariant& v) {
+            thumb = v.toReal();
+            update();
+        });
+        connect(this,&QSlider::valueChanged,this,[this]{ snap(); });
+    }
+
+    void setRecording(const PracticeArchive& recording, int ports)
+    {
+        QSignalBlocker loading(this);
+        slide.stop();
+        setRange(1,ports);
+        setValue(recording.localPort()+1);
+        thumb = value()-1;
+        match = -1;
+        for (int i=0; i<ports; ++i) seats[i].name = recording.name(i);
+    }
+
+    void setMatch(const PracticeArchive& recording, const practice::Frame& frame)
+    {
+        if (match == frame.game) return;
+        match = frame.game;
+        QStringList descriptions;
+        for (int i=0; i<maximum(); ++i)
+        {
+            auto& seat = seats[i];
+            seat.stock = portrait(recording.stock(match,i));
+            seat.description = QString("P%1  %2").arg(i+1).arg(seat.name).trimmed();
+            if (frame.ports[i].present) seat.description += "  ·  " + fighter(frame.ports[i].character);
+            descriptions << seat.description;
+        }
+        setAccessibleDescription(descriptions.join(", "));
+        update();
+    }
+
+protected:
+    bool event(QEvent* e) override
+    {
+        if (e->type() == QEvent::ToolTip)
+        {
+            auto* help = static_cast<QHelpEvent*>(e);
+            QToolTip::showText(help->globalPos(),seats[qRound(position(help->pos().x()))].description,this);
+            return true;
+        }
+        // A mouse click leaves the viewer's arrow shortcuts alone. Tab to
+        // the slider to use the arrow keys for the player instead.
+        if (e->type() == QEvent::ShortcutOverride && hasFocus())
+        {
+            auto* key = static_cast<QKeyEvent*>(e);
+            if (!key->modifiers() && (key->key()==Qt::Key_Left || key->key()==Qt::Key_Right))
+            {
+                e->accept();
+                return true;
+            }
+        }
+        return QSlider::event(e);
+    }
+
+    void wheelEvent(QWheelEvent* e) override { e->ignore(); }
+    void mousePressEvent(QMouseEvent* e) override
+    {
+        if (e->button()!=Qt::LeftButton) return;
+        slide.stop();
+        setSliderDown(true);
+        setSliderPosition(1+qRound(position(e->position().x())));
+    }
+    void mouseMoveEvent(QMouseEvent* e) override
+    {
+        const qreal at = position(e->position().x());
+        hover = qRound(at);
+        if (isSliderDown())
+        {
+            thumb = at;
+            setSliderPosition(1+hover);
+        }
+        update();
+    }
+    void mouseReleaseEvent(QMouseEvent* e) override
+    {
+        if (e->button()!=Qt::LeftButton || !isSliderDown()) return;
+        setSliderPosition(1+qRound(position(e->position().x())));
+        if (sliderPosition()==value()) snap();
+        setSliderDown(false);
+    }
+    void leaveEvent(QEvent* e) override
+    {
+        hover = -1;
+        update();
+        QSlider::leaveEvent(e);
+    }
+
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const auto& t = Theme::tokens();
+        p.setPen(QPen(hasFocus() ? t.accent : t.line2,hasFocus() ? 2 : 1));
+        p.setBrush(t.well);
+        p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),20,20);
+        QPainterPath selected;
+        selected.addRoundedRect(QRectF(4+thumb*span(),4,span(),height()-8),17,17);
+        p.fillPath(selected,t.primaryFill);
+        p.setFont(Theme::uiFont(13,QFont::DemiBold));
+        const QFontMetrics fm(p.font());
+        for (int i=0; i<maximum(); ++i)
+        {
+            const auto& seat = seats[i];
+            const int icon = seat.stock.isNull() ? 0 : 32;
+            QString name = seat.name;
+            if (name.isEmpty() || maximum()>2 || seats[0].name==seats[1].name)
+                name = QString("P%1").arg(i+1);
+            name = fm.elidedText(name,Qt::ElideRight,int(span())-icon-20);
+            const int x = qRound(4+(i+0.5)*span()-(icon+fm.horizontalAdvance(name))/2.);
+            if (icon)
+            {
+                p.setPen(Qt::NoPen);
+                p.setBrush(t.dark ? t.ink : t.panel);
+                p.drawEllipse(QRect(x,8,26,26));
+                p.drawPixmap(x+5,11,seat.stock);
+            }
+            const QRect label(x+icon,0,fm.horizontalAdvance(name)+2,height());
+            p.setPen(i==hover ? t.ink : t.ink2);
+            p.drawText(label,Qt::AlignVCenter,name);
+            p.save();
+            p.setClipPath(selected);
+            p.setPen(t.onAccent);
+            p.drawText(label,Qt::AlignVCenter,name);
+            p.restore();
+        }
+    }
+};
 
 class ReplayScreen final : public QWidget
 {
@@ -561,19 +731,9 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
         label->setFont(Theme::pixelFont(12,0.6));
         return label;
     };
-    you = new QButtonGroup(this);
-    auto* ports = new QHBoxLayout;
-    for (int i=0;i<4;++i)
-    {
-        auto* side = button(QString("P%1").arg(i+1));
-        side->setCheckable(true);
-        side->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-        side->hide();
-        you->addButton(side,i);
-        ports->addWidget(side,1);
-    }
+    you = new PracticePlayerSlider;
     right->addWidget(heading("PLAY AS"));
-    right->addLayout(ports);
+    right->addWidget(you);
     count = heading("MOMENTS");
     count->setProperty("accent",true);
     filters = new IconButton("filter-3-line",26,panel);
@@ -698,8 +858,8 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     connect(moments,&QListWidget::itemClicked,this,[this](QListWidgetItem* item) {
         timeline->jump(item->data(FrameIndex).toInt());
     });
-    connect(you,&QButtonGroup::idToggled,this,[this](int,bool checked) {
-        if (!checked || updating) return;
+    connect(you,&QSlider::valueChanged,this,[this] {
+        if (updating || !archive) return;
         resetFilters();
         indexGames();
     });
@@ -943,18 +1103,7 @@ void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& 
     cursor = 0;
     skipCache = false;
     const int ports = qFromLittleEndian<qint32>(archive->inputs.constData()+268);
-    QSignalBlocker loading(you);
-    const int local = std::min(ports-1,archive->localPort());
-    for (int i=0;i<4;++i)
-    {
-        auto* side = static_cast<LobbyButton*>(you->button(i));
-        side->setVisible(i<ports);
-        if (i>=ports) continue;
-        const auto name = QString("P%1  %2").arg(i+1).arg(archive->name(i)).trimmed();
-        side->setText(QFontMetrics(Theme::uiFont(13,QFont::Bold)).elidedText(name,Qt::ElideRight,338/ports-30));
-        side->setToolTip(name);
-        side->setChecked(i==local);
-    }
+    you->setRecording(*archive,ports);
     resetFilters();
     kind->setCurrentIndex(Highlights);
     moveFilter->setCurrentIndex(0);
@@ -963,7 +1112,7 @@ void PracticeDialog::load(std::unique_ptr<PracticeArchive> data, const QString& 
     indexGames();
 }
 
-int PracticeDialog::player() const { return you->checkedId(); }
+int PracticeDialog::player() const { return you->value()-1; }
 int PracticeDialog::opponent() const { return player()==0 ? 1 : 0; }
 
 void PracticeDialog::resetFilters()
@@ -983,8 +1132,6 @@ void PracticeDialog::indexGames(int from)
     auto& games = timeline->games;
     if (!from)
     {
-        for (auto* side : you->buttons())
-            static_cast<LobbyButton*>(side)->setKind(side->isChecked() ? LobbyButton::Kind::Primary : LobbyButton::Kind::Secondary);
         games.clear();
         game->clear();
     }
@@ -1246,6 +1393,7 @@ void PracticeDialog::seek(int i)
     game->setCurrentIndex(timeline->current);
     auto& g = timeline->games[timeline->current];
     const auto& f = frames[cursor];
+    you->setMatch(*archive,f);
     if (oldGame!=timeline->current && headers.contains(f.game))
     {
         auto* item = moments->currentItem();

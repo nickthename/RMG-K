@@ -6,7 +6,6 @@
 #include <memory>
 
 namespace UserInterface { class MainWindow; namespace Dialog { class IconButton; } }
-class QButtonGroup;
 class QComboBox;
 class QSpinBox;
 class QLineEdit;
@@ -18,6 +17,7 @@ class QPushButton;
 class QTimer;
 class QTemporaryDir;
 class ReplayScreen;
+class PracticePlayerSlider;
 class PracticeTrack;
 class PracticePreview;
 
@@ -85,7 +85,7 @@ private:
     QLineEdit* findSaved;
     QLabel* emptyLibrary;
     QPushButton *libraryButton, *saveButton;
-    QButtonGroup* you;
+    PracticePlayerSlider* you;
     QSpinBox *minimum[2], *maximum[2];
     QLabel* filterCount = nullptr;
     UserInterface::Dialog::IconButton *filters = nullptr, *clearFilters;
