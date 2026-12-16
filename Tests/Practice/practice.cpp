@@ -138,8 +138,8 @@ static void defenseTests()
         cpu.reset(d,1);
         assert(!cpu.input(idle,other,0xffffffff));
         auto hit = f;
-        hit.character = 8; // Pikachu
-        hit.action = 0x36;
+        hit.character = 9; // Pikachu
+        hit.action = 0x33; // DamageFlyHi
         hit.stun = 2;
         const auto prior = cpu.input(hit,other,0xc0104050);
         assert(prior == (tech == Tech::Recorded ? 0x20004000u :
@@ -147,7 +147,7 @@ static void defenseTests()
         hit.stun = 1;
         assert(cpu.input(hit,other,0xc0104050) == 0x40000050);
         hit.stun = 0;
-        hit.action = 0xe0;
+        hit.action = 0xeb; // aerial Quick Attack startup
         assert(!cpu.input(hit,other,0xffffffff));
         assert(!cpu.input(idle,other,0xffffffff));
         hit.action = 0x39; // actionable tumble on a subsequent hit
