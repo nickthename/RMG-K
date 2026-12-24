@@ -189,7 +189,6 @@ namespace
     const char* const kChatTabOrderSetting = "RollbackLobby/ChatTabOrder";
     const char* const kChatTabNames[] = { "lobby", "room", "spectators" }; // in it, by ChatTab
     const char* const kRoomListSetting = "RollbackLobby/RoomList"; // the room in list view, not card view
-    const char* const kBrowseLayoutSetting = "RollbackLobby/BrowseLayout";
     // Cards or Docked: "cards" or "docked". Absent (never picked) is Docked;
     // builds before Docked was the default read anything but "docked" as Cards.
     const char* const kPanelStyleSetting = "RollbackLobby/PanelStyle";
@@ -1198,14 +1197,12 @@ QWidget* RollbackLobbyDialog::buildLobbyView()
     m_panelLayout->setRoomPanel(m_roomPanelHost, [this](bool apart) { placeRoom(apart); },
                                 [this](LobbyMenu& menu) { addRoomPlaces(menu); });
     connect(m_roomWindow->placeButton(), &QToolButton::clicked, this, [this]() {
-        LobbyMenu menu(this);
-        addRoomPlaces(menu);
-        menu.execBelow(m_roomWindow->placeButton(), Qt::AlignRight);
+        m_panelLayout->setRoomApart(!m_roomApart);
     });
     m_panelLayout->setSidePanel(PanelLayout::Players, buildPlayersColumn());
     m_panelLayout->setSidePanel(PanelLayout::Chat, buildChatColumn());
     connect(m_panelLayout, &PanelLayout::chatPanelsChanged, this, &RollbackLobbyDialog::syncChatPanels);
-    // The room's chat sits in the room beside its seats, until it's moved out.
+    // The room's chat sits in the room below its seats, until it's moved out.
     m_panelLayout->setRoomChatHost(m_roomWindow->chatArea(), [this](QWidget* card, PanelLayout::Zone side) {
         hostRoomChat(card, int(side));
     });
@@ -1227,10 +1224,8 @@ QWidget* RollbackLobbyDialog::buildLobbyView()
         m_roomWindow->setChatExtent(QSize());
         for (const char* key : kChatSplitSizesSettings)
             settings.remove(key);
-        m_pendingChatSplit = false;
         settings.remove(kChatSplitSetting);
         settings.remove(kChatSplitBesideSetting);
-        refreshChatSplitButtons();
         settings.remove(kChatTabOrderSetting);
         m_chatTabs->setTabOrder({ kChatTabLobby, kChatTabRoom, kChatTabSpectators });
     });
@@ -1610,8 +1605,7 @@ LobbyCard* RollbackLobbyDialog::buildBrowseView()
     //    player's choice), dividing a draggable splitter so each person can
     //    give running games as much of the window as they like. PanelLayout
     //    puts them in order ──
-    const bool stacked = QSettings("RMG-K", "n02").value(kBrowseLayoutSetting).toString() == QLatin1String("stacked");
-    auto* splitter = new PanelSplitter(stacked ? Qt::Vertical : Qt::Horizontal, page);
+    auto* splitter = new PanelSplitter(Qt::Vertical, page);
     splitter->setDocked(true, 0);
     m_browseSplitter = splitter;
     m_browseSplitter->setChildrenCollapsible(false);
@@ -2463,24 +2457,13 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     tabLay->addWidget(m_chatTabs, 1, Qt::AlignBottom);
     tabLay->addSpacing(2);
     QHBoxLayout* tabIcons = addHeaderIcons(tabLay);
-    m_chatSplitButton = new IconButton(QStringLiteral("layout-row-line"), kHeaderIconSide, tabRow);
-    m_chatSplitButton->setObjectName("ChatSplitButton");
-    m_chatSplitButton->setToolTip(tr("Split chat, stacked"));
-    m_chatSplitButton->setAccessibleName(m_chatSplitButton->toolTip());
-    connect(m_chatSplitButton, &QToolButton::clicked, this, [this]() {
-        splitChat(m_chatTabs->currentTab(), false);
-    });
-    tabIcons->addWidget(m_chatSplitButton, 0, Qt::AlignVCenter);
-    // With just one chat, the split is queued. Let the user undo it until
-    // the next conversation opens and its own return button takes over.
-    m_cancelChatSplit = new IconButton(QStringLiteral("arrow-go-back-line"), kHeaderIconSide, tabRow);
-    m_cancelChatSplit->setToolTip(tr("Cancel split"));
-    m_cancelChatSplit->setAccessibleName(m_cancelChatSplit->toolTip());
-    tabIcons->addWidget(m_cancelChatSplit, 0, Qt::AlignVCenter);
-    connect(m_cancelChatSplit, &QToolButton::clicked, this, [this]() {
-        m_pendingChatSplit = false;
-        QSettings("RMG-K", "n02").remove(kChatSplitSetting);
-        refreshChatSplitButtons();
+    m_returnRoomChat = new IconButton(QStringLiteral("arrow-go-back-line"), kHeaderIconSide, tabRow);
+    m_returnRoomChat->setToolTip(tr("Return chat to the room"));
+    m_returnRoomChat->setAccessibleName(m_returnRoomChat->toolTip());
+    m_returnRoomChat->hide();
+    tabIcons->addWidget(m_returnRoomChat, 0, Qt::AlignVCenter);
+    connect(m_returnRoomChat, &QToolButton::clicked, this, [this]() {
+        m_panelLayout->putRoomChatInRoom(PanelLayout::kDefaultRoomChatSide);
     });
     card->setProperty("lobbyPanelHeader", QVariant::fromValue<QWidget*>(tabRow));
 
@@ -2596,6 +2579,7 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
 
     connect(m_chatTabs, &QTabBar::currentChanged, this, [this](int index) {
         const int tab = m_chatTabs->tabId(index);
+        m_returnRoomChat->setVisible(tab == kChatTabRoom);
         if (tab >= 0)
             m_chatStack->setCurrentIndex(tab);
         setChatUnread(tab, 0);
@@ -2617,9 +2601,6 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     composeWrap->addWidget(m_chatTopCompose);
     cardLay->addLayout(composeWrap);
 
-    QSettings settings("RMG-K", "n02");
-    m_pendingChatSplit = settings.value(kChatSplitSetting, false).toBool();
-    m_pendingChatBeside = settings.value(kChatSplitBesideSetting, false).toBool();
     connect(m_chatTabs, &ChatTabBar::panelDragStarted, this, [this](int tab, const QPoint& pos) {
         m_panelLayout->dragChatTab(tab, m_chatStack->widget(tab), chatTitle(tab), pos, visibleChatTabs() == 1);
     });
@@ -2658,20 +2639,10 @@ QWidget* RollbackLobbyDialog::buildChatColumn()
     // Private tabs have their own player menu.
     connect(m_chatTabs, &ChatTabBar::tabMenuRequested, this, [this](int index, const QPoint& globalPos) {
         const int tab = m_chatTabs->tabId(index);
-        if (tab < 0 || tab >= kChatTabCount || visibleChatTabs() < 2)
+        if (tab != kChatTabRoom)
             return;
         LobbyMenu menu(this);
-        for (const bool beside : { false, true })
-        {
-            QAction* split = menu.addItem(beside ? QStringLiteral("layout-column-line") : QStringLiteral("layout-row-line"),
-                                          beside ? tr("Split chat, side by side") : tr("Split chat, stacked"));
-            connect(split, &QAction::triggered, this, [this, tab, beside]() { splitChat(tab, beside); });
-        }
-        if (tab == kChatTabRoom)
-        {
-            menu.addSeparator();
-            addRoomChatPlaces(menu);
-        }
+        addRoomChatPlaces(menu);
         menu.exec(globalPos);
     });
 
@@ -2970,22 +2941,12 @@ void RollbackLobbyDialog::createChatPanel(const QList<int>& group, int selected)
     merge->setAccessibleName(merge->toolTip());
     QHBoxLayout* icons = addHeaderIcons(header);
     icons->addWidget(merge, 0, Qt::AlignVCenter);
-    // In the room, its chat's one button says where it can go instead
-    // (hostRoomChat shows it in place of the other).
-    auto* place = new IconButton(QStringLiteral("layout-row-line"), kHeaderIconSide, row);
-    place->setObjectName("RoomChatPlaceButton");
-    place->setToolTip(tr("Move room chat"));
-    place->setAccessibleName(place->toolTip());
-    place->hide();
-    icons->addWidget(place, 0, Qt::AlignVCenter);
-    connect(place, &QToolButton::clicked, this, [this, place]() {
-        LobbyMenu menu(this);
-        addRoomChatPlaces(menu);
-        menu.execBelow(place, Qt::AlignRight);
-    });
     layout->addWidget(row);
     connect(merge, &QToolButton::clicked, this, [this, tabs]() {
-        m_panelLayout->mergeChat(tabs->currentTab());
+        if (tabs->currentTab() == kChatTabRoom)
+            m_panelLayout->putRoomChatInRoom(PanelLayout::kDefaultRoomChatSide);
+        else
+            m_panelLayout->mergeChat(tabs->currentTab());
     });
     connect(tabs, &ChatTabBar::tabsReordered, this, [this, tabs, card]() {
         m_panelLayout->setChatOrder(card, tabs->tabOrder());
@@ -2998,29 +2959,11 @@ void RollbackLobbyDialog::createChatPanel(const QList<int>& group, int selected)
         if (tab < 0 || tab >= kChatTabCount)
             return;
         LobbyMenu menu(this);
-        // In the room, the room chat's places (its way back to the tabs among them).
-        if (tab == kChatTabRoom && roomChatInRoom())
-        {
-            addRoomChatPlaces(menu);
-            menu.exec(pos);
-            return;
-        }
-        if (tabs->count() > 1)
-        {
-            for (const bool beside : { false, true })
-            {
-                auto* split = menu.addItem(beside ? QStringLiteral("layout-column-line") : QStringLiteral("layout-row-line"),
-                                           beside ? tr("Split chat, side by side") : tr("Split chat, stacked"));
-                connect(split, &QAction::triggered, this, [this, tab, beside]() { m_panelLayout->splitChat(tab, beside); });
-            }
-        }
-        connect(menu.addItem(QStringLiteral("arrow-go-back-line"), tr("Return to chat tabs")), &QAction::triggered,
-                this, [this, tab]() { m_panelLayout->mergeChat(tab); });
         if (tab == kChatTabRoom)
-        {
-            menu.addSeparator();
             addRoomChatPlaces(menu);
-        }
+        else
+            connect(menu.addItem(QStringLiteral("arrow-go-back-line"), tr("Return to chat tabs")), &QAction::triggered,
+                    this, [this, tab]() { m_panelLayout->mergeChat(tab); });
         menu.exec(pos);
     });
 
@@ -3086,6 +3029,11 @@ void RollbackLobbyDialog::selectPanelTab(int tab)
     auto* stack = qobject_cast<QStackedWidget*>(chat.body->parentWidget());
     stack->setCurrentWidget(chat.body);
     chat.card->setAccessibleName(chatTitle(tab));
+    if (auto* back = chat.card->findChild<IconButton*>("ChatUnsplitButton"))
+    {
+        back->setToolTip(tab == kChatTabRoom ? tr("Return chat to the room") : tr("Return to chat tabs"));
+        back->setAccessibleName(back->toolTip());
+    }
     setChatUnread(tab, 0);
     refreshMentionJump();
 }
@@ -3120,25 +3068,6 @@ void RollbackLobbyDialog::setChatTabAvailable(int tab, bool available)
     }
 }
 
-void RollbackLobbyDialog::splitChat(int tab, bool beside)
-{
-    if (tab < 0 || !m_chatTabs->isTabVisible(m_chatTabs->tabIndex(tab)))
-        return;
-    if (visibleChatTabs() > 1)
-    {
-        m_panelLayout->splitChat(tab, beside);
-        return;
-    }
-    if (!m_chatPanels.isEmpty())
-        return;
-    m_pendingChatSplit = true;
-    m_pendingChatBeside = beside;
-    QSettings settings("RMG-K", "n02");
-    settings.setValue(kChatSplitSetting, m_pendingChatSplit);
-    settings.setValue(kChatSplitBesideSetting, beside);
-    refreshChatSplitButtons();
-}
-
 void RollbackLobbyDialog::restoreChatTabOrder()
 {
     const QStringList names = QSettings("RMG-K", "n02").value(kChatTabOrderSetting).toString().split(QLatin1Char(','));
@@ -3153,12 +3082,6 @@ void RollbackLobbyDialog::restoreChatTabOrder()
     m_chatTabs->setTabOrder(order);
 }
 
-void RollbackLobbyDialog::refreshChatSplitButtons()
-{
-    m_chatSplitButton->setVisible(!m_pendingChatSplit && m_chatPanels.isEmpty() && visibleChatTabs() > 1);
-    m_cancelChatSplit->setVisible(m_pendingChatSplit);
-}
-
 void RollbackLobbyDialog::refreshChatSplit()
 {
     if (!m_chatTabs)
@@ -3171,47 +3094,41 @@ void RollbackLobbyDialog::refreshChatSplit()
         if (it != m_chatPanels.constEnd())
             it->tabs->showTab(it->tabs->tabIndex(tab), m_chatTabAvailable[tab]);
     }
-    for (auto it = m_chatPanels.cbegin(); it != m_chatPanels.cend(); ++it)
-    {
-        auto* bar = it->tabs;
-        if (bar->tabIndex(it.key()) != 0)
-            continue;
-        int first = -1;
+    // Hidden channels and closed DMs keep their slots. Only tabs sharing
+    // this pane right now should shorten its channel labels.
+    const auto refreshBar = [this](ChatTabBar* bar) {
+        QList<int> visible;
         for (int i = 0; i < bar->count(); ++i)
             if (bar->isTabVisible(i))
-            {
-                first = i;
-                break;
-            }
-        if (first >= 0 && !bar->isTabVisible(bar->currentIndex()))
-            bar->setCurrentIndex(first);
-        it->card->setVisible(first >= 0);
-    }
-    const int count = visibleChatTabs();
-    if (count && !m_chatTabs->isTabVisible(m_chatTabs->currentIndex()))
+                visible.append(i);
+        if (visible.isEmpty())
+            return false;
+
+        const bool alone = visible.size() == 1;
+        for (int index : visible)
+        {
+            const int tab = bar->tabId(index);
+            if (tab != kChatTabRoom && tab != kChatTabLobby)
+                continue;
+            const QString title = (alone ? (tab == kChatTabRoom ? tr("Room Chat") : tr("Global Chat"))
+                                         : chatTitle(tab)).toUpper();
+            if (bar->tabText(index) != title)
+                bar->setTabText(index, title);
+        }
+        if (!bar->isTabVisible(bar->currentIndex()))
+            bar->setCurrentIndex(visible.first());
+        return true;
+    };
+    for (auto it = m_chatPanels.cbegin(); it != m_chatPanels.cend(); ++it)
     {
-        for (int tab : m_chatTabs->tabOrder())
-            if (m_chatTabs->isTabVisible(m_chatTabs->tabIndex(tab)))
-            {
-                m_chatTabs->setCurrentTab(tab);
-                break;
-            }
+        if (it->tabs->tabIndex(it.key()) == 0)
+            it->card->setVisible(refreshBar(it->tabs));
     }
-    m_chatCard->setVisible(count > 0);
-    if (count)
+    const bool hasTabs = refreshBar(m_chatTabs);
+    m_chatCard->setVisible(hasTabs);
+    if (hasTabs)
         m_chatStack->setCurrentIndex(m_chatTabs->currentTab());
-    if (m_pendingChatSplit && count > 1)
-    {
-        m_pendingChatSplit = false;
-        QSettings("RMG-K", "n02").remove(kChatSplitSetting);
-        for (const int tab : {int(kChatTabRoom), int(kChatTabSpectators), int(kChatTabLobby)})
-            if (m_chatTabs->isTabVisible(m_chatTabs->tabIndex(tab)))
-            {
-                m_panelLayout->splitChat(tab, m_pendingChatBeside);
-                return;
-            }
-    }
-    refreshChatSplitButtons();
+    m_returnRoomChat->setVisible(hasTabs && m_chatTabs->currentTab() == kChatTabRoom);
     refreshChatInput();
     refreshMentionJump();
 }
@@ -3244,7 +3161,7 @@ bool RollbackLobbyDialog::roomChatInRoom() const
 // PanelLayout::Zone), or takes it out (card nullptr).
 void RollbackLobbyDialog::hostRoomChat(QWidget* card, int side)
 {
-    const auto dress = [this](QWidget* widget, bool inRoom) {
+    const auto dress = [this, side](QWidget* widget, bool inRoom) {
         auto* lobbyCard = qobject_cast<LobbyCard*>(widget);
         if (!lobbyCard)
             return;
@@ -3252,21 +3169,14 @@ void RollbackLobbyDialog::hostRoomChat(QWidget* card, int side)
         lobbyCard->setFrameless(inRoom);
         lobbyCard->setDocked(m_docked);
         if (auto* merge = lobbyCard->findChild<QWidget*>("ChatUnsplitButton"))
-            merge->setVisible(!inRoom);
-        if (auto* place = lobbyCard->findChild<IconButton*>("RoomChatPlaceButton"))
-            place->setVisible(inRoom);
+            merge->setVisible(!inRoom || PanelLayout::Zone(side) != PanelLayout::kDefaultRoomChatSide);
     };
     if (m_roomChatHosted && m_roomChatHosted != card)
         dress(m_roomChatHosted, false);
     m_roomChatHosted = card;
     const auto zone = PanelLayout::Zone(side);
     if (card)
-    {
         dress(card, true);
-        if (auto* place = card->findChild<IconButton*>("RoomChatPlaceButton"))
-            place->setIconName(zone == PanelLayout::Zone::Left || zone == PanelLayout::Zone::Right
-                                   ? QStringLiteral("layout-column-line") : QStringLiteral("layout-row-line"));
-    }
     m_roomWindow->setChat(card, zone == PanelLayout::Zone::Left ? Qt::LeftEdge
                                 : zone == PanelLayout::Zone::Right ? Qt::RightEdge
                                 : zone == PanelLayout::Zone::Top ? Qt::TopEdge : Qt::BottomEdge);
@@ -3392,7 +3302,7 @@ void RollbackLobbyDialog::addRoomPlaces(LobbyMenu& menu)
         const char* icon;
         QString text;
     } places[] = {
-        { "over", "window-maximize", tr("Over the room lists") },
+        { "over", "panels-docked", tr("Over the room lists") },
         { "panel", "panels-cards", tr("In a panel of its own") },
     };
     for (const auto& place : places)
@@ -6715,7 +6625,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
                 else
                 {
                     appendChatSystemLine(CHANNEL_ROOM,
-                        tr("A match is in progress. The host can add you to the game; it starts on its own when they do."),
+                        tr("A match is in progress. Waiting for the host to add you to the game."),
                         QStringLiteral("time-line"));
                 }
             }

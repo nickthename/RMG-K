@@ -86,6 +86,7 @@ public:
     QWidget* chatArea() const;
     // The chat's width beside the body, and its height above or below it.
     // An empty part: that part's default.
+    static constexpr QSize kDefaultChatExtent{300, 285};
     QSize chatExtent() const;
     void setChatExtent(const QSize& extent);
 

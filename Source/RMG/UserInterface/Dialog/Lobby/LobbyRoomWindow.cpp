@@ -42,10 +42,6 @@ namespace
     constexpr int kCardMargins = 16;
     // Shorter than this, a wide card is a tight one.
     constexpr int kWideHeight = 170;
-    // The room's chat, until the player drags its divider: this wide beside
-    // the seats, this tall above or below them.
-    constexpr int kChatWidth = 300;
-    constexpr int kChatHeight = 190;
 }
 
 // ── RoomSummary ──────────────────────────────────────────────────────
@@ -266,14 +262,14 @@ int RoomWindow::chatBeside() const
 {
     if (!m_chat || !chatAcross())
         return 0;
-    return (m_chatWidth > 0 ? m_chatWidth : kChatWidth) + m_bodySplit->handleWidth();
+    return (m_chatWidth > 0 ? m_chatWidth : kDefaultChatExtent.width()) + m_bodySplit->handleWidth();
 }
 
 int RoomWindow::chatAbove() const
 {
     if (!m_chat || chatAcross())
         return 0;
-    return std::max(m_chatHeight > 0 ? m_chatHeight : kChatHeight, m_chat->minimumSizeHint().height()) +
+    return std::max(m_chatHeight > 0 ? m_chatHeight : kDefaultChatExtent.height(), m_chat->minimumSizeHint().height()) +
            m_bodySplit->handleWidth();
 }
 
@@ -286,7 +282,7 @@ void RoomWindow::applyChatExtent()
     if (total <= 0)
         return;
     // As much as it asks for, as long as the body keeps what it needs.
-    const int want = across ? (m_chatWidth > 0 ? m_chatWidth : kChatWidth) : (m_chatHeight > 0 ? m_chatHeight : kChatHeight);
+    const int want = (across ? chatBeside() : chatAbove()) - m_bodySplit->handleWidth();
     const QSize chatLeast = m_chat->minimumSizeHint().expandedTo(m_chat->minimumSize());
     const QSize bodyLeast = m_scroll->minimumSizeHint().expandedTo(m_scroll->minimumSize());
     const int least = across ? chatLeast.width() : chatLeast.height();

@@ -515,7 +515,6 @@ private:
     void createChatPanel(const QList<int>& group, int selected);
     void selectPanelTab(int tab);
     void returnChatTab(int tab);
-    void splitChat(int tab, bool beside);
     int visibleChatTabs() const;
     QWidget* chatCardFor(int tab) const;
     // A channel's message box (Lobby, Room or Spectators): what it says, and
@@ -529,7 +528,6 @@ private:
     // The fixed tabs, in the order they were last dragged into.
     void    restoreChatTabOrder();
     void    refreshChatSplit();
-    void    refreshChatSplitButtons();
     // The tab the focused message box sends to, and whether a tab's lines are
     // on screen (selected, or in its own panel).
     int     activeChatTab() const;
@@ -948,8 +946,6 @@ private:
     int          m_mentionJumpTab = -1; // the tab the jump button scrolls
     // Split chat.
     bool         m_chatTabAvailable[kChatTabCount] = { true, false, false }; // the channel exists now
-    bool         m_pendingChatSplit = false; // split when another tab becomes available
-    bool         m_pendingChatBeside = false;
     QWidget*     m_chatTopCompose = nullptr;
     struct ChatPanel
     {
@@ -964,8 +960,7 @@ private:
     bool m_groupingIncomingChat = false;
     QHash<int, QString> m_chatDrafts;
     int m_topDraftTab = -1;
-    IconButton*  m_chatSplitButton = nullptr;
-    IconButton*  m_cancelChatSplit = nullptr;
+    IconButton*  m_returnRoomChat = nullptr;
     PrivateChats* m_privateChats = nullptr;
     quint64      m_lastPmLocal   = 0; // who /r answers: this PC's side...
     quint64      m_lastPmRemote  = 0; // ...and theirs
