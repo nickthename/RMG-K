@@ -1495,7 +1495,7 @@ private:
     bool    m_delayAuto = true;
     bool    m_predictionAuto = true;
     bool    m_localDelayPublished = false;
-    bool    m_liveReplayPreferencePublished = false;
+    bool    m_liveReplayInitialized = false;
 
     bool m_awaitingEmulationStart = false;
     bool m_emulationActive        = false;

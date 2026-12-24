@@ -1124,6 +1124,7 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
     const QJsonObject data = env.value("data").toObject();
 
     if      (type == "HELLO_OK")             handleHelloOk(data);
+    else if (type == "JOIN_LIMITS_ALLOWED")  handleJoinLimitsAllowed(data);
     else if (type == "HELLO_FAIL")           handleHelloFail(data);
     else if (type == "HEARTBEAT_ACK")        handleHeartbeatAck(env.value("id").toString());
     else if (type == "PRESENCE_FULL")        handlePresenceFull(data);
@@ -1178,6 +1179,18 @@ void LobbyClient::handleEnvelope(const QJsonObject& env)
 
 // -------- Specific handlers --------
 
+void LobbyClient::handleJoinLimitsAllowed(const QJsonObject& limits)
+{
+    // Older servers omit the policy and allow both limits in eligible rooms.
+    const bool ping = limits.value("maxPing").toBool(true);
+    const bool wired = limits.value("wiredOnly").toBool(true);
+    if (m_maxPingAllowed == ping && m_wiredOnlyAllowed == wired)
+        return;
+    m_maxPingAllowed = ping;
+    m_wiredOnlyAllowed = wired;
+    emit joinLimitsAllowedChanged();
+}
+
 void LobbyClient::handleHelloOk(const QJsonObject& data)
 {
     m_selfUserId  = static_cast<quint64>(data.value("userId").toDouble());
@@ -1194,6 +1207,7 @@ void LobbyClient::handleHelloOk(const QJsonObject& data)
     m_challengeSettingsSupported = data.value("challengeSettings").toBool();
     m_pmSettingsSupported = data.value("pmSettings").toBool();
     m_pingCheckSupported = data.value("pingCheck").toBool();
+    handleJoinLimitsAllowed(data.value("joinLimits").toObject());
     emit localPlayersChanged();
 
     std::string stunHost = "stun.l.google.com";
@@ -4544,9 +4558,9 @@ void LobbyClient::createRoom(const QString& name, const QString& romName, const 
     d["pacing"]     = pacing;
     if (!password.isEmpty())
         d["password"] = password;
-    if (maxPing > 0)
+    if (m_maxPingAllowed && maxPing > 0)
         d["maxPing"] = maxPing;
-    if (wiredOnly)
+    if (m_wiredOnlyAllowed && wiredOnly)
         d["wiredOnly"] = true;
 
     sendEnvelope("ROOM_CREATE", d);
@@ -4596,8 +4610,12 @@ void LobbyClient::updateRoomLateJoin(bool enabled)
 void LobbyClient::updateRoomJoinLimits(int maxPing, bool wiredOnly)
 {
     QJsonObject d;
-    d["maxPing"] = maxPing;
-    d["wiredOnly"] = wiredOnly;
+    if (!m_maxPingAllowed && !m_wiredOnlyAllowed)
+        return;
+    if (m_maxPingAllowed)
+        d["maxPing"] = maxPing;
+    if (m_wiredOnlyAllowed)
+        d["wiredOnly"] = wiredOnly;
     sendEnvelope("ROOM_UPDATE_JOIN_LIMITS", d);
 }
 

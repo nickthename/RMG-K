@@ -24,7 +24,7 @@ namespace Dialog
 class PanelSplitter;
 
 // The room's rules in a line under its name: the game settings first, in
-// a stronger color, then the switches that are on. Cut off with "…" when
+// a stronger color, then changes from the defaults. Cut off with "…" when
 // it's too long; a click opens the room settings.
 class RoomSummary : public QAbstractButton
 {
@@ -33,7 +33,7 @@ class RoomSummary : public QAbstractButton
 public:
     explicit RoomSummary(QWidget* parent = nullptr);
 
-    // lead: the game settings' name (empty for none); items: what's on.
+    // lead: the game settings' name (empty for none); items: non-default settings.
     void setSummary(const QString& lead, const QStringList& items);
     // The whole line, as it reads uncut.
     QString summaryText() const;

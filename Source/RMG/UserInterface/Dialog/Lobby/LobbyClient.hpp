@@ -307,6 +307,8 @@ public:
     // ICE agent at the moment they agree to play (a challenge, or a join to a
     // room with a maximum ping). Off with servers that don't offer them.
     bool pingCheckSupported() const { return m_pingCheckSupported; }
+    bool maxPingAllowed() const { return m_maxPingAllowed; }
+    bool wiredOnlyAllowed() const { return m_wiredOnlyAllowed; }
     // Measure the ping to a room's host before joining it. pingCheckFinished
     // follows unless cancelled: measured, or not (refused, timed out).
     bool startPingCheck(quint64 roomId, const QString& password, quint64 hostId, int maxPingMs);
@@ -492,6 +494,7 @@ public:
 
 signals:
     void stateChanged(LobbyClient::ConnectionState newState);
+    void joinLimitsAllowedChanged();
     void helloFailed(const QString& reason);
     void connectError(const QString& humanMessage);
 
@@ -616,6 +619,7 @@ private:
 
     // Specific message handlers
     void handleHelloOk(const QJsonObject& data);
+    void handleJoinLimitsAllowed(const QJsonObject& limits);
     void handleHelloFail(const QJsonObject& data);
     void handleHeartbeatAck(const QString& envelopeId);
     void handlePresenceFull(const QJsonObject& data);
@@ -750,6 +754,8 @@ private:
 
     bool m_socialSupported = false;
     bool m_pingCheckSupported = false;
+    bool m_maxPingAllowed = true;
+    bool m_wiredOnlyAllowed = true;
     bool m_spectatorChatSupported = false;
     bool m_viewerListSupported = false;
     bool m_challengeSettingsSupported = false;

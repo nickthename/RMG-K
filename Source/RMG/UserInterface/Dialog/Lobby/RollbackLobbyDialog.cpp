@@ -273,12 +273,6 @@ namespace
         return connection == QLatin1String("wifi") || connection == QLatin1String("cellular");
     }
 
-    bool liveReplayPreference()
-    {
-        QSettings settings("RMG-K", "n02");
-        return settings.value("RollbackLobby/LiveReplayEnabled", true).toBool();
-    }
-
     // Color for a presence/room state string (the values stateGlyph maps).
     QString stateHex(const QString& state, bool /*dark*/)
     {
@@ -1013,6 +1007,11 @@ RollbackLobbyDialog::RollbackLobbyDialog(QWidget* parent)
     connect(m_client, &LobbyClient::roomJoinOk,           this, &RollbackLobbyDialog::onRoomJoinOk);
     connect(m_client, &LobbyClient::roomJoinFailed,       this, &RollbackLobbyDialog::onRoomJoinFailed);
     connect(m_client, &LobbyClient::roomLeft,             this, &RollbackLobbyDialog::onRoomLeft);
+    connect(m_client, &LobbyClient::joinLimitsAllowedChanged, this, [this]() {
+        if (m_createRoomDialog)
+            m_createRoomDialog->setJoinLimitsAllowed(m_client->maxPingAllowed(), m_client->wiredOnlyAllowed());
+        updateJoinLimitControls();
+    });
     connect(m_client, &LobbyClient::roomStateChanged,     this, &RollbackLobbyDialog::onRoomStateChanged);
     connect(m_client, &LobbyClient::quickMatchStatus,     this, &RollbackLobbyDialog::onQuickMatchStatusChanged);
     connect(m_client, &LobbyClient::quickMatchRefused,    this, &RollbackLobbyDialog::onQuickMatchRefused);
@@ -1884,16 +1883,12 @@ void RollbackLobbyDialog::buildInRoomView()
 
     // Broadcast replay bytes to the server without requiring a local file.
     m_broadcastCheck = makeRuleBox(tr("Allow spectators"), "LiveReplayBox");
-    m_broadcastCheck->setChecked(liveReplayPreference());
+    m_broadcastCheck->setChecked(true);
     connect(m_broadcastCheck, &QCheckBox::toggled, this, [this](bool checked) {
         if (m_suppressSettingsSignal) return;
         updateRecordingControls();
         if (m_currentRoomId != 0 && m_client && m_currentRoomHostId == m_client->selfUserId())
-        {
-            QSettings settings("RMG-K", "n02");
-            settings.setValue("RollbackLobby/LiveReplayEnabled", checked);
             m_client->updateRoomLiveReplay(checked);
-        }
     });
     panelLay->addWidget(m_broadcastCheck);
 
@@ -2013,23 +2008,12 @@ void RollbackLobbyDialog::buildInRoomView()
     auto* sizeRow = new QHBoxLayout;
     sizeRow->setSpacing(formGap);
     sizeRow->addWidget(sizeLabel);
-    auto* sizeSeg = new QFrame(m_roomSizeBox);
-    sizeSeg->setObjectName("Seg");
-    auto* sizeSegLay = new QHBoxLayout(sizeSeg);
-    sizeSegLay->setContentsMargins(3, 3, 3, 3);
-    sizeSegLay->setSpacing(3);
-    m_roomSizeGroup = new QButtonGroup(this);
+    auto* sizeSeg = new SegmentedControl(m_roomSizeBox);
+    m_roomSizeGroup = sizeSeg->group();
     for (int seats = 2; seats <= 4; ++seats)
     {
-        auto* button = new QPushButton(QString::number(seats), sizeSeg);
+        auto* button = sizeSeg->addButton(QString::number(seats), seats);
         button->setObjectName(QString("RoomSizeSeg%1").arg(seats));
-        button->setProperty("seg", true);
-        button->setCheckable(true);
-        button->setAutoDefault(false);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFont(LobbyTheme::uiFont(12, QFont::DemiBold));
-        m_roomSizeGroup->addButton(button, seats);
-        sizeSegLay->addWidget(button);
     }
     sizeRow->addWidget(sizeSeg);
     sizeRow->addStretch(1);
@@ -2048,10 +2032,8 @@ void RollbackLobbyDialog::buildInRoomView()
         m_client->updateRoomMaxPlayers(seats);
     });
 
-    auto* limitsLay = new QVBoxLayout(m_joinLimitsBox);
-    limitsLay->setContentsMargins(0, 2, 0, 0);
-    limitsLay->setSpacing(6);
-    auto* limitsRow = new QHBoxLayout;
+    auto* limitsRow = new QHBoxLayout(m_joinLimitsBox);
+    limitsRow->setContentsMargins(0, 2, 0, 0);
     limitsRow->setSpacing(formGap);
     limitsRow->addWidget(joinLabel);
     m_joinPingCombo = new LobbyComboBox(m_joinLimitsBox);
@@ -2059,18 +2041,13 @@ void RollbackLobbyDialog::buildInRoomView()
     CreateRoomDialog::fillPingLimitCombo(m_joinPingCombo);
     m_joinPingCombo->setAccessibleName(tr("Who can join"));
     limitsRow->addWidget(m_joinPingCombo, 1);
-    limitsLay->addLayout(limitsRow);
-    auto* wiredRow = new QHBoxLayout;
-    wiredRow->setContentsMargins(labelWidth + formGap, 0, 0, 0);
     m_wiredOnlyCheck = new QCheckBox(tr("Wired only"), m_joinLimitsBox);
     m_wiredOnlyCheck->setObjectName("WiredOnlyBox");
     m_wiredOnlyCheck->setProperty("roomRule", true);
     m_wiredOnlyCheck->setFont(LobbyTheme::uiFont(12));
     m_wiredOnlyCheck->setCursor(Qt::PointingHandCursor);
-    wiredRow->addWidget(m_wiredOnlyCheck);
-    wiredRow->addStretch(1);
-    limitsLay->addLayout(wiredRow);
-    m_joinLimitsBox->setVisible(false);
+    limitsRow->addWidget(m_wiredOnlyCheck);
+    m_joinLimitsBox->setEnabled(false);
     panelLay->addWidget(m_joinLimitsBox);
 
     connect(m_roomSettingsButton, &QToolButton::clicked, this, [this]() {
@@ -2081,7 +2058,7 @@ void RollbackLobbyDialog::buildInRoomView()
         m_roomSettingsPanel->toggleBelow(m_roomSettingsButton);
     });
     const auto publishJoinLimits = [this]() {
-        if (m_suppressSettingsSignal || m_currentRoomId == 0 || !m_client ||
+        if (!m_roomHasJoinLimits || m_suppressSettingsSignal || m_currentRoomId == 0 || !m_client ||
             m_currentRoomHostId != m_client->selfUserId())
             return;
         m_client->updateRoomJoinLimits(m_joinPingCombo->currentData().toInt(), m_wiredOnlyCheck->isChecked());
@@ -5749,6 +5726,7 @@ void RollbackLobbyDialog::onCreateRoomClicked()
 
     m_createRoomDialog = new CreateRoomDialog(
         m_username, m_lastRoomName, romName, romMd5, this);
+    m_createRoomDialog->setJoinLimitsAllowed(m_client->maxPingAllowed(), m_client->wiredOnlyAllowed());
     m_createRoomDialog->setCoverPath(coverPathForMd5(romMd5));
     m_createRoomDialog->setMinimumPlayers(m_client->seatsOnThisPc());
     m_createRoomDialog->setGameOptionsCheck(
@@ -5856,7 +5834,7 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     cancelPendingPingCheck();
     m_currentRoomId = roomId;
     m_roomSwitch = {};
-    m_liveReplayPreferencePublished = false;
+    m_liveReplayInitialized = false;
 
     // The dialog survives reconnects and room changes. Recheck storage and
     // reset the recording choice on entry, then preserve it for this room.
@@ -6377,15 +6355,17 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         ? roomState.value("liveReplayEnabled").toBool()
         : (iAmHost && m_broadcastCheck && m_broadcastCheck->isChecked());
 
-    // Initialize each room we host from our own saved choice, including Quick
-    // Match rooms. Remote hosts' settings must never replace that preference.
-    if (iAmHost && state == "waiting" && !m_liveReplayPreferencePublished)
+    // Start each public room with spectators on. A private challenge already
+    // carries the challenger's explicit choice. Never reset on a host change.
+    if (!m_liveReplayInitialized)
     {
-        m_liveReplayPreferencePublished = true;
-        const bool preferred = liveReplayPreference();
-        if (roomState.contains("liveReplayEnabled") && liveReplayEnabled != preferred)
-            m_client->updateRoomLiveReplay(preferred);
-        liveReplayEnabled = preferred;
+        m_liveReplayInitialized = true;
+        if (iAmHost && state == "waiting" && !roomState.value("private").toBool())
+        {
+            if (roomState.contains("liveReplayEnabled") && !liveReplayEnabled)
+                m_client->updateRoomLiveReplay(true);
+            liveReplayEnabled = true;
+        }
     }
 
     m_currentRoomGame       = romName;
@@ -6444,7 +6424,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
         (m_roomGameOptions == m_sentGameOptions && m_roomGameOptionsPreset == m_sentGameOptionsPreset))
         m_gameOptionsResync->stop();
     // Join limits are the host's too, and can change at any time.
-    m_roomHasJoinLimits = roomState.contains("joinLimits");
+    m_roomHasJoinLimits = roomState.value("joinLimits").isObject();
     {
         const QJsonObject limits = roomState.value("joinLimits").toObject();
         m_roomMaxPing = std::max(0, limits.value("maxPing").toInt());
@@ -6949,9 +6929,9 @@ void RollbackLobbyDialog::refreshRoomSummary()
         if (m_roomGameOptionsOffered)
             lead = gameOptionsTag(m_currentRoomMd5, pending ? m_sentGameOptions : m_roomGameOptions,
                                   pending ? m_sentGameOptionsPreset : m_roomGameOptionsPreset);
-        // Then the switches, only the ones that are on.
-        if (m_broadcastCheck->isChecked())
-            items << tr("Spectators", "room summary: spectators are allowed");
+        // Spectating and personal replays are on by default.
+        if (!m_broadcastCheck->isChecked())
+            items << tr("No spectators", "room summary: spectators are disabled");
         if (!m_lateJoinCheck->isHidden() && m_lateJoinCheck->isChecked())
             items << tr("Late joins", "room summary: players can join after the match starts");
         if (!m_saveDataCheck->isHidden() && m_saveDataCheck->isChecked())
@@ -6960,8 +6940,8 @@ void RollbackLobbyDialog::refreshRoomSummary()
         const quint64 selfId = m_client ? m_client->selfUserId() : 0;
         const bool seated = std::any_of(std::begin(m_seats), std::end(m_seats),
                                         [selfId](const SeatRow& seat) { return selfId != 0 && seat.userId == selfId; });
-        if (seated && m_recordCheck->isChecked())
-            items << tr("Your replay saved", "room summary: this player saves a replay file");
+        if (seated && !m_recordCheck->isChecked())
+            items << tr("No replay", "room summary: this player is not saving a replay");
     }
     m_roomSummary->setSummary(lead, items);
     const bool shown = !m_roomSummary->isEmpty();
@@ -6978,10 +6958,14 @@ void RollbackLobbyDialog::updateJoinLimitControls()
     if (!m_joinLimitsBox)
         return;
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
-    m_joinLimitsBox->setVisible(m_roomHasJoinLimits);
+    const bool ping = m_client && m_client->maxPingAllowed();
+    const bool wired = m_client && m_client->wiredOnlyAllowed();
+    m_joinLimitsBox->setEnabled(iAmHost && m_roomHasJoinLimits && (ping || wired));
+    m_joinPingCombo->setEnabled(ping);
+    m_wiredOnlyCheck->setEnabled(wired);
     const bool wasSuppressed = m_suppressSettingsSignal;
     m_suppressSettingsSignal = true;
-    const int index = m_joinPingCombo->findData(m_roomMaxPing);
+    const int index = m_joinPingCombo->findData(ping ? m_roomMaxPing : 0);
     if (index >= 0)
     {
         m_joinPingCombo->setCurrentIndex(index);
@@ -6992,16 +6976,8 @@ void RollbackLobbyDialog::updateJoinLimitControls()
         m_joinPingCombo->addItem(CreateRoomDialog::pingLimitText(m_roomMaxPing), m_roomMaxPing);
         m_joinPingCombo->setCurrentIndex(m_joinPingCombo->count() - 1);
     }
-    m_wiredOnlyCheck->setChecked(m_roomWiredOnly);
+    m_wiredOnlyCheck->setChecked(wired && m_roomWiredOnly);
     m_suppressSettingsSignal = wasSuppressed;
-    m_joinPingCombo->setEnabled(iAmHost);
-    m_wiredOnlyCheck->setEnabled(iAmHost);
-    if (m_roomSettingsButton)
-    {
-        // A tinted gear says something under it isn't the default.
-        const bool custom = !m_predictionAuto || m_roomMaxPing > 0 || m_roomWiredOnly;
-        m_roomSettingsButton->setIconColorOverride(custom ? LobbyTheme::tokens().accentInk : QColor());
-    }
 }
 
 void RollbackLobbyDialog::updateRoomSizeControls()

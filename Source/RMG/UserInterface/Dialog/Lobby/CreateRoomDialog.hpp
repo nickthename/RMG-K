@@ -32,7 +32,6 @@ namespace Dialog
 class CartridgeTile;
 class GameSettingsCombo;
 class LobbyButton;
-class ToggleSwitch;
 struct GameSettingsChoice;
 
 // Modal form for creating a lobby room. Returns the chosen settings to the
@@ -59,6 +58,7 @@ public:
     int     prediction() const { return m_prediction; }
     QString password()   const { return m_password; }
     // Who may join: the highest ping to the host (0 for any), and wired only.
+    void setJoinLimitsAllowed(bool ping, bool wired);
     int     maxPing()    const { return m_maxPing; }
     bool    wiredOnly()  const { return m_wiredOnly; }
 
@@ -127,6 +127,7 @@ private:
     void loadDefaults();
     void saveDefaults();
     void setFormEnabled(bool enabled);
+    void updateJoinLimitControls();
     // The line by the Create button: what's in the way of creating, or how
     // it's going. bad is for what went wrong.
     void setStatus(const QString& text, bool bad);
@@ -151,7 +152,6 @@ private:
     QComboBox*   m_maxPingCombo   = nullptr;
     QPushButton* m_anyConnectionButton = nullptr;
     QPushButton* m_wiredOnlyButton = nullptr;
-    ToggleSwitch* m_liveReplaySwitch = nullptr;
     // Default, the game options packs' presets, the host's saved sets,
     // "Custom (n)" while it's the choice, and "Last unsaved (n)"; null for a game without a pack.
     // The choice is its entry's data; a custom set's options are kept apart.
@@ -184,6 +184,8 @@ private:
     int     m_delay      = 2;
     int     m_prediction = 7;
     QString m_password;
+    bool    m_maxPingAllowed = true;
+    bool    m_wiredOnlyAllowed = true;
     int     m_maxPing    = 0;
     bool    m_wiredOnly  = false;
 };
