@@ -1177,7 +1177,6 @@ QWidget* RollbackLobbyDialog::buildLobbyView()
     buildInRoomView();
     stageLay->addWidget(m_roomWindow);
     m_roomWindow->hide();
-    connect(m_roomWindow, &RoomWindow::backToLobbyRequested, this, &RollbackLobbyDialog::switchToRoomsView);
     connect(m_roomWindow, &RoomWindow::popOutRequested, this, &RollbackLobbyDialog::setRoomPoppedOut);
     m_toast = new UndoToast(m_stage);
     connect(m_toast, &UndoToast::undoClicked, this, [this]() {
@@ -1553,21 +1552,9 @@ QWidget* RollbackLobbyDialog::buildPlayBar()
     ticketLay->addWidget(first.box, 0, Qt::AlignVCenter);
     ticketLay->addWidget(second.box, 0, Qt::AlignVCenter);
 
-    m_ticketLeave = new LobbyButton(tr("Leave Room"), LobbyButton::Kind::Danger, ticket);
-    m_ticketLeave->setObjectName("PlayBarLeaveRoom");
-    m_ticketLeave->setButtonSize(LobbyButton::Size::Medium);
-    m_ticketLeave->setIconName(QStringLiteral("logout-box-r-line"));
-    m_ticketLeave->hide();
-    connect(m_ticketLeave, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
-    ticketLay->addWidget(m_ticketLeave, 0, Qt::AlignVCenter);
-    m_ticketDrop = makeDropButton(ticket);
-    m_ticketDrop->setObjectName("PlayBarDropGame");
-    ticketLay->addWidget(m_ticketDrop, 0, Qt::AlignVCenter);
-
-    m_ticketAction = new LobbyButton(tr("Return to room"), LobbyButton::Kind::Primary, ticket);
+    m_ticketAction = new LobbyButton(tr("Cancel"), LobbyButton::Kind::Secondary, ticket);
     m_ticketAction->setObjectName("PlayBarAction");
     m_ticketAction->setButtonSize(LobbyButton::Size::Medium);
-    m_ticketAction->setIconName(QStringLiteral("arrow-right-line"));
     connect(m_ticketAction, &QPushButton::clicked, this, &RollbackLobbyDialog::onPlayBarActionClicked);
     ticketLay->addWidget(m_ticketAction, 0, Qt::AlignVCenter);
     m_playBarStack->addWidget(ticket);
@@ -1646,6 +1633,29 @@ LobbyCard* RollbackLobbyDialog::buildBrowseView()
     m_roomsColumn->setFrameless(true);
     lay->addWidget(m_browseSplitter, 1);
 
+    m_returnBar = new RoomActionBar(page);
+    m_returnBar->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    auto* row = static_cast<QHBoxLayout*>(m_returnBar->layout());
+    m_browseLeaveBtn = new LobbyButton(tr("Leave Room"), LobbyButton::Kind::Danger, m_returnBar);
+    m_browseLeaveBtn->setObjectName("PlayBarLeaveRoom");
+    m_browseLeaveBtn->setButtonSize(LobbyButton::Size::Medium);
+    m_browseLeaveBtn->setIconName(QStringLiteral("logout-box-r-line"));
+    connect(m_browseLeaveBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
+    row->addWidget(m_browseLeaveBtn);
+    m_browseDropBtn = makeDropButton(m_returnBar);
+    m_browseDropBtn->setObjectName("PlayBarDropGame");
+    row->addWidget(m_browseDropBtn);
+    m_returnRoomBtn = new LobbyButton(tr("Return to room"), LobbyButton::Kind::Primary, m_returnBar);
+    m_returnRoomBtn->setObjectName("ReturnRoomBtn");
+    m_returnRoomBtn->setButtonSize(LobbyButton::Size::Medium);
+    m_returnRoomBtn->setIconName(QStringLiteral("arrow-right-line"));
+    connect(m_returnRoomBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::switchToInRoomView);
+    row->insertStretch(0);
+    row->insertWidget(0, m_returnRoomBtn);
+    m_returnBar->installEventFilter(this);
+    m_returnBar->hide();
+    lay->addWidget(m_returnBar);
+
     refreshSameGameFilter();
 
     // Tick the match durations once a second (the room list only refreshes on
@@ -1700,14 +1710,6 @@ void RollbackLobbyDialog::buildInRoomView()
         m_roomWindow->setListMode(list);
     });
     m_roomWindow->titleRight()->addWidget(roomView);
-
-    m_roomSettingsButton = new IconButton(QStringLiteral("settings-3-line"), kHeaderIconSide, m_roomWindow);
-    m_roomSettingsButton->setObjectName("RoomSettingsButton");
-    m_roomSettingsButton->setToolTip(tr("Room settings"));
-    m_roomSettingsButton->setAccessibleName(tr("Room settings"));
-    // The way in from the keyboard to everything the room's settings hold.
-    m_roomSettingsButton->setFocusPolicy(Qt::TabFocus);
-    m_roomWindow->titleRight()->addWidget(m_roomSettingsButton);
 
     // ── Match status and clock in a popped-out room, away from the app header ──
     m_matchBanner = new LobbyCard(page);
@@ -2044,13 +2046,6 @@ void RollbackLobbyDialog::buildInRoomView()
     m_joinLimitsBox->setEnabled(false);
     panelLay->addWidget(m_joinLimitsBox);
 
-    connect(m_roomSettingsButton, &QToolButton::clicked, this, [this]() {
-        m_roomSettingsPanel->toggleBelow(m_roomSettingsButton);
-    });
-    m_roomSettingsPanel->addTrigger(m_roomSummary);
-    connect(m_roomSummary, &QAbstractButton::clicked, this, [this]() {
-        m_roomSettingsPanel->toggleBelow(m_roomSettingsButton);
-    });
     const auto publishJoinLimits = [this]() {
         if (!m_roomHasJoinLimits || m_suppressSettingsSignal || m_currentRoomId == 0 || !m_client ||
             m_currentRoomHostId != m_client->selfUserId())
@@ -2181,6 +2176,8 @@ void RollbackLobbyDialog::buildInRoomView()
 
     // Keep navigation anchored when the room status appears or changes.
     m_roomActions = new RoomActionBar(this);
+    // Let the bar shrink before deciding which labels still fit.
+    m_roomActions->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     auto* actions = new QWidget(m_roomActions);
     m_roomCommands = actions;
     actions->setObjectName("RoomActions");
@@ -2190,11 +2187,13 @@ void RollbackLobbyDialog::buildInRoomView()
     actionRow->setSpacing(ROOM_ACTION_GAP);
     m_roomActions->layout()->addWidget(actions);
 
-    m_browseRoomsBtn = new LobbyButton(tr("Browse rooms"), LobbyButton::Kind::Secondary, actions);
+    m_browseRoomsBtn = new LobbyButton(QString(), LobbyButton::Kind::Secondary, actions);
     m_browseRoomsBtn->setObjectName("PlayBarBrowseRooms");
-    m_browseRoomsBtn->setAccessibleName(m_browseRoomsBtn->text());
     m_browseRoomsBtn->setButtonSize(LobbyButton::Size::Medium);
     m_browseRoomsBtn->setIconName(QStringLiteral("arrow-left-s-line"));
+    m_roomIconWidth = m_browseRoomsBtn->sizeHint().width();
+    m_browseRoomsBtn->setText(tr("Browse rooms"));
+    m_browseRoomsBtn->setAccessibleName(m_browseRoomsBtn->text());
     connect(m_browseRoomsBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::switchToRoomsView);
     actionRow->addWidget(m_browseRoomsBtn);
 
@@ -2220,13 +2219,22 @@ void RollbackLobbyDialog::buildInRoomView()
     connect(m_lagStatsBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::showLagStats);
     actionRow->addWidget(m_lagStatsBtn);
 
+    m_roomSettingsButton = new LobbyButton(tr("Settings"), LobbyButton::Kind::Secondary, actions);
+    m_roomSettingsButton->setObjectName("RoomSettingsButton");
+    m_roomSettingsButton->setButtonSize(LobbyButton::Size::Medium);
+    m_roomSettingsButton->setIconName(QStringLiteral("settings-3-line"));
+    m_roomSettingsButton->setAccessibleName(m_roomSettingsButton->text());
+    m_roomSettingsButton->setFocusPolicy(Qt::TabFocus);
+    m_roomSettingsPanel->addTrigger(m_roomSettingsButton);
+    m_roomSettingsPanel->addTrigger(m_roomSummary);
+
     m_leaveBtn = new LobbyButton(tr("Leave Room"), LobbyButton::Kind::Danger, actions);
     m_leaveBtn->setObjectName("LeaveBtn");
     m_leaveBtn->setButtonSize(LobbyButton::Size::Medium);
     m_leaveBtn->setIconName(QStringLiteral("logout-box-r-line"));
     connect(m_leaveBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onLeaveRoomClicked);
-    connect(m_roomWindow->closeButton(), &QToolButton::clicked, m_leaveBtn, &QPushButton::click);
     actionRow->addWidget(m_leaveBtn);
+    actionRow->addWidget(m_roomSettingsButton);
 
     m_dropBtn = makeDropButton(actions);
     m_dropBtn->setObjectName("DropBtn");
@@ -2246,11 +2254,12 @@ void RollbackLobbyDialog::buildInRoomView()
     m_startBtn->setButtonSize(LobbyButton::Size::Medium);
     m_startBtn->setPixelLabel(true);
     m_startBtn->setIconName(QStringLiteral("play-fill"));
-    // Keep the rightmost action the same width when browsing and returning.
+    // Browse and Return share a hit target at the left edge of both bars.
+    m_roomNavWidth = std::max(m_browseRoomsBtn->sizeHint().width(), m_returnRoomBtn->sizeHint().width());
     const int aloneWidth = m_startBtn->sizeHint().width();
     m_startBtn->setText(tr("Start Game"));
     const int actionWidth = std::max({aloneWidth, m_startBtn->sizeHint().width(), m_createRoomBtn->sizeHint().width(),
-                                      m_ticketAction->sizeHint().width(), m_backToGameBtn->sizeHint().width()});
+                                      m_backToGameBtn->sizeHint().width()});
     m_startBtn->setMinimumWidth(actionWidth);
     m_backToGameBtn->setMinimumWidth(actionWidth);
     connect(m_startBtn, &QPushButton::clicked, this, &RollbackLobbyDialog::onStartGameClicked);
@@ -2291,11 +2300,13 @@ void RollbackLobbyDialog::fitSaveDataButtons()
 
 void RollbackLobbyDialog::fitRoomActions()
 {
-    // The room panel can be narrow, beside the other panels.
-    const bool compact = m_roomCommands->width() < 596;
-    m_browseRoomsBtn->setToolTip(compact ? tr("Browse rooms") : QString());
-    for (auto* button : { m_lagStatsBtn, m_browseRoomsBtn })
-        button->setText(compact ? QString() : button->accessibleName());
+    const int available = m_roomCommands->width();
+    m_lagStatsBtn->setText(available < 740 ? QString() : m_lagStatsBtn->accessibleName());
+    // Keep the gear available even in a narrow room panel.
+    const bool compact = available < 520;
+    m_roomSettingsButton->setText(compact ? QString() : m_roomSettingsButton->accessibleName());
+    m_roomSettingsButton->setToolTip(compact ? m_roomSettingsButton->accessibleName() : QString());
+    fitRoomNavigation(m_browseRoomsBtn, available);
 }
 
 // ── Port cards ───────────────────────────────────────────────────────
@@ -3709,8 +3720,13 @@ bool RollbackLobbyDialog::eventFilter(QObject* watched, QEvent* event)
 
     if (watched == m_playBar && event->type() == QEvent::Resize)
         fitBrowseActions();
-    if (watched == m_roomCommands && event->type() == QEvent::Resize)
-        fitRoomActions();
+    if (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest)
+    {
+        if (watched == m_returnBar)
+            fitReturnBar();
+        if (watched == m_roomCommands)
+            fitRoomActions();
+    }
     if (watched == m_ticketPage && event->type() == QEvent::Resize)
     {
         refreshTicketFit();
@@ -4318,16 +4334,12 @@ void RollbackLobbyDialog::refreshPlayBar()
     scheduleChallengeTrayRefresh();
 
     const bool inRoom = m_currentRoomId != 0;
-    // The room on the lobby's own page has its controls under its seats: the
-    // header only says how it stands then. Browsing, or with the room in a
-    // window of its own, the header is also the way back to it.
-    const bool showingRoom = inRoom && roomWindowOpen();
-    m_ticketLeave->setVisible(inRoom && !showingRoom && !inLiveMatch());
-    m_ticketDrop->setVisible(inRoom && !showingRoom && inLiveMatch());
+    const bool browsing = inRoom && !roomWindowOpen();
+    m_browseLeaveBtn->setVisible(browsing && !inLiveMatch());
+    m_browseDropBtn->setVisible(browsing && inLiveMatch());
+    m_returnBar->setVisible(browsing);
     m_ticketLed->setVisible(false);
-    m_ticketAction->setVisible(!showingRoom);
-    m_ticketAction->setAccessibleName(QString());
-    m_ticketAction->setToolTip(QString());
+    m_ticketAction->setVisible(!inRoom);
     if (inRoom)
     {
         const bool inGame = m_currentRoomState == QLatin1String("in_game");
@@ -4363,10 +4375,10 @@ void RollbackLobbyDialog::refreshPlayBar()
         m_ticketLed->setColor(t.accentInk);
         // Back to the room: in a window of its own, that window to the front.
         const bool popped = m_roomWindow && m_roomWindow->isPoppedOut();
-        m_ticketAction->setText(popped ? tr("Go to room") : tr("Return to room"));
-        m_ticketAction->setAccessibleName(m_ticketAction->text());
-        m_ticketAction->setKind(LobbyButton::Kind::Primary);
-        m_ticketAction->setIconName(popped ? QStringLiteral("arrow-right-up-line") : QStringLiteral("arrow-right-line"));
+        m_returnRoomBtn->setAccessibleName(popped ? tr("Go to room") : tr("Return to room"));
+        m_returnRoomBtn->setIconName(popped ? QStringLiteral("arrow-right-up-line") : QStringLiteral("arrow-right-line"));
+        if (browsing)
+            fitReturnBar();
     }
     else if (m_pingCheck.roomId != 0)
     {
@@ -4430,38 +4442,54 @@ void RollbackLobbyDialog::refreshPlayBar()
     refreshTicketFit();
 }
 
+void RollbackLobbyDialog::fitRoomNavigation(LobbyButton* button, int available)
+{
+    // The two bars can have very different actions. Budget only the visible
+    // siblings and let the waiting message elide before the navigation label.
+    const QLayout* row = button->parentWidget()->layout();
+    int needed = m_roomNavWidth;
+    int least = button->isHidden() ? -row->spacing() : m_roomIconWidth;
+    for (int i = 0; i < row->count(); ++i)
+    {
+        const auto* item = row->itemAt(i);
+        if (!item->widget() || item->widget() == button || item->isEmpty())
+            continue;
+        const int width = item->widget() == m_whyTitle ? std::min(64, item->sizeHint().width())
+                                                      : item->minimumSize().width();
+        needed += row->spacing() + width;
+        const bool collapsible = item->widget() == m_roomSettingsButton || item->widget() == m_lagStatsBtn;
+        least += row->spacing() + (collapsible ? m_roomIconWidth : item->minimumSize().width());
+    }
+    if (button == m_browseRoomsBtn)
+    {
+        // Keep all actions clickable at the narrowest divider position.
+        const QMargins margins = m_roomActions->layout()->contentsMargins();
+        m_roomActions->setMinimumWidth(least + margins.left() + margins.right());
+    }
+    const bool compact = available < needed;
+    button->setText(compact ? QString() : button->accessibleName());
+    button->setToolTip(compact ? button->accessibleName() : QString());
+    const int minimum = compact ? 0 : m_roomNavWidth;
+    if (button->minimumWidth() != minimum)
+        button->setMinimumWidth(minimum);
+}
+
+void RollbackLobbyDialog::fitReturnBar()
+{
+    const QMargins margins = m_returnBar->layout()->contentsMargins();
+    fitRoomNavigation(m_returnRoomBtn, m_returnBar->rect().marginsRemoved(margins).width());
+}
+
 // Short of room the ticket's numbers go, the second first; its words elide.
 void RollbackLobbyDialog::refreshTicketFit()
 {
     if (!m_ticketPage)
         return;
     const int spacing = static_cast<QBoxLayout*>(m_ticketPage->layout())->spacing();
-    int words = 150;
-    int returnWidth = 0;
-    auto* exitButton = m_ticketDrop->isHidden() ? m_ticketLeave : m_ticketDrop;
-    if (!exitButton->isHidden())
-    {
-        words = QFontMetrics(m_ticketTitle->font()).horizontalAdvance(m_ticketTitleText);
-        // Short of room, the way back to the room goes to its arrow before
-        // the status goes to its badge.
-        const QString label = m_ticketAction->accessibleName();
-        m_ticketAction->setText(label);
-        const int actionWidth = m_ticketAction->sizeHint().width();
-        const int free = m_ticketPage->width() - 30 - 3 * spacing - exitButton->sizeHint().width() - actionWidth;
-        const bool compact = free < words;
-        if (compact)
-            m_ticketAction->setText(QString());
-        else
-            returnWidth = actionWidth;
-        m_ticketAction->setToolTip(compact ? label : QString());
-    }
-    m_ticketAction->setMinimumWidth(returnWidth);
+    const int words = 150;
     int need = 30 + spacing + words;
-    for (const LobbyButton* button : { exitButton, m_ticketAction })
-    {
-        if (!button->isHidden())
-            need += spacing + std::max(button->minimumWidth(), button->sizeHint().width());
-    }
+    if (!m_ticketAction->isHidden())
+        need += spacing + m_ticketAction->sizeHint().width();
     // The numbers follow the words, after a rule.
     bool numbers = false;
     for (int i = 0; i < 2; ++i)
@@ -4480,7 +4508,7 @@ void RollbackLobbyDialog::refreshTicketFit()
     if (m_ticketDivider->isHidden() == numbers)
         m_ticketDivider->setVisible(numbers);
     const int width = std::min(m_ticketPage->width() - (need - words), TICKET_WORDS_MAX);
-    const bool badgeOnly = !exitButton->isHidden() && width < 60;
+    const bool badgeOnly = width < 60;
     m_ticketTitle->setVisible(!badgeOnly);
     m_ticketSub->setVisible(!badgeOnly);
     m_ticketBadge->parentWidget()->setToolTip(badgeOnly ? m_ticketTitleText : QString());
@@ -4498,8 +4526,7 @@ void RollbackLobbyDialog::refreshTicketFit()
     // what it doesn't take, half each side. Short of room it runs edge to edge.
     auto* lay = static_cast<QBoxLayout*>(m_ticketPage->layout());
     int group = natural;
-    for (QWidget* part : { m_ticketDivider, m_ticketValueBoxes[0], m_ticketValueBoxes[1], static_cast<QWidget*>(m_ticketLeave),
-                           static_cast<QWidget*>(m_ticketDrop), static_cast<QWidget*>(m_ticketAction) })
+    for (QWidget* part : { m_ticketDivider, m_ticketValueBoxes[0], m_ticketValueBoxes[1], static_cast<QWidget*>(m_ticketAction) })
     {
         if (!part->isHidden())
             group += spacing + lay->itemAt(lay->indexOf(part))->sizeHint().width();
@@ -4512,12 +4539,7 @@ void RollbackLobbyDialog::refreshTicketFit()
 
 void RollbackLobbyDialog::onPlayBarActionClicked()
 {
-    if (m_currentRoomId != 0)
-    {
-        // The room's page in the lobby, or its own window to the front.
-        switchToInRoomView();
-    }
-    else if (m_pingCheck.roomId != 0)
+    if (m_pingCheck.roomId != 0)
     {
         cancelPendingPingCheck();
     }
@@ -5287,6 +5309,7 @@ void RollbackLobbyDialog::applyRoomPanelStyle()
     m_liveGallery->layout()->setContentsMargins(0, 0, 0, inset);
     m_roomsColumn->layout()->setContentsMargins(0, 0, 0, inset);
     m_roomActions->setDocked(m_docked);
+    m_returnBar->setDocked(m_docked);
     fitBrowseActions();
 }
 
@@ -8077,15 +8100,11 @@ void RollbackLobbyDialog::refreshStartButton()
     const QString dropTip = iAmHost ? tr("Stop the match for everyone in the room.")
                                     : tr("Drop out of the match. Other players keep playing.");
     m_dropBtn->setToolTip(dropTip);
-    m_ticketDrop->setToolTip(dropTip);
+    m_browseDropBtn->setToolTip(dropTip);
     // Lag stats stay up after the match, for a look back at what happened.
     m_lagStatsBtn->setVisible(live || (m_currentRoomId != 0 && m_lagStatsRoomId == m_currentRoomId));
     labelLeaveRoomButton(m_leaveBtn, iAmHost && m_currentRoomId != 0, inGame);
-    labelLeaveRoomButton(m_ticketLeave, iAmHost && m_currentRoomId != 0, inGame);
-    auto* close = m_roomWindow->closeButton();
-    close->setVisible(!live);
-    close->setToolTip(m_leaveBtn->text());
-    close->setAccessibleName(m_leaveBtn->text());
+    labelLeaveRoomButton(m_browseLeaveBtn, iAmHost && m_currentRoomId != 0, inGame);
 
     const Tokens& t = LobbyTheme::tokens();
     const auto showWhy = [&](const QString& icon, const QColor& ink, const QColor& fill,

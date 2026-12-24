@@ -66,7 +66,6 @@ public:
     QWidget* header() const { return m_header; }
     QHBoxLayout* titleLeft() const { return m_titleLeft; }
     QHBoxLayout* titleRight() const { return m_titleRight; }
-    IconButton* closeButton() const { return m_close; }
     // Where the room goes in the lobby: over the room lists or a panel of its
     // own (RollbackLobbyDialog's menu, from this button).
     IconButton* placeButton() const { return m_place; }
@@ -104,12 +103,10 @@ public:
     void setDocked(bool docked);
     bool isPoppedOut() const { return m_poppedOut; }
     void setPoppedOut(bool poppedOut);
-    // In a panel of its own beside the room lists: no Back to lobby button,
-    // as there's nothing it covers.
+    // Reflect whether the room is shown alongside the room lists.
     void setApart(bool apart);
 
 signals:
-    void backToLobbyRequested();
     void popOutRequested(bool out);
     void widthClassChanged();
     // The player dragged the divider between the chat and the body.
@@ -149,14 +146,11 @@ private:
     QHBoxLayout* m_titleLeft = nullptr;
     QHBoxLayout* m_titleRight = nullptr;
     IconButton* m_popOut = nullptr;
-    IconButton* m_close = nullptr;
-    IconButton* m_minimize = nullptr;
     IconButton* m_place = nullptr;
     QVBoxLayout* m_root = nullptr;
     QWidget* m_footer = nullptr;
     bool m_docked = false;
     bool m_poppedOut = false;
-    bool m_apart = false;
     bool m_fitQueued = false;
     bool m_list = false;
     bool m_narrow = false;
@@ -186,7 +180,7 @@ private:
     QVBoxLayout* m_layout = nullptr;
 };
 
-// A panel that drops down from a button, inside its parent. It closes on a
+// A panel that opens next to a button, inside its parent. It closes on a
 // click anywhere else (not counting the popups its own controls open, or a
 // dialog they open), on Escape, or when the button is pressed again. What
 // it holds goes in body(); it scrolls when the parent is too short for it.
@@ -197,12 +191,8 @@ class DropPanel : public QFrame
 public:
     explicit DropPanel(QWidget* parent = nullptr);
     QWidget* body() const { return m_body; }
-    // Opens right-aligned under anchor, or closes if it's open. Opened from
-    // the keyboard, the focus goes into it, and back to anchor when it closes.
-    void toggleBelow(QWidget* anchor);
-    // Another widget that opens and closes it (toggleBelow): a press on it
-    // isn't one outside.
-    void addTrigger(QWidget* trigger);
+    // Each trigger opens the panel at its own position or closes it again.
+    void addTrigger(QAbstractButton* trigger);
 
 signals:
     void opened();
@@ -217,7 +207,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
 
 private:
-    // Its size for what it holds and the room under the anchor, and where.
+    void toggle(QWidget* anchor);
     void place();
     bool isTrigger(QWidget* widget) const;
 

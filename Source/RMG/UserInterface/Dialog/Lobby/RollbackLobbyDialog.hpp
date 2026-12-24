@@ -1014,10 +1014,19 @@ private:
     QWidget*     m_stage      = nullptr;
     LobbyCard*   m_browsePage = nullptr;
     RoomActionBar* m_roomActions = nullptr;
+    RoomActionBar* m_returnBar = nullptr;
+    LobbyButton* m_returnRoomBtn = nullptr;
+    LobbyButton* m_browseLeaveBtn = nullptr;
+    LobbyButton* m_browseDropBtn = nullptr;
     QWidget*     m_roomCommands = nullptr;
+    LobbyButton* m_roomSettingsButton = nullptr;
     void applyRoomPanelStyle();
     void fitRoomActions();
-    // The room's chat, in the room beside its seats (PanelLayout decides
+    int m_roomNavWidth = 0;
+    int m_roomIconWidth = 0;
+    void fitRoomNavigation(LobbyButton* button, int available);
+    void fitReturnBar();
+    // The room's chat, in the room below its seats (PanelLayout decides
     // where): its card, put there or taken out by PanelLayout's rebuild.
     QPointer<QWidget> m_roomChatHosted;
     void hostRoomChat(QWidget* card, int side);
@@ -1072,14 +1081,12 @@ private:
     QLabel*         m_ticketCaptions[2] = {};
     LobbyButton*    m_ticketAction = nullptr;
     LobbyButton*    m_browseRoomsBtn = nullptr;
-    LobbyButton*    m_ticketLeave  = nullptr;
-    LobbyButton*    m_ticketDrop   = nullptr;
 
     // The room window's title bar
     GameBadge*   m_roomBadge     = nullptr;   // the room's game
     ElidedLabel* m_roomTitle     = nullptr;   // room and game names, with room details in the tooltip
     RoomSummary* m_roomSummary   = nullptr;   // the rules that are on, under the name
-    IconButton*  m_roomSettingsButton = nullptr;
+
     // Game settings, the session's switches, prediction, seats and join limits.
     DropPanel*   m_roomSettingsPanel  = nullptr;
 
