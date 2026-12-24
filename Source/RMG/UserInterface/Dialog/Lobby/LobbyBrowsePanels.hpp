@@ -126,7 +126,7 @@ public:
     void setOffline(bool offline);
     // Ticks the durations. The room list only refreshes on events.
     void updateDurations();
-    // One line a match, and no featured one; a click opens a row as it is now.
+    // Compact rows without a featured match. The chevron opens the full row.
     void setMinimal(bool minimal);
 
 signals:
@@ -185,7 +185,7 @@ private:
 
 class RoomRow;
 
-// The open rooms, one three-line row each.
+// The open rooms, in full or compact rows.
 class RoomsColumn : public LobbyCard
 {
     Q_OBJECT
@@ -196,7 +196,7 @@ public:
     void setRooms(const QList<RoomRowView>& rooms);
     void setThisGameAvailable(bool available);
     void setOffline(bool offline);
-    // One line a room; a click opens a row as it is now.
+    // All compact rows wrap together. The chevron opens one full row.
     void setMinimal(bool minimal);
 
 signals:
