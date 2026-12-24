@@ -3303,8 +3303,16 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>グローバル</translation>
         </message>
         <message>
-            <source>Move room chat</source>
-            <translation>ルームチャットを移動</translation>
+            <source>Global Chat</source>
+            <translation>グローバルチャット</translation>
+        </message>
+        <message>
+            <source>Room Chat</source>
+            <translation>ルームチャット</translation>
+        </message>
+        <message>
+            <source>Return chat to the room</source>
+            <translation>チャットをルームに戻す</translation>
         </message>
         <message>
             <source>Left of the seats</source>
@@ -3423,8 +3431,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>対戦進行中です。ルームに参加すると、ホストがあなたをゲームに追加できます。</translation>
         </message>
         <message>
-            <source>A match is in progress. The host can add you to the game; it starts on its own when they do.</source>
-            <translation>対戦が進行中です。ホストがあなたをゲームに追加できます。追加されると自動的に始まります。</translation>
+            <source>A match is in progress. Waiting for the host to add you to the game.</source>
+            <translation>対戦が進行中です。ホストがあなたをゲームに追加するのを待っています。</translation>
         </message>
         <message>
             <source>%1 is waiting to join. Click Add to Game on their seat to bring them in.</source>
@@ -5147,6 +5155,12 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>通知</translation>
         </message>
         <message>
+            <source>Sound and taskbar alerts for DMs, mentions, challenges and room joins.
+When off, challenges and invites appear only in history. In-game chat stays visible.</source>
+            <translation>DM、メンション、対戦申し込み、入室を音とタスクバーで通知します。
+オフにすると対戦申し込みと招待は履歴にのみ表示されます。ゲーム内チャットは引き続き表示されます。</translation>
+        </message>
+        <message>
             <source>Ignored players…</source>
             <translation>無視中のプレイヤー…</translation>
         </message>
@@ -5507,6 +5521,17 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <message>
             <source>Cancel</source>
             <translation>キャンセル</translation>
+        </message>
+    </context>
+    <context>
+        <name>UserInterface::Dialog::FrameStepper</name>
+        <message>
+            <source>%1 Frame</source>
+            <translation>%1フレーム</translation>
+        </message>
+        <message>
+            <source>%1 Frames</source>
+            <translation>%1フレーム</translation>
         </message>
     </context>
     <context>
@@ -6807,6 +6832,10 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
         <translation>Wi-Fiのプレイヤーは参加できません。</translation>
     </message>
     <message>
+        <source>Settings</source>
+        <translation>設定</translation>
+    </message>
+    <message>
         <source>Room settings</source>
         <translation>ルーム設定</translation>
     </message>
@@ -7598,8 +7627,8 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>名前を付けて保存</translation>
         </message>
         <message>
-            <source>A name, like Friday rules</source>
-            <translation>名前（例: 金曜ルール）</translation>
+            <source>Ruleset name</source>
+            <translation>ルールセット名</translation>
         </message>
         <message>
             <source>Name for these settings</source>
@@ -8723,9 +8752,9 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>%1の入力遅延を共有します。このPCのプレイヤー全員で同じ値です。</translation>
         </message>
         <message>
-            <source>Spectators</source>
-            <comment>room summary: spectators are allowed</comment>
-            <translation>観戦可</translation>
+            <source>No spectators</source>
+            <comment>room summary: spectators are disabled</comment>
+            <translation>観戦不可</translation>
         </message>
         <message>
             <source>Late joins</source>
@@ -8738,17 +8767,13 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>セーブ同期</translation>
         </message>
         <message>
-            <source>Your replay saved</source>
-            <comment>room summary: this player saves a replay file</comment>
-            <translation>リプレイを保存</translation>
+            <source>No replay</source>
+            <comment>room summary: this player is not saving a replay</comment>
+            <translation>リプレイ保存なし</translation>
         </message>
     </context>
     <context>
         <name>UserInterface::Dialog::RoomWindow</name>
-        <message>
-            <source>Back to lobby</source>
-            <translation>ロビーに戻る</translation>
-        </message>
         <message>
             <source>Put room back in the lobby window</source>
             <translation>ルームをロビーのウィンドウに戻す</translation>
@@ -8762,8 +8787,12 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>ルームを別ウィンドウに</translation>
         </message>
         <message>
-            <source>Move room</source>
-            <translation>ルームを移動</translation>
+            <source>Show room alongside the room lists</source>
+            <translation>ルーム一覧と並べて表示</translation>
+        </message>
+        <message>
+            <source>Hide room lists while in a room</source>
+            <translation>ルーム参加中はルーム一覧を非表示</translation>
         </message>
     </context>
     <context>
