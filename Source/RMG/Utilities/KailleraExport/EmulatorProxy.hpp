@@ -276,6 +276,7 @@ struct EmulatorConfig
     std::string corePath;
     std::string configDir;
     std::string dataDir;
+    std::string cacheDir;
     std::string gfxPluginPath;
     std::string rspPluginPath;
     std::string inputPluginPath;
@@ -338,6 +339,7 @@ private:
     using CoreDetachPluginFn = m64p_error (*)(m64p_plugin_type);
     using CoreOverrideVidExtFn = m64p_error (*)(m64p_video_extension_functions*);
     using ConfigOpenSectionFn = m64p_error (*)(const char*, m64p_handle*);
+    using ConfigOverrideUserPathsFn = m64p_error (*)(const char*, const char*);
     using ConfigSetParameterFn = m64p_error (*)(m64p_handle, const char*, m64p_type, const void*);
     using SetPifSyncCallbackFn = void (*)(pif_sync_callback_t);
     using ReadScreen2Fn = void (*)(void* dest, int* width, int* height, int front);
@@ -348,6 +350,7 @@ private:
     CoreDetachPluginFn m_CoreDetachPlugin = nullptr;
     CoreOverrideVidExtFn m_CoreOverrideVidExt = nullptr;
     ConfigOpenSectionFn m_ConfigOpenSection = nullptr;
+    ConfigOverrideUserPathsFn m_ConfigOverrideUserPaths = nullptr;
     ConfigSetParameterFn m_ConfigSetParameter = nullptr;
     SetPifSyncCallbackFn m_SetPifCallback = nullptr;
     ReadScreen2Fn m_ReadScreen2 = nullptr;

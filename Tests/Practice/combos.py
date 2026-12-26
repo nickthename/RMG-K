@@ -72,6 +72,9 @@ class Check:
                               cwd=self.exe.parent, env=self.env, text=True, capture_output=True, timeout=240)
         if proc.returncode:
             raise RuntimeError(proc.stderr[-1500:])
+        # A replay worker must use its temporary data directory and the
+        # RMG cache, even when Mupen's default home is writable.
+        assert not (self.folder / "mupen64plus").exists()
         self.batches = [int(row.split()[1]) for row in proc.stderr.splitlines() if row.startswith("LABREADY ")]
         return proc.stdout.splitlines()
 

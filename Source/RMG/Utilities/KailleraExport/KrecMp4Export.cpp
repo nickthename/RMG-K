@@ -359,6 +359,7 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     emulatorConfig.corePath = corePath.string();
     emulatorConfig.configDir = temporaryConfigDirectory.path().toStdString();
     emulatorConfig.dataDir = dataDirectory.string();
+    emulatorConfig.cacheDir = (CoreGetUserCacheDirectory() / "Replay" / "").string();
     if (options.search.isEmpty()) emulatorConfig.gfxPluginPath = gfxPluginPath.string();
     emulatorConfig.rspPluginPath = rspPluginPath.string();
     emulatorConfig.inputPluginPath = inputPluginPath.string();

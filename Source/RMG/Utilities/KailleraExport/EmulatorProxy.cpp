@@ -92,6 +92,7 @@ bool EmulatorProxy::loadCore(const std::string& path)
     RESOLVE(coreDoCommand, CoreDoCommandFn, "CoreDoCommand");
     RESOLVE(m_CoreOverrideVidExt, CoreOverrideVidExtFn, "CoreOverrideVidExt");
     RESOLVE(m_ConfigOpenSection, ConfigOpenSectionFn, "ConfigOpenSection");
+    RESOLVE(m_ConfigOverrideUserPaths, ConfigOverrideUserPathsFn, "ConfigOverrideUserPaths");
     RESOLVE(m_ConfigSetParameter, ConfigSetParameterFn, "ConfigSetParameter");
 
 #undef RESOLVE
@@ -350,6 +351,16 @@ bool EmulatorProxy::init(const EmulatorConfig& config)
     if (startupResult != M64ERR_SUCCESS)
     {
         writeLog(M64MSG_ERROR, "CoreStartup failed with error %d", startupResult);
+        return false;
+    }
+
+    // The standalone worker doesn't run RMG's usual path setup. Keep its
+    // save directory with the temporary config and share only the shader
+    // cache. GLideN64 expects non-null paths even on a read-only home.
+    const auto userData = config.configDir + "/";
+    if (m_ConfigOverrideUserPaths(userData.c_str(), config.cacheDir.c_str()) != M64ERR_SUCCESS)
+    {
+        writeLog(M64MSG_ERROR, "Could not set the replay worker's data and cache paths");
         return false;
     }
 
