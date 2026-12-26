@@ -276,7 +276,8 @@ private slots:
                            const QList<LobbyClient::LobbyMatchPeer>& peers);
     void onMatchAdmitStep(quint64 matchId, quint64 admitId, quint64 fromUserId, const QString& step,
                           int frame, bool ok, const QString& reason);
-    void onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw);
+    void onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step, const QByteArray& raw,
+                          const QByteArray& zlib);
     void onMatchAdmitFailed(quint64 matchId, quint64 userId, const QString& reason);
     void onMatchReseatBegin(quint64 matchId, quint64 admitId, int epoch, int seats, quint64 hostId,
                             int slotA, int slotB, const QList<LobbyClient::LobbyMatchPeer>& peers);
@@ -755,6 +756,13 @@ private:
     void onSaveDataTick();
     // Match over: take the last agreed save and offer to keep it.
     void finishMatchSave();
+    // Host, between matches: Keep updated is on for a file that holds where
+    // the last match left off, so the next match starts from that file, as
+    // if it had been picked with "Keep this save file updated".
+    void followKeptFile();
+    // Host: Keep updated changed for the picked file, so the pick and the next
+    // room made for the game say the same.
+    void rememberKeepUpdated();
     void saveMatchSaveAs();
     bool writeMatchSave(const QString& file, QString* error = nullptr);
 
@@ -807,8 +815,8 @@ private:
     // for when it doesn't). label: what the room shows for it.
     CoreNetplaySaveData hostStartingSave(QString* label = nullptr) const;
     // Host: tells the room again when what it shows isn't what the next match
-    // starts from: game settings or seats changed whether it needs a blank
-    // save, or a match moved the pick on.
+    // starts from, by its bytes or its name: game settings or seats changed
+    // whether it needs a blank save, or a match moved the pick on.
     void syncHostSaveChoice();
     // An option's name in this client's language when its own pack for the
     // game knows the id, else the host's label. Tips add the pack's description.
@@ -885,8 +893,13 @@ private:
     void placeRosterPopover(bool opening = false);
     void onLocalPlayerFailed(const QString& name, const QString& reason);
     void onQuickMatchRefused(const QString& reason);
-    void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId, unsigned mask) const;
+    void fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const;
+    int nextFreeController() const;
+    // The editor's list again, on that controller, or the next free one (-1).
     void refreshRosterController(int current);
+    QSet<int> localControllersInUse(quint64 exceptUserId) const;
+    // Under the editor's controller: what it reads, or why it can't play.
+    void showRosterControllerNote();
     QString nextRememberedLocalName() const;
     void warnAboutLocalControllers();
     QWidget*     m_rosterBox      = nullptr;
@@ -894,8 +907,8 @@ private:
     QWidget*     m_rosterEditor   = nullptr;
     QLineEdit*   m_rosterName     = nullptr;
     QComboBox*   m_rosterController = nullptr;
-    QPushButton* m_rosterConfirm = nullptr;
     QToolButton* m_rosterControllerSettings = nullptr;
+    QLabel*      m_rosterControllerNote = nullptr;
     QLabel*      m_rosterError    = nullptr;
     QPushButton* m_rosterAdd      = nullptr;
     QString      m_rosterSubmittedName; // sent to the server, not answered yet
@@ -1113,13 +1126,10 @@ private:
     // Per-player local toggle: when checked, this client writes a .krec of the
     // match (the player who checks it records, same as the p2p/kaillera lobbies).
     // Drives the shared n02_kaillera_recording_enabled flag; not synced to the room.
+    // A late joiner's replay starts from the frame they join.
     QCheckBox* m_recordCheck  = nullptr;
-    // The player's own choice. While they wait to join a running game, the
-    // switch shows off and this keeps what to restore.
-    bool          m_recordLocallyChoice = false;
 
-    // Host-only room option: the next match can take players mid-game. Those
-    // who join it mid-game don't record it (see updateRecordingControls).
+    // Host-only room option: the next match can take players mid-game.
     // Hidden on servers without the option.
     QCheckBox* m_lateJoinCheck = nullptr;
 
@@ -1320,7 +1330,11 @@ private:
         QString password;
     };
     RoomSwitch m_roomSwitch;
+    // Gives up a switch whose ROOM_LEAVE gets no answer, or whose game doesn't
+    // close: every other join waits for it.
+    QTimer* m_roomSwitchTimeout = nullptr;
     void finishRoomSwitch();
+    void onRoomSwitchTimeout();
     void tryJoinRoom(quint64 roomId, const std::optional<QString>& password);
 
     // A join waiting on its ping check: the room takes players within a ping,
@@ -1461,6 +1475,7 @@ private:
     QStringList m_roomSaveDataKinds;
     int m_roomSaveDataBytes = 0;
     QString m_roomSaveDataHash;
+    QString m_sentSaveDataLabel;       // host: the name last sent for it
     // Seated members whose client can play with save data.
     QSet<quint64> m_saveDataCapableUsers;
     // Host: what the next match starts from.
@@ -1482,6 +1497,9 @@ private:
     bool m_matchSaveActive = false;    // a match with save data is running
     bool m_matchSaveChanged = false;   // the game wrote it this match
     qint64 m_matchSaveChangedMs = 0;
+    // That match started from the host's current pick: not from a blank save
+    // the game settings needed, and nothing else was picked since.
+    bool m_matchSaveFromPick = false;
     QString m_keepCopyFile;            // the Save As file kept updated
     bool m_keepCopyEnabled = false;
     bool m_keepCopyFromPick = false;   // the file is the starting save the host picked
@@ -1490,6 +1508,8 @@ private:
     // progress would be replaced with a fresh start's (the next match on the
     // host's pick again, or on a blank save for the game settings).
     std::optional<CoreNetplaySaveData> m_keepCopyHolds;
+    // It holds a save of that match, or the one the match started from.
+    bool m_keepCopyOfMatch = false;
     bool m_keepCopyThisMatch = false;
     qint64 m_keepCopyWrittenMs = 0;
     QTimer* m_saveDataTimer = nullptr;

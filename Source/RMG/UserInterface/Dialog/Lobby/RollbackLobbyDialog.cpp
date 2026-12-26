@@ -30,20 +30,20 @@
 #include "UserInterface/StreamViewer/StreamViewerHost.hpp"
 #include "UserInterface/AppTheme.hpp"
 #include "StageListDialog.hpp"
+#include "UserInterface/Dialog/UnifiedInputDialog.hpp"
 #include "UserInterface/Widget/RomBrowser/RomLibrary.hpp"
 
 #include <RMG-Core/Callback.hpp>
+#include <RMG-Core/Cheats.hpp>
 #include <RMG-Core/Emulation.hpp>
 #include <RMG-Core/Volume.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Error.hpp>
 #include <RMG-Core/Settings.hpp>
 #include <RMG-Core/Plugins.hpp>
-#include <RMG-Input-GCA/ControllerPorts.hpp>
-#include <RMG-Input/DeviceIdentity.hpp>
-#include <RMG-Input/common.hpp>
 #include <RMG-Core/Kaillera.hpp>
 #include <RMG-Core/NetplaySave.hpp>
+#include <RMG-Core/NetplayControllers.hpp>
 #include <RMG-Core/GameOptions.hpp>
 #include <RMG-Core/GameFixes.hpp>
 #include <RMG-Core/Version.hpp>
@@ -112,7 +112,9 @@
 #include <QFontMetrics>
 #include <QLocale>
 #include <QMenu>
+#include <QElapsedTimer>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -1871,11 +1873,9 @@ void RollbackLobbyDialog::buildInRoomView()
     m_recordCheck = makeRuleBox(tr("Save replay"), "RecordBox");
     const bool recordingDefault = CoreGetKailleraEffectiveRecordingDefault();
     n02_kaillera_recording_enabled = recordingDefault;
-    m_recordLocallyChoice = recordingDefault;
     m_recordCheck->setChecked(recordingDefault);
     connect(m_recordCheck, &QCheckBox::toggled, this, [this](bool checked) {
         refreshRoomSummary();
-        m_recordLocallyChoice = checked;
         n02_kaillera_recording_enabled = checked;
     });
     panelLay->addWidget(m_recordCheck);
@@ -1918,7 +1918,10 @@ void RollbackLobbyDialog::buildInRoomView()
         // While the game settings need a blank save there's nothing to pick
         // yet: the room starts on a blank one, and Change... picks once they don't.
         if (checked && !m_hostSaveChoice && !blankSaveGameOptions().isEmpty())
+        {
             m_hostSaveChoice = StartingSaveDialog::pickAgain(QStringLiteral("blank"), QString(), false, QString(), QString());
+            m_matchSaveFromPick = false;
+        }
         if (checked && !m_hostSaveChoice && !pickStartingSave())
         {
             m_suppressSettingsSignal = true;
@@ -2117,6 +2120,7 @@ void RollbackLobbyDialog::buildInRoomView()
                 m_keepCopyFile = dialog.filePath();
                 m_keepCopyFromPick = false;
                 m_keepCopyHolds.reset();
+                m_keepCopyOfMatch = false;
                 m_keepCopyEnabled = true;
                 // The match may have started while the dialog was open.
                 if (m_matchSaveActive && writeMatchSave(m_keepCopyFile))
@@ -2133,11 +2137,20 @@ void RollbackLobbyDialog::buildInRoomView()
         else
         {
             m_keepCopyEnabled = checked;
-            if (checked && m_matchSave)
+            // A file the last (or running) match has no part in keeps what
+            // it holds: the save the host picked since, or the progress from
+            // before a match the game settings started blank. Only Save As
+            // writes over it.
+            const bool matchGoesInFile = m_matchSaveFromPick || m_keepCopyOfMatch || !m_keepCopyHolds;
+            if (checked && m_matchSave && matchGoesInFile)
                 writeMatchSave(m_keepCopyFile);
             // Turned on during the match: this match's saves go to the file.
             if (m_matchSaveActive)
-                m_keepCopyThisMatch = checked;
+                m_keepCopyThisMatch = checked && matchGoesInFile;
+            rememberKeepUpdated();
+            // Between matches: the host's next match starts from it.
+            if (checked)
+                followKeptFile();
         }
         updateSaveDataControls();
     });
@@ -5786,7 +5799,6 @@ void RollbackLobbyDialog::enterRoom(quint64 roomId, const QString& greetingChatL
     CoreRefreshKailleraRecordingStorageStatus();
     const bool recordingDefault = CoreGetKailleraEffectiveRecordingDefault();
     n02_kaillera_recording_enabled = recordingDefault;
-    m_recordLocallyChoice = recordingDefault;
     m_roomHasLateJoinOption = false;
     m_roomLateJoinEnabled = false;
     if (m_recordCheck)
@@ -5885,6 +5897,16 @@ void RollbackLobbyDialog::finishRoomSwitch()
         return;
     const auto next = std::exchange(m_roomSwitch, RoomSwitch{});
     tryJoinRoom(next.roomId, next.password);
+}
+
+void RollbackLobbyDialog::onRoomSwitchTimeout()
+{
+    if (m_roomSwitch.roomId == 0)
+        return;
+    m_roomSwitch = {};
+    QMessageBox::warning(this, tr("Couldn't join room"), m_currentRoomId != 0
+        ? tr("The lobby didn't answer when you left your room. Try again.")
+        : tr("Your game took too long to close. Try joining again once it has."));
 }
 
 void RollbackLobbyDialog::tryJoinRoom(quint64 roomId, const std::optional<QString>& suppliedPassword)
@@ -6018,6 +6040,14 @@ void RollbackLobbyDialog::tryJoinRoom(quint64 roomId, const std::optional<QStrin
             return;
         }
         m_roomSwitch = {roomId, password};
+        if (!m_roomSwitchTimeout)
+        {
+            m_roomSwitchTimeout = new QTimer(this);
+            m_roomSwitchTimeout->setSingleShot(true);
+            m_roomSwitchTimeout->setInterval(10'000); // as long as a match start waits for a game to close
+            connect(m_roomSwitchTimeout, &QTimer::timeout, this, &RollbackLobbyDialog::onRoomSwitchTimeout);
+        }
+        m_roomSwitchTimeout->start();
         onLeaveRoomClicked();
         return;
     }
@@ -6682,7 +6712,7 @@ void RollbackLobbyDialog::onRoomStateChanged(const QJsonObject& roomState)
             m_announcedWaitingSelf = false;
         }
         m_outOfMatchUsers = outOfMatch;
-        // Joining mid-game means no replay of this one.
+        // Waiting outside the game unlocks Save replay (and joining locks it).
         updateRecordingControls();
     }
 
@@ -6771,6 +6801,8 @@ void RollbackLobbyDialog::restoreRoomChoices()
                                                          romFile, m_currentRoomMd5);
         if (m_hostSaveChoice)
         {
+            m_matchSaveFromPick = false;
+            m_keepCopyOfMatch = false;
             if (m_hostSaveChoice->KeepFileUpdated)
             {
                 m_keepCopyFile = m_hostSaveChoice->File;
@@ -6806,24 +6838,14 @@ void RollbackLobbyDialog::updateRecordingControls()
     const bool iAmHost = m_client && m_currentRoomId != 0 &&
         m_currentRoomHostId == m_client->selfUserId();
     const bool editable = m_currentRoomState == "waiting" && !matchTransportInProgress();
+    // A player waiting outside a running game still picks for their own
+    // replay: if they're added, it starts from the frame they join.
+    const bool waitingOutsideGame = m_client && m_currentRoomState == QLatin1String("in_game") &&
+        m_outOfMatchUsers.contains(m_client->selfUserId()) && !matchTransportInProgress();
+    const bool recordEditable = editable || waitingOutsideGame;
 
-    // Everyone in the room when a game starts can record it. A player who joins
-    // mid-game can't: their replay would start part way through, with nothing
-    // to start from. The box shows off for them meanwhile and goes back to
-    // their own choice afterwards.
-    const bool joiningMidGame = m_client && m_outOfMatchUsers.contains(m_client->selfUserId()) &&
-        m_currentRoomState == QLatin1String("in_game") && !matchTransportInProgress();
-    {
-        const QSignalBlocker blocker(m_recordCheck);
-        m_recordCheck->setChecked(!joiningMidGame && m_recordLocallyChoice);
-    }
-    m_recordCheck->setEnabled(editable);
-    if (joiningMidGame)
-    {
-        m_recordCheck->setToolTip(
-            tr("You joined while a game is running, so you won't get a replay of this one."));
-    }
-    else if (!editable)
+    m_recordCheck->setEnabled(recordEditable);
+    if (!recordEditable)
     {
         m_recordCheck->setToolTip(
             tr("Recording can't be changed during a match."));
@@ -7094,11 +7116,13 @@ void RollbackLobbyDialog::updateSaveDataControls()
         if (unsavedChange)
             parts << unsavedHtml;
         // What the next match starts from, as the pick says: only where the
-        // last match left off and a kept file carry on.
+        // last match left off and a kept file carry on, and the file only when
+        // it holds that match: not one picked since.
         if (iAmHost && m_hostSaveChoice && m_roomSaveDataEnabled)
         {
             const bool carriesOn = m_hostSaveChoice->FromLastMatch ||
-                (m_hostSaveChoice->KeepFileUpdated && m_keepCopyEnabled && m_keepCopyFromPick);
+                (m_hostSaveChoice->KeepFileUpdated && m_keepCopyEnabled && m_keepCopyFromPick &&
+                 m_keepCopyHolds && *m_keepCopyHolds == *m_matchSave);
             parts << (locked ? lockedText
                       : carriesOn ? tr("the next match continues from it")
                                   : tr("the next match starts from %1 again").arg(label.toHtmlEscaped()));
@@ -7125,8 +7149,8 @@ void RollbackLobbyDialog::updateSaveDataControls()
         else if (keepArmed)
             parts << tr("kept in %1 from the start of the match").arg(name);
         else
-            parts << (m_keepCopyWrittenMs > 0 ? tr("kept in %1 (%2)").arg(name, ago(m_keepCopyWrittenMs))
-                                              : tr("kept in %1").arg(name));
+            parts << (m_keepCopyWrittenMs > 0 && m_keepCopyOfMatch ? tr("kept in %1 (%2)").arg(name, ago(m_keepCopyWrittenMs))
+                                                                   : tr("kept in %1").arg(name));
     }
     m_saveDataNote->setText(parts.join(QStringLiteral(" · ")));
 
@@ -7180,6 +7204,9 @@ bool RollbackLobbyDialog::pickStartingSave()
         return false;
 
     m_hostSaveChoice = dialog.choice();
+    // The last match has no part in a save picked after it.
+    if (!m_hostSaveChoice->FromLastMatch)
+        m_matchSaveFromPick = false;
     // The next room made for the game starts from the same pick, read again.
     // It has no last match, so picking that one leaves the earlier pick
     // remembered. Continue was a switch of its own before; it's dropped.
@@ -7199,6 +7226,7 @@ bool RollbackLobbyDialog::pickStartingSave()
         m_keepCopyEnabled = true;
         m_keepCopyFromPick = true;
         m_keepCopyHolds = m_hostSaveChoice->Data;
+        m_keepCopyOfMatch = false;
     }
     else if (m_keepCopyFromPick && !m_hostSaveChoice->FromLastMatch)
     {
@@ -7208,6 +7236,7 @@ bool RollbackLobbyDialog::pickStartingSave()
         m_keepCopyEnabled = false;
         m_keepCopyFromPick = false;
         m_keepCopyHolds.reset();
+        m_keepCopyOfMatch = false;
     }
     updateSaveDataControls();
     return true;
@@ -7233,6 +7262,7 @@ void RollbackLobbyDialog::publishHostSaveChoice()
     QString label;
     const CoreNetplaySaveData data = hostStartingSave(&label);
     m_client->updateRoomSaveData(true, label, netplaySaveKindLabels(data), int(data.TotalBytes()), netplaySaveHash(data));
+    m_sentSaveDataLabel = label;
 }
 
 void RollbackLobbyDialog::syncHostSaveChoice()
@@ -7242,7 +7272,10 @@ void RollbackLobbyDialog::syncHostSaveChoice()
     const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
     if (!iAmHost || m_currentRoomState != QLatin1String("waiting") || !m_roomSaveDataEnabled || !m_hostSaveChoice)
         return;
-    if (netplaySaveHash(hostStartingSave()) != m_roomSaveDataHash)
+    // The name can change without the bytes: a match that didn't save, kept in
+    // a new file. It's checked against the one sent, as the server may shorten it.
+    QString label;
+    if (netplaySaveHash(hostStartingSave(&label)) != m_roomSaveDataHash || label != m_sentSaveDataLabel)
         publishHostSaveChoice();
 }
 
@@ -7260,6 +7293,14 @@ void RollbackLobbyDialog::beginMatchSave()
     m_matchSaveChanged = false;
     m_matchSaveChangedMs = 0;
     m_keepCopyWrittenMs = 0;
+    m_keepCopyOfMatch = false;
+    // Game settings that need a blank save start the match from one, not from
+    // the pick. Read from the match itself: the room's settings may already be
+    // the next match's when this client joins late.
+    QStringList matchOptions;
+    for (const CoreNetplayGameOption& option : CoreGetNetplayGameOptions().Options)
+        matchOptions << QString::fromStdString(option.Id);
+    m_matchSaveFromPick = GameSettingsCatalog::forRom(m_currentRoomMd5).blankSaveOptions(matchOptions).isEmpty();
     // A file picked before the first match holds nothing yet: it starts with
     // this match's save.
     if (m_keepCopyEnabled && !m_keepCopyFile.isEmpty() && !m_keepCopyHolds)
@@ -7276,6 +7317,7 @@ void RollbackLobbyDialog::beginMatchSave()
     // there too.
     m_keepCopyThisMatch = m_keepCopyEnabled && !m_keepCopyFile.isEmpty() && m_keepCopyHolds &&
         *m_keepCopyHolds == *m_matchSave;
+    m_keepCopyOfMatch = m_keepCopyOfMatch || m_keepCopyThisMatch;
     if (m_keepCopyEnabled && !m_keepCopyThisMatch)
         CoreAddCallbackMessage(CoreDebugMessageType::Info,
             "Save data: this match didn't start from the kept file's save, so it isn't written to it");
@@ -7338,20 +7380,70 @@ void RollbackLobbyDialog::finishMatchSave()
     // Only two picks move on with the match: where the last match left off,
     // and a kept file this match wrote to. Every other pick starts the next
     // match from the same save again.
-    if (iAmHost && m_hostSaveChoice && m_matchSave && m_roomSaveDataEnabled)
+    if (iAmHost && m_hostSaveChoice && m_matchSave && m_roomSaveDataEnabled && m_hostSaveChoice->FromLastMatch)
     {
-        const bool fileMovedOn = m_hostSaveChoice->KeepFileUpdated && kept && m_keepCopyFromPick &&
-            m_keepCopyFile == m_hostSaveChoice->File;
-        if (m_hostSaveChoice->FromLastMatch || fileMovedOn)
-        {
-            m_hostSaveChoice->Data = *m_matchSave;
-            // The room may already be waiting again (our game can close after
-            // the server's ROOM_STATE says so); otherwise that ROOM_STATE syncs it.
-            syncHostSaveChoice();
-        }
+        m_hostSaveChoice->Data = *m_matchSave;
+        // The room may already be waiting again (our game can close after
+        // the server's ROOM_STATE says so); otherwise that ROOM_STATE syncs it.
+        syncHostSaveChoice();
     }
+    // And the file Keep updated wrote to, however it was chosen: picked with
+    // its keep box, Save As, or the switch.
     m_keepCopyThisMatch = false;
+    followKeptFile();
     updateSaveDataControls();
+}
+
+void RollbackLobbyDialog::followKeptFile()
+{
+    const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
+    // The file has to hold the save as the last match left it: one picked
+    // before any match holds nothing yet, and one a later match didn't start
+    // from was left behind. Where the last match left off already carries on.
+    // Game settings that need a blank save now don't matter: the pick moves on
+    // for when they're off (hostStartingSave).
+    if (!iAmHost || !m_hostSaveChoice || !m_roomSaveDataEnabled || m_matchSaveActive ||
+        m_hostSaveChoice->FromLastMatch ||
+        !m_keepCopyEnabled || m_keepCopyFile.isEmpty() || !m_matchSave || !m_keepCopyHolds ||
+        !(*m_keepCopyHolds == *m_matchSave))
+        return;
+
+    const bool sameFile = m_hostSaveChoice->Source == QLatin1String("file") &&
+        QFileInfo(m_hostSaveChoice->File) == QFileInfo(m_keepCopyFile);
+    // A match that didn't start from the pick doesn't replace it, unless Save
+    // As put that match in the picked file itself.
+    if (!m_matchSaveFromPick && !sameFile)
+        return;
+    const bool wasKept = sameFile && m_hostSaveChoice->KeepFileUpdated;
+    m_hostSaveChoice->Data = *m_matchSave;
+    if (!sameFile)
+    {
+        // Its name, as writeMatchSave put it in the file.
+        m_hostSaveChoice->Label = QFileInfo(m_keepCopyFile).completeBaseName();
+        m_hostSaveChoice->File = m_keepCopyFile;
+        m_hostSaveChoice->Source = QStringLiteral("file");
+    }
+    m_hostSaveChoice->KeepFileUpdated = true;
+    m_keepCopyFromPick = true;
+    if (!wasKept)
+    {
+        // The next room made for the game goes on in the file too.
+        rememberRoomChoices({ { QStringLiteral("SaveSource"), m_hostSaveChoice->Source },
+                              { QStringLiteral("SaveFile"), m_hostSaveChoice->File },
+                              { QStringLiteral("SaveKeepFile"), true } });
+    }
+    // The room may already be waiting again, or its next ROOM_STATE syncs it.
+    syncHostSaveChoice();
+}
+
+void RollbackLobbyDialog::rememberKeepUpdated()
+{
+    const bool iAmHost = m_client && m_currentRoomId != 0 && m_currentRoomHostId == m_client->selfUserId();
+    if (!iAmHost || !m_hostSaveChoice || m_hostSaveChoice->Source != QLatin1String("file") ||
+        m_keepCopyFile.isEmpty() || QFileInfo(m_hostSaveChoice->File) != QFileInfo(m_keepCopyFile))
+        return;
+    m_hostSaveChoice->KeepFileUpdated = m_keepCopyEnabled;
+    rememberRoomChoices({ { QStringLiteral("SaveKeepFile"), m_keepCopyEnabled } });
 }
 
 void RollbackLobbyDialog::saveMatchSaveAs()
@@ -7379,6 +7471,9 @@ void RollbackLobbyDialog::saveMatchSaveAs()
     m_keepCopyEnabled = dialog.keepUpdated();
     if (m_matchSaveActive)
         m_keepCopyThisMatch = m_keepCopyEnabled;
+    rememberKeepUpdated();
+    // The host's next match starts from it, so it goes on being kept.
+    followKeptFile();
     appendChatSystemLine(CHANNEL_ROOM, m_keepCopyEnabled
         ? tr("Saved to %1. It's kept updated while you play.").arg(QDir::toNativeSeparators(file))
         : tr("Saved to %1.").arg(QDir::toNativeSeparators(file)));
@@ -7409,6 +7504,7 @@ bool RollbackLobbyDialog::writeMatchSave(const QString& file, QString* error)
     m_keepCopyWrittenMs = QDateTime::currentMSecsSinceEpoch();
     // Every write goes to the file kept, or to the one Save As keeps next.
     m_keepCopyHolds = m_matchSave;
+    m_keepCopyOfMatch = true;
     return true;
 }
 
@@ -8379,11 +8475,14 @@ void RollbackLobbyDialog::notifyEmulationFinished()
         m_matchWatchTimer->stop();
     endLiveRollbackSettings();
     finishMatchSave();
+    // No game after this match boots with its controllers.
+    CoreClearNetplayControllers();
     // Nothing after this match may boot with its game options by accident,
     // or on its host's ROM settings, or with its game fixes.
     CoreClearNetplayGameOptions();
     CoreClearNetplayRomSettings();
     CoreClearNetplayGameFixes();
+    CoreSetNetplayCheats({});
     if (m_client)
         m_client->setMatchTransportActive(false);
     updateRecordingControls();
@@ -8404,7 +8503,11 @@ void RollbackLobbyDialog::notifyEmulationFinished()
         (m_lateJoin.role != LateJoinRole::Joiner || m_lateJoin.launched))
         abortLateJoin(QStringLiteral("game_closed"), true);
     refreshAdmitButtons();
-    finishRoomSwitch();
+    // The room may have gone back to waiting before the game was closed.
+    refreshRosterAdd();
+    // Queued: joining can open a message box, and the main window is still
+    // putting the game away.
+    QTimer::singleShot(0, this, &RollbackLobbyDialog::finishRoomSwitch);
 
     // A disconnect prompt suppressed during play becomes safe once the game no
     // longer owns ICE. Offer reconnection now without ever stealing focus from
@@ -9044,6 +9147,7 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     m_roomHasSaveDataOption = false;
     m_roomSaveDataEnabled = false;
     m_roomSaveDataHash.clear();
+    m_sentSaveDataLabel.clear();
     m_saveDataCapableUsers.clear();
     m_hostSaveChoice.reset();
     m_roomGameOptionsOffered = false;
@@ -9067,6 +9171,8 @@ void RollbackLobbyDialog::onRoomLeft(const QString& reason)
     {
         m_matchSave.reset();
         m_matchSaveChanged = false;
+        m_matchSaveFromPick = false;
+        m_keepCopyOfMatch = false;
         m_keepCopyFile.clear();
         m_keepCopyEnabled = false;
         m_keepCopyFromPick = false;
@@ -9767,70 +9873,126 @@ namespace
         }
     };
 
-    // The roster is chosen before a game, so use the global input profiles.
-    unsigned localControllerMask()
-    {
-        const auto file = CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin);
-        if (file.find("raphnetraw") != std::string::npos)
-            return CoreRaphnetRespondingControllers();
-        unsigned mask = 0;
-        if (file.find("RMG-Input-GCA") != std::string::npos)
-        {
-            const auto ports = ResolveGameCubeControllerPorts(CoreSettingsGetIntListValue(SettingsID::GCAInput_ControllerPorts),
-                {CoreSettingsGetBoolValue(SettingsID::GCAInput_Port1Enabled), CoreSettingsGetBoolValue(SettingsID::GCAInput_Port2Enabled),
-                 CoreSettingsGetBoolValue(SettingsID::GCAInput_Port3Enabled), CoreSettingsGetBoolValue(SettingsID::GCAInput_Port4Enabled)});
-            for (int i = 0; i < kMaxPlayersOnPc; ++i)
-                if (ports[i] >= 0) mask |= 1u << i;
-            return mask;
-        }
-        if (file.find("RMG-Input") == std::string::npos)
-            return 15; // No per-port information from third-party plugins.
+    using ControllerSource = UserInterface::Dialog::UnifiedInputDialog::ControllerSource;
 
-        const auto profiles = CoreSettingsGetStringListValue(SettingsID::Input_Profiles);
-        std::optional<std::vector<InputDeviceIdentity>> devices;
-        for (int i = 1; i < kMaxPlayersOnPc; ++i)
+    // What each controller reads, as Input settings have it for the input
+    // type in use. Looking lists USB devices, so it's done every two seconds
+    // at most, and never on its own while a game runs, unless asked to look
+    // again (opening the editor, after Input settings, at a match's start), or
+    // a raphnet port's controller starts or stops answering.
+    QElapsedTimer s_controllerSourcesAge;
+    const std::array<ControllerSource, 4>& localControllerSources()
+    {
+        static std::array<ControllerSource, 4> sources;
+        static unsigned raphnetPorts = 0;
+        const unsigned raphnetPortsNow = CoreRaphnetRespondingPorts();
+        if (!s_controllerSourcesAge.isValid() ||
+            ((s_controllerSourcesAge.elapsed() > 2000 || raphnetPortsNow != raphnetPorts) && !CoreIsEmulationRunning()))
         {
-            std::string section = "Rosalie's Mupen GUI - Input Plugin Profile " + std::to_string(i);
-            if (!CoreSettingsSectionExists(section))
-                continue;
-            const auto profile = CoreSettingsGetStringValue(SettingsID::Input_UseProfile, section);
-            if (!profile.empty() && std::find(profiles.begin(), profiles.end(), profile) != profiles.end())
-            {
-                const auto named = "Rosalie's Mupen GUI - Input Plugin User Profile \"" + profile + "\"";
-                if (CoreSettingsSectionExists(named))
-                    section = named;
-            }
-            if (!CoreSettingsGetBoolValue(SettingsID::Input_PluggedIn, section))
-                continue;
-            const auto type = InputDeviceType(CoreSettingsGetIntValue(SettingsID::Input_DeviceType, section));
-            if (type == InputDeviceType::Keyboard)
-            {
-                mask |= 1u << i;
-                continue;
-            }
-            if (type != InputDeviceType::Joystick && type != InputDeviceType::Automatic)
-                continue;
-            if (!devices)
-            {
-                devices.emplace();
-                int count = 0;
-                SDL_JoystickID* ids = SDL_GetJoysticks(&count);
-                for (int j = 0; j < count; ++j)
-                {
-                    auto device = ReadInputDeviceIdentity(ids[j]);
-                    if (device.hasInputs) devices->push_back(std::move(device));
-                }
-                SDL_free(ids);
-            }
-            if (type == InputDeviceType::Automatic ? i < int(devices->size()) :
-                FindInputDevice({CoreSettingsGetStringValue(SettingsID::Input_DeviceName, section),
-                                 CoreSettingsGetStringValue(SettingsID::Input_DevicePath, section),
-                                 CoreSettingsGetStringValue(SettingsID::Input_DeviceSerial, section),
-                                 CoreSettingsGetStringValue(SettingsID::Input_DeviceGUID, section)}, *devices) >= 0)
-                mask |= 1u << i;
+            raphnetPorts = raphnetPortsNow;
+            sources = UserInterface::Dialog::UnifiedInputDialog::DescribeControllers();
+            s_controllerSourcesAge.start();
         }
-        return mask;
+        return sources;
     }
+
+    void lookAtLocalControllersAgain()
+    {
+        s_controllerSourcesAge.invalidate();
+    }
+
+    bool localControllerNeedsGameCubeAdapter(const ControllerSource& source)
+    {
+        return source.key.startsWith(QStringLiteral("gamecube:"));
+    }
+
+    bool localControllerReady(int controller)
+    {
+        const ControllerSource& source = localControllerSources()[static_cast<size_t>(controller)];
+        return source.on && source.connected && source.answering && source.bound;
+    }
+
+    // "Controller 2", with what keeps it from playing.
+    QString localControllerLabel(int controller)
+    {
+        const ControllerSource& source = localControllerSources()[static_cast<size_t>(controller)];
+        if (!source.on)
+            return RollbackLobbyDialog::tr("Controller %1 (off)").arg(controller + 1);
+        if (!source.connected || !source.answering)
+            return RollbackLobbyDialog::tr("Controller %1 (unplugged)").arg(controller + 1);
+        if (!source.bound)
+            return source.keyboard ? RollbackLobbyDialog::tr("Controller %1 (no keys set)").arg(controller + 1) :
+                RollbackLobbyDialog::tr("Controller %1 (no buttons set)").arg(controller + 1);
+        return RollbackLobbyDialog::tr("Controller %1").arg(controller + 1);
+    }
+
+    // What it reads, in a sentence, and what to do when it can't play. Among
+    // the controllers in use, those reading the same are named. Empty with an
+    // input plugin of another kind, which decides for itself.
+    QString localControllerDetail(int controller, const QSet<int>& inUse)
+    {
+        const auto& sources = localControllerSources();
+        const ControllerSource& source = sources[static_cast<size_t>(controller)];
+        if (source.name.isEmpty())
+            return QString();
+        if (!source.on)
+            return RollbackLobbyDialog::tr("Controller %1 is off. Turn it on in Input settings: Enable Port, "
+                                           "on Player %1's tab.").arg(controller + 1);
+        // Only a GameCube adapter can be seen, not the controllers in it.
+        if (!source.connected && localControllerNeedsGameCubeAdapter(source))
+            return RollbackLobbyDialog::tr("Controller %1 reads %2, but no GameCube adapter was found. Plug one in "
+                                           "(Wii U/Switch mode), or pick another in Input settings.")
+                .arg(controller + 1).arg(source.name);
+        if (!source.connected)
+            return RollbackLobbyDialog::tr("Controller %1 reads %2, which isn't plugged in. Plug it in, "
+                                           "or pick another in Input settings.").arg(controller + 1).arg(source.name);
+        if (!source.answering)
+            return RollbackLobbyDialog::tr("Controller %1 reads %2, but no controller answers there. Plug one in, "
+                                           "or pick another port in Input settings.").arg(controller + 1).arg(source.name);
+        if (!source.bound && source.keyboard)
+            return RollbackLobbyDialog::tr("Controller %1 reads %2, but no keys are set. Set them in Input settings, "
+                                           "on Player %1's tab.").arg(controller + 1).arg(source.name);
+        if (!source.bound)
+            return RollbackLobbyDialog::tr("Controller %1 reads %2, but no buttons are set. Set them in Input settings, "
+                                           "on Player %1's tab.").arg(controller + 1).arg(source.name);
+        QStringList same;
+        for (int other = 0; other < static_cast<int>(sources.size()); ++other)
+        {
+            if (other != controller && inUse.contains(other) && !source.key.isEmpty() &&
+                sources[static_cast<size_t>(other)].on && sources[static_cast<size_t>(other)].key == source.key)
+                same.append(QString::number(other + 1));
+        }
+        if (same.isEmpty())
+            return RollbackLobbyDialog::tr("Controller %1 reads %2.").arg(controller + 1).arg(source.name);
+        return RollbackLobbyDialog::tr("Controller %1 reads %2, the same as controller %3.")
+            .arg(controller + 1).arg(source.name, same.join(QStringLiteral(", ")));
+    }
+}
+
+// The controllers this PC's players play on: the first is the owner's.
+QSet<int> RollbackLobbyDialog::localControllersInUse(quint64 exceptUserId) const
+{
+    QSet<int> inUse{ 0 };
+    for (const auto& player : m_client->localPlayers())
+    {
+        if (player.userId != exceptUserId)
+            inUse.insert(player.controller);
+    }
+    return inUse;
+}
+
+void RollbackLobbyDialog::showRosterControllerNote()
+{
+    if (!m_rosterControllerNote)
+        return;
+    const int controller = m_rosterController->currentData().toInt();
+    const QString detail = m_rosterController->count() > 0 ? localControllerDetail(controller, localControllersInUse(0)) : QString();
+    m_rosterControllerNote->setText(detail);
+    m_rosterControllerNote->setProperty("role", localControllerReady(controller) ? "muted" : "warn");
+    m_rosterControllerNote->style()->unpolish(m_rosterControllerNote);
+    m_rosterControllerNote->style()->polish(m_rosterControllerNote);
+    m_rosterControllerNote->setVisible(!detail.isEmpty());
+    placeRosterPopover();
 }
 
 void RollbackLobbyDialog::buildLocalRoster()
@@ -9885,6 +10047,16 @@ void RollbackLobbyDialog::buildLocalRoster()
     fields->addWidget(m_rosterControllerSettings);
     editorLay->addLayout(fields);
 
+    m_rosterControllerNote = new QLabel(m_rosterEditor);
+    m_rosterControllerNote->setObjectName("LocalPlayerControllerNote");
+    m_rosterControllerNote->setFont(LobbyTheme::uiFont(11));
+    m_rosterControllerNote->setProperty("role", "muted");
+    m_rosterControllerNote->setWordWrap(true);
+    m_rosterControllerNote->setVisible(false);
+    editorLay->addWidget(m_rosterControllerNote);
+    connect(m_rosterController, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &RollbackLobbyDialog::showRosterControllerNote);
+
     m_rosterError = new QLabel(m_rosterEditor);
     m_rosterError->setFont(LobbyTheme::uiFont(11));
     m_rosterError->setProperty("role", "bad");
@@ -9900,7 +10072,6 @@ void RollbackLobbyDialog::buildLocalRoster()
     cancel->setButtonSize(LobbyButton::Size::Small);
     auto* confirm = new LobbyButton(tr("Add"), LobbyButton::Kind::Primary, m_rosterEditor);
     confirm->setObjectName("LocalPlayerConfirm");
-    m_rosterConfirm = confirm;
     confirm->setButtonSize(LobbyButton::Size::Small);
     buttons->addWidget(cancel);
     buttons->addWidget(confirm);
@@ -9915,8 +10086,7 @@ void RollbackLobbyDialog::buildLocalRoster()
     auto* scan = new QTimer(m_rosterEditor);
     connect(scan, &QTimer::timeout, this, [this]() {
         if (m_rosterEditor->isVisible() &&
-            CoreSettingsGetStringValue(SettingsID::Core_INPUT_Plugin).find("raphnetraw") != std::string::npos &&
-            m_rosterController->property("responding").toUInt() != CoreRaphnetRespondingControllers())
+            m_rosterController->property("responding").toUInt() != CoreRaphnetRespondingPorts())
             refreshRosterController(m_rosterController->currentData().toInt());
     });
     scan->start(500);
@@ -9928,7 +10098,7 @@ void RollbackLobbyDialog::buildLocalRoster()
 }
 
 // Controllers 2-4 that no other local player has. The first is the owner's.
-void RollbackLobbyDialog::fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId, unsigned mask) const
+void RollbackLobbyDialog::fillControllerCombo(QComboBox* combo, int current, quint64 exceptUserId) const
 {
     QSet<int> taken;
     for (const auto& player : m_client->localPlayers())
@@ -9938,29 +10108,46 @@ void RollbackLobbyDialog::fillControllerCombo(QComboBox* combo, int current, qui
     }
     const QSignalBlocker blocker(combo);
     combo->clear();
+    const QSet<int> inUse = localControllersInUse(exceptUserId);
     for (int controller = 1; controller < kMaxPlayersOnPc; ++controller)
     {
-        const bool available = mask & (1u << controller);
-        const bool assigned = exceptUserId != 0 && controller == current;
-        if (taken.contains(controller) || (!available && !assigned))
+        if (taken.contains(controller))
             continue;
-        combo->addItem(available
-                           ? tr("Controller %1").arg(controller + 1)
-                           : tr("Controller %1 (unavailable)").arg(controller + 1),
-                       controller);
+        combo->addItem(localControllerLabel(controller), controller);
+        // What it reads, on the list too.
+        combo->setItemData(combo->count() - 1, localControllerDetail(controller, inUse), Qt::ToolTipRole);
     }
     combo->setCurrentIndex(std::max(0, combo->findData(current)));
 }
 
 void RollbackLobbyDialog::refreshRosterController(int current)
 {
-    const unsigned mask = localControllerMask();
-    m_rosterController->setProperty("responding", mask);
-    m_rosterController->setPlaceholderText(tr("No free controllers"));
-    fillControllerCombo(m_rosterController, current, 0, mask);
-    const bool available = m_rosterController->count() > 0;
-    m_rosterController->setEnabled(available);
-    m_rosterConfirm->setEnabled(available);
+    m_rosterController->setProperty("responding", CoreRaphnetRespondingPorts());
+    fillControllerCombo(m_rosterController, current > 0 ? current : nextFreeController(), 0);
+    showRosterControllerNote();
+}
+
+// The next controller ready to play on (on, plugged in, and with something
+// bound), or else the next one turned on, or else the next one free.
+int RollbackLobbyDialog::nextFreeController() const
+{
+    QSet<int> taken;
+    for (const auto& player : m_client->localPlayers())
+        taken.insert(player.controller);
+    int firstOn = -1;
+    int firstFree = -1;
+    for (int controller = 1; controller < kMaxPlayersOnPc; ++controller)
+    {
+        if (taken.contains(controller))
+            continue;
+        if (localControllerReady(controller))
+            return controller;
+        if (firstOn < 0 && localControllerSources()[static_cast<size_t>(controller)].on)
+            firstOn = controller;
+        if (firstFree < 0)
+            firstFree = controller;
+    }
+    return firstOn >= 0 ? firstOn : firstFree;
 }
 
 QString RollbackLobbyDialog::nextRememberedLocalName() const
@@ -9979,6 +10166,7 @@ void RollbackLobbyDialog::openRosterEditor()
 {
     m_rosterError->setVisible(false);
     m_rosterName->setText(nextRememberedLocalName());
+    lookAtLocalControllersAgain();
     refreshRosterController(-1);
     // It drops down in the log's place. A click on the button has closed the
     // log already; a key press on it hasn't.
@@ -10016,6 +10204,7 @@ void RollbackLobbyDialog::openRosterControllerSettings()
 
     // Controllers may be on or off now. The editor comes back as it was,
     // unless nobody can be added any more or its player has arrived.
+    lookAtLocalControllersAgain();
     refreshLocalRoster();
     const auto& players = m_client->localPlayers();
     const QString name = m_rosterName->text().trimmed();
@@ -10047,8 +10236,7 @@ void RollbackLobbyDialog::placeRosterPopover(bool opening)
 void RollbackLobbyDialog::submitRosterEditor()
 {
     const int controller = m_rosterController->currentData().toInt();
-    refreshRosterController(controller);
-    if (controller < 1 || m_rosterController->currentData().toInt() != controller)
+    if (controller < 1)
         return;
     const QString name = m_rosterName->text().trimmed();
     if (name.size() < 2 || !LobbyConnectDialog::usernameFits(name))
@@ -10152,7 +10340,6 @@ void RollbackLobbyDialog::refreshLocalRoster()
         }
         delete item;
     }
-    const unsigned mask = players.isEmpty() ? 0 : localControllerMask();
     for (const auto& player : players)
     {
         auto* row = new QWidget(m_rosterBox);
@@ -10167,12 +10354,9 @@ void RollbackLobbyDialog::refreshLocalRoster()
 
         auto* combo = new LocalControllerCombo(row);
         combo->setFont(LobbyTheme::uiFont(11));
-        fillControllerCombo(combo, player.controller, player.userId, mask);
+        fillControllerCombo(combo, player.controller, player.userId);
         combo->setEnabled(!locked);
-        combo->setToolTip(locked ? lockedWhy
-            : (mask & (1u << player.controller))
-                ? QString()
-                : tr("Connect this controller or check Input settings."));
+        combo->setToolTip(locked ? lockedWhy : localControllerDetail(player.controller, localControllersInUse(player.userId)));
         const quint64 userId = player.userId;
         connect(combo, QOverload<int>::of(&QComboBox::activated), this, [this, combo, userId](int) {
             m_client->setLocalPlayerController(userId, combo->currentData().toInt());
@@ -10207,15 +10391,37 @@ void RollbackLobbyDialog::refreshLocalRoster()
 
 void RollbackLobbyDialog::warnAboutLocalControllers()
 {
-    if (m_client->localPlayers().isEmpty())
-        return;
-    const unsigned mask = localControllerMask();
+    lookAtLocalControllersAgain();
     for (const auto& player : m_client->localPlayers())
     {
-        if (!(mask & (1u << player.controller)))
+        const ControllerSource& source = localControllerSources()[static_cast<size_t>(player.controller)];
+        if (!source.on)
             appendChatSystemLine(CHANNEL_ROOM,
-                tr("%1 can't play yet. Connect controller %2 or check Input settings.")
+                tr("%1 can't play yet: controller %2 is off. Turn it on in Input settings.")
                     .arg(player.name).arg(player.controller + 1),
+                QStringLiteral("gamepad-line"), Role::Warn);
+        else if (!source.connected && localControllerNeedsGameCubeAdapter(source))
+            appendChatSystemLine(CHANNEL_ROOM,
+                tr("%1 can't play yet: controller %2 reads %3, but no GameCube adapter was found.")
+                    .arg(player.name).arg(player.controller + 1).arg(source.name),
+                QStringLiteral("gamepad-line"), Role::Warn);
+        else if (!source.connected)
+            appendChatSystemLine(CHANNEL_ROOM,
+                tr("%1 can't play yet: controller %2 reads %3, which isn't plugged in.")
+                    .arg(player.name).arg(player.controller + 1).arg(source.name),
+                QStringLiteral("gamepad-line"), Role::Warn);
+        else if (!source.answering)
+            appendChatSystemLine(CHANNEL_ROOM,
+                tr("%1 can't play yet: controller %2 reads %3, but no controller answers there.")
+                    .arg(player.name).arg(player.controller + 1).arg(source.name),
+                QStringLiteral("gamepad-line"), Role::Warn);
+        else if (!source.bound)
+            appendChatSystemLine(CHANNEL_ROOM,
+                source.keyboard ?
+                    tr("%1 can't play yet: controller %2 has no keys set. Set them in Input settings.")
+                        .arg(player.name).arg(player.controller + 1) :
+                    tr("%1 can't play yet: controller %2 has no buttons set. Set them in Input settings.")
+                        .arg(player.name).arg(player.controller + 1),
                 QStringLiteral("gamepad-line"), Role::Warn);
     }
 }
@@ -10902,6 +11108,8 @@ void RollbackLobbyDialog::abortMatchStart(const QString& reason)
     m_awaitingEmulationStart = false;
     m_currentMatchId = 0;
     endLiveRollbackSettings();
+    // a Kaillera or direct game would start with them
+    CoreSetNetplayCheats({});
     if (m_client)
         m_client->setMatchTransportActive(false);
     emit liveReplayViewerCountCleared();
@@ -10915,6 +11123,7 @@ void RollbackLobbyDialog::abortMatchStart(const QString& reason)
     updateRecordingControls();
 
     refreshStartButton();
+    refreshRosterAdd();
 }
 
 void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient::LobbyMatchPeer>& peers)
@@ -11074,8 +11283,7 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
     {
         n02_kaillera_recording_enabled = m_recordCheck->isChecked();
     }
-    // Everyone who starts the match can record it, late join or not. A late
-    // joiner never gets here: MainWindow opens no replay for them.
+    // (A late joiner never gets here; launchAsLateJoiner does the same.)
 
     // Who plays where. The match emulates every seat it was sized for, or up
     // to its highest occupied one (MainWindow sizes the session the same way).
@@ -11205,13 +11413,38 @@ void RollbackLobbyDialog::onMatchBegin(quint64 matchId, const QList<LobbyClient:
         m_client->setPrematchGameFixes(gameFixes);
     }
     QString prematchError;
-    if (!m_client->syncPrematchManifest(LobbyClient::connectionPeers(peers), local.slot, m_currentRoomHostId,
+    if (!m_client->syncPrematchManifest(peers, local.slot, m_currentRoomHostId,
                                         localRomFile, m_currentRoomMd5, prematchError))
     {
         abortMatchStart(prematchError.isEmpty() ? tr("Pre-match sync failed.") : prematchError);
         return;
     }
     appendChatSystemLine(CHANNEL_ROOM, tr("Pre-match sync complete."));
+    // What each port has plugged in for this match (every PC emulates the
+    // same), when a port has a pak.
+    {
+        CoreNetplayControllers controllers;
+        if (CoreGetNetplayControllers(controllers))
+        {
+            QStringList paks;
+            for (int port = 0; port < controllers.Ports && port < 4; ++port)
+            {
+                const CoreNetplayPak pak = controllers.Paks[static_cast<size_t>(port)];
+                if (pak != CoreNetplayPak::None)
+                    paks << tr("P%1 %2").arg(port + 1)
+                                .arg(pak == CoreNetplayPak::Memory ? tr("Memory Pak (blank, not saved)") : tr("Rumble Pak"));
+            }
+            if (!paks.isEmpty())
+                appendChatSystemLine(CHANNEL_ROOM, tr("Controller paks this match: %1.")
+                                                       .arg(paks.join(QStringLiteral(", "))));
+        }
+        // A seat of this PC's whose pak the host didn't hear of in time
+        // plays without one (and without rumble).
+        for (const auto& [slot, pak] : m_client->prematchLatePaks())
+            appendChatSystemLine(CHANNEL_ROOM, tr("P%1 has no %2 this match: the host didn't get it in time.")
+                                                   .arg(slot)
+                                                   .arg(pak == CoreNetplayPak::Memory ? tr("Memory Pak") : tr("Rumble Pak")));
+    }
     beginMatchSave();
 
     // Share the exact settings just synced to the players. Arm the stream sink
@@ -11473,6 +11706,8 @@ void RollbackLobbyDialog::onMatchReseatBegin(quint64 matchId, quint64 admitId, i
 LobbySeatLayout RollbackLobbyDialog::reseatLayout() const
 {
     LobbySeatLayout layout;
+    layout.swapA = m_lateJoin.slotA;
+    layout.swapB = m_lateJoin.slotB;
     const quint64 selfId = m_client ? m_client->selfUserId() : 0;
     for (const auto& peer : m_lateJoin.peers)
     {
@@ -11723,7 +11958,7 @@ void RollbackLobbyDialog::onMatchAdmitStep(quint64 matchId, quint64 admitId, qui
 }
 
 void RollbackLobbyDialog::onMatchAdmitBlob(quint64 matchId, quint64 admitId, const QString& step,
-                                           const QByteArray& raw)
+                                           const QByteArray& raw, const QByteArray& zlib)
 {
     if (m_lateJoin.role != LateJoinRole::Joiner || matchId != m_lateJoin.matchId ||
         admitId != m_lateJoin.admitId)
@@ -11749,6 +11984,11 @@ void RollbackLobbyDialog::onMatchAdmitBlob(quint64 matchId, quint64 admitId, con
             return;
         }
         m_lateJoin.stateReceived = true;
+        // This player's replay starts from this state, kept as it came:
+        // compressed. Before the game has it, so the replay is ready when
+        // the game loads it.
+        const QByteArray stream = !zlib.isEmpty() ? zlib : qCompress(raw, 6).mid(int(sizeof(quint32)));
+        n02::recordingSetJoinState(stream.constData(), size_t(stream.size()), uint32_t(raw.size()));
         rmgk_gekko::provide_join_state(std::vector<unsigned char>(raw.cbegin(), raw.cend()));
     }
 }
@@ -11781,6 +12021,12 @@ void RollbackLobbyDialog::launchAsLateJoiner()
         abortLateJoin(QStringLiteral("rom_missing"), true);
         return;
     }
+
+    // This room's "Save replay" switch decides whether the joiner's replay is
+    // saved, as onMatchBegin does for those who start the match. It starts
+    // from the state the joiner joins with (see onMatchAdmitBlob).
+    if (m_recordCheck)
+        n02_kaillera_recording_enabled = m_recordCheck->isChecked();
 
     // The same session description a MATCH_BEGIN produces, plus the seat
     // count and the session this join opens.
@@ -11817,6 +12063,8 @@ void RollbackLobbyDialog::launchAsLateJoiner()
     CoreSettingsSetValue(SettingsID::Rollback_PacingMode, m_currentRoomPacing);
     rmgk_gekko::clear_external_socket();
     refreshStartButton();
+    // Save replay locks now, as it does when a match starts.
+    updateRecordingControls();
 
     emit overlayCenterMessage(tr("Joining the game..."));
     emit matchReady(m_currentRoomGame, romFile, remotePeers, 0,

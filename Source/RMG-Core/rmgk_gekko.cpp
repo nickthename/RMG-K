@@ -28,6 +28,7 @@
 #include "Error.hpp"
 #include "GameOptions.hpp"
 #include "Library.hpp"
+#include "NetplayControllers.hpp"
 #include "NetplaySave.hpp"
 #include "Plugins.hpp"
 #include "Settings.hpp"
@@ -218,6 +219,10 @@ bool g_GekkoLatchedRunningAhead = false;
 // corrected input before it gets committed to the .krec file.
 std::map<int, std::vector<unsigned char>> g_GekkoFrameInputBuffer;
 int g_GekkoMaxObservedFrame = -1;
+int g_GekkoLastRecordedFrame = -1; // last frame of this session written to the replay
+// The frames an earlier session of this match ended with that didn't read the
+// controllers, for a port swap's record in the replay.
+int g_GekkoFramesSinceInput = 0;
 constexpr int kGekkoRecordingRollbackHorizon = 32;
 std::atomic_bool g_GekkoExecuting{false};
 std::atomic_bool g_GekkoStopRequested{false};
@@ -2121,7 +2126,7 @@ void configure_gekko_state_storage(GekkoConfig& config)
     }
     g_GekkoDeltaSaves = fullReason.empty();
     g_GekkoStateCapacity = (g_GekkoDeltaSaves ? kGekkoDeltaStateCapacity : kGekkoFullStateCapacity) +
-        CoreGetNetplayExtraRam();
+        CoreGetNetplayExtraRam() + CoreGetSessionMempakStateBytes();
     config.state_size = g_GekkoStateCapacity;
     std::ostringstream stream;
     stream << "state_storage delta=" << (g_GekkoDeltaSaves ? 1 : 0) << " capacity=" << g_GekkoStateCapacity;
@@ -2334,7 +2339,7 @@ bool save_gekko_state(const PendingGekkoSave& save)
     if (captureKeyframe && save.frame >= 0)
     {
         std::vector<unsigned char>& keyframe = g_GekkoKeyframePendingBuf;
-        const size_t keyframeCapacity = kKeyframeCapacity + CoreGetNetplayExtraRam();
+        const size_t keyframeCapacity = kKeyframeCapacity + CoreGetNetplayExtraRam() + CoreGetSessionMempakStateBytes();
         if (keyframe.capacity() < keyframeCapacity)
         {
             // what it holds is an old keyframe's bytes at most: don't copy them over
@@ -3210,6 +3215,15 @@ bool latch_gekko_input(const GekkoGameEvent* event)
         }
     }
 
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    // This run may not read the controllers, although the one with the
+    // predicted inputs did. Only the last run says whether a frame has a record.
+    if (event->data.adv.rolling_back)
+    {
+        g_GekkoFrameInputBuffer.erase(event->data.adv.frame);
+    }
+#endif
+
     // Remember which frame/flags this latched input belongs to so that
     // synchronize_input — invoked from the rollback PIF callback only when
     // the game actually issues a JCMD_CONTROLLER_READ that frame — can push
@@ -3469,6 +3483,7 @@ void apply_gekko_frame_pacing()
 void commit_oldest_recorded_frame()
 {
     auto it = g_GekkoFrameInputBuffer.begin();
+    g_GekkoLastRecordedFrame = it->first;
     n02::recordingWriteInputs(it->second.data(), static_cast<int>(it->second.size()));
     // Spectate input probe: log the confirmed krec input per frame (the exact
     // bytes a spectator must replay) so it can be diffed against the
@@ -3624,7 +3639,13 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
     CorePlugin plugin;
     std::string file = CorePluginsGetCurrent(CorePluginType::Input, plugin) ? plugin.File : std::string();
     file.erase(0, file.find_last_of("/\\") + 1); // npos + 1 erases nothing
-    const bool rmgInput = file.find("RMG-Input") != std::string::npos && file.find("GCA") == std::string::npos;
+    // With RMG-Input-Mixed each controller has its own type (0 USB/keyboard,
+    // 1 raphnet, 2 GameCube); with another plugin they all have its one.
+    const bool mixed = CoreIsMixedInputPlugin(file);
+    const std::array<int, 4> controllerTypes = mixed ? CoreGetInputPlayerTypes(file) : std::array<int, 4>{};
+    const bool anyRaphnet = file.find("raphnet") != std::string::npos ||
+        std::find(controllerTypes.begin(), controllerTypes.end(), 1) != controllerTypes.end();
+    const bool rmgInput = !mixed && file.find("RMG-Input") != std::string::npos && file.find("GCA") == std::string::npos;
     std::ostringstream stream;
     stream << "local_inputs plugin=" << log_token(file)
            << " pad_schedule=" << (CoreGetInputPadSchedule() != nullptr)
@@ -3632,7 +3653,7 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
            << " hint_pad_samples=" << (CoreGetInputArmPadSamples() != nullptr)
            << " hint_raphnet_buttons=" << (CoreGetRaphnetArmHint() != nullptr)
            << " hint_raphnet_samples=" << (CoreGetRaphnetArmPadSamples() != nullptr);
-    if (file.find("raphnet") != std::string::npos)
+    if (anyRaphnet)
     {
         static constexpr const char* modes[] = {"automatic", "cached", "direct"};
         const int mode = CoreSettingsGetIntValue(SettingsID::RaphnetInput_PollingMode);
@@ -3647,7 +3668,15 @@ void log_local_inputs(int localPlayer, const std::vector<LobbyLocalSeat>& extraL
     {
         const std::string key = " seat" + std::to_string(seat) + "_";
         stream << key << "controller=" << controller;
-        if (!rmgInput)
+        if (mixed)
+        {
+            static constexpr const char* typeNames[] = {"usb", "raphnet", "gamecube"};
+            const int type = controller >= 0 && controller < 4 ? controllerTypes[static_cast<size_t>(controller)] : -1;
+            stream << key << "type=" << (type >= 0 && type <= 2 ? typeNames[type] : "unknown");
+            if (type != 0)
+                continue;
+        }
+        else if (!rmgInput)
             continue;
         const std::string section = "Rosalie's Mupen GUI - Input Plugin Profile " + std::to_string(controller);
         if (!CoreSettingsSectionExists(section))
@@ -3922,9 +3951,32 @@ bool apply_seat_layout(const LobbySeatLayout& layout, const std::vector<LobbyRem
 // Leave the session held at a cut for the next one: with a late joiner in it,
 // or with a port swap's new ports (layout). The emulator keeps its state:
 // every frame before the cut is final on every peer, so the new session
-// simply continues from it.
-bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, const LobbySeatLayout* layout)
+// simply continues from it. cutFrame is the frame it was cut at, not run yet.
+bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, const LobbySeatLayout* layout, int cutFrame)
 {
+    if (layout != nullptr)
+    {
+        // A live replay viewer who starts at the cut itself would start from a
+        // state in which the paks haven't moved yet: take that keyframe again
+        // in the new session.
+        bool dropped = g_GekkoKeyframePending;
+        g_GekkoKeyframePending = false;
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+        {
+            std::lock_guard<std::mutex> lock(g_GekkoKeyframeReadyMutex);
+            if (g_GekkoKeyframeReady && g_GekkoFrameInputBuffer.empty() &&
+                g_GekkoKeyframeReadyFrame == n02::recordingFrameCount())
+            {
+                g_GekkoKeyframeReady = false;
+                dropped = true;
+            }
+        }
+#endif
+        if (dropped)
+        {
+            g_GekkoKeyframeRequested.store(true, std::memory_order_relaxed);
+        }
+    }
 #ifdef RMGK_HAVE_P2P_TRANSPORT
     // The new session numbers its frames from 0 again, so commit everything
     // the replay is still holding back; none of it can roll back any more.
@@ -3933,7 +3985,13 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
         commit_oldest_recorded_frame();
     }
 #endif
+    // Counted from the last input in the replay. A later frame may have read
+    // the controllers at first, but not when it ran again.
+    g_GekkoFramesSinceInput = g_GekkoLastRecordedFrame >= 0
+        ? std::max(cutFrame - 1 - g_GekkoLastRecordedFrame, 0)
+        : g_GekkoFramesSinceInput + cutFrame;
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoLastRecordedFrame = -1;
     // The new session's frame numbers start over too.
     CoreNetplaySaveTrackReset();
     if (g_GekkoKeyframePending)
@@ -3978,6 +4036,27 @@ bool start_next_session(const std::vector<LobbyRemotePeer>& remotes, int epoch, 
             log_late_join("port swap result=fail reason=bad_layout");
             CoreSetError("Couldn't move the players to their new ports.");
             return false;
+        }
+
+        // Their paks go with them, on every PC at this same frame, and in the
+        // replay ahead of the new session's first input.
+        const int pakMap = CoreGetSessionPakMap();
+        const int nextPakMap = CoreSwapPakMapPorts(pakMap, layout->swapA, layout->swapB);
+        if (nextPakMap != pakMap)
+        {
+            if (!CoreSetSessionPakMap(nextPakMap))
+            {
+                log_late_join("port swap result=fail reason=paks");
+                CoreSetError("Couldn't move the players' controller paks to their new ports.");
+                return false;
+            }
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+            n02::recordingWritePakMap(nextPakMap, g_GekkoFramesSinceInput);
+#endif
+            std::ostringstream pakStream;
+            pakStream << "port swap pak_map=0x" << std::hex << pakMap << "->0x" << nextPakMap << std::dec
+                      << " frames_since_input=" << g_GekkoFramesSinceInput;
+            log_late_join(pakStream.str());
         }
     }
 
@@ -4224,7 +4303,7 @@ int run_admit_cut()
                       std::chrono::steady_clock::now() - holdBegin).count();
         log_late_join(stream.str());
     }
-    return start_next_session(remotes, epoch, hasLayout ? &layout : nullptr) ? 1 : 0;
+    return start_next_session(remotes, epoch, hasLayout ? &layout : nullptr, frame) ? 1 : 0;
 }
 
 // A late joiner's start, checked at the start of every frame while it lasts.
@@ -4283,6 +4362,11 @@ int run_join_hold()
         stream << "joiner loaded state len=" << state.size();
         log_late_join(stream.str());
     }
+#ifdef RMGK_HAVE_P2P_TRANSPORT
+    // The joiner's replay starts here, from this state: the session that
+    // starts next records its inputs, the first after this state first.
+    n02::recordingJoinStateLoaded();
+#endif
 
     g_GekkoJoinHoldPhase = JoinHoldPhase::None;
     if (!create_ice_session(g_GekkoJoinRemotes, g_GekkoJoinDelay, g_GekkoJoinPredictionWindow, g_GekkoJoinEpoch))
@@ -4294,6 +4378,63 @@ int run_join_hold()
     return 2;
 }
 #endif // NETPLAY
+
+// The controllers (0-3) whose rumble is on for a rumble pak of the session's
+// (NetplayControllers.hpp).
+int g_GekkoRumbleControllers = 0;
+
+// A rumble pak on a port this PC plays turns that player's controller's
+// motor on and off with the game: the session's pak only keeps the game's
+// latch, so a rollback re-running frames never touches a motor. As
+// submit_local_input picks the controller of each port.
+void update_session_rumble()
+{
+    const int ports = CoreGetSessionRumbleMask();
+    if (ports == 0 && g_GekkoRumbleControllers == 0)
+    {
+        return;
+    }
+
+    const bool localOnlySession = g_GekkoSeatControllers.empty() && g_GekkoRemoteHandle < 0 &&
+        std::count_if(g_GekkoLocalHandles.begin(), g_GekkoLocalHandles.end(),
+            [](int handle) { return handle >= 0; }) > 1;
+    int controllers = 0;
+    for (size_t port = 0; port < g_GekkoLocalHandles.size() && port < 4; port++)
+    {
+        if (g_GekkoLocalHandles[port] < 0 || ((ports >> port) & 1) == 0)
+        {
+            continue;
+        }
+        const int controller = !g_GekkoSeatControllers.empty() ?
+            (port < g_GekkoSeatControllers.size() ? g_GekkoSeatControllers[port] : -1) :
+            localOnlySession ? static_cast<int>(port) : 0;
+        if (controller >= 0 && controller < 4)
+        {
+            controllers |= 1 << controller;
+        }
+    }
+
+    for (int controller = 0; controller < 4; controller++)
+    {
+        if (((controllers ^ g_GekkoRumbleControllers) >> controller) & 1)
+        {
+            CorePluginsInputSetRumble(controller, ((controllers >> controller) & 1) != 0);
+        }
+    }
+    g_GekkoRumbleControllers = controllers;
+}
+
+void stop_session_rumble()
+{
+    for (int controller = 0; controller < 4; controller++)
+    {
+        if ((g_GekkoRumbleControllers >> controller) & 1)
+        {
+            CorePluginsInputSetRumble(controller, false);
+        }
+    }
+    g_GekkoRumbleControllers = 0;
+}
 
 int rollback_execute_begin_frame(void* userData)
 {
@@ -4994,6 +5135,7 @@ int rollback_execute_end_frame(void* userData)
         }
     }
     g_GekkoHasLatchedInput = false;
+    update_session_rumble();
 
     const auto traceEndTotalUs = timingEnabled
         ? std::chrono::duration_cast<std::chrono::microseconds>(
@@ -5117,6 +5259,8 @@ CORE_EXPORT bool rmgk_gekko::start_p2p_session(const char* gameName, int players
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoLastRecordedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
     if (g_GekkoLogEnabled)
@@ -5564,6 +5708,8 @@ CORE_EXPORT bool rmgk_gekko::start_local_session(const char* gameName, int playe
     g_GekkoLatchedRunningAhead = false;
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoLastRecordedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoPendingSaves.clear();
 
     for (int player = 1; player <= players; player++)
@@ -5631,6 +5777,7 @@ CORE_EXPORT void rmgk_gekko::close_session()
     log_pad_wait_summary();
     log_local_freeze_summary();
     log_desync_summary();
+    stop_session_rumble();
     g_PadWait = PadWait{};
     g_GekkoStopRequested.store(false, std::memory_order_relaxed);
     clear_core_input_callback();
@@ -5715,6 +5862,8 @@ CORE_EXPORT void rmgk_gekko::close_session()
 #endif
     g_GekkoFrameInputBuffer.clear();
     g_GekkoMaxObservedFrame = -1;
+    g_GekkoLastRecordedFrame = -1;
+    g_GekkoFramesSinceInput = 0;
     g_GekkoExecuting.store(false, std::memory_order_relaxed);
     g_GekkoPendingSaves.clear();
     // Reset spectate keyframe capture state for the next session.
