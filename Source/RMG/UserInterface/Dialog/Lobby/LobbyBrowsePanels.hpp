@@ -194,6 +194,7 @@ public:
     explicit RoomsColumn(QWidget* parent = nullptr);
 
     void setRooms(const QList<RoomRowView>& rooms);
+    void setRoomAlongside(bool alongside);
     void setThisGameAvailable(bool available);
     void setOffline(bool offline);
     // All compact rows wrap together. The chevron opens one full row.
@@ -225,6 +226,7 @@ private:
     QHash<quint64, RoomRow*> m_rows;
     quint64 m_selectedRoomId = 0;
     quint64 m_expandedRoomId = 0; // the minimal list's open row
+    bool m_roomAlongside = false;
     bool m_minimal = false;
     bool m_thisGameOnly = false;
     bool m_thisGameAvailable = false;

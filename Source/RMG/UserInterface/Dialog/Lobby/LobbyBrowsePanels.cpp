@@ -2178,7 +2178,7 @@ public:
         connect(m_hoverJoin, &QPushButton::clicked, m_join, &QPushButton::click);
     }
 
-    void apply(const RoomRowView& view)
+    void apply(const RoomRowView& view, bool roomAlongside)
     {
         m_view = view;
         // Names show whole as tooltips only while cut off (ElidedLabel).
@@ -2242,6 +2242,7 @@ public:
             ? QStringLiteral("lock-line") : QString();
         m_join->setIconName(joinIcon);
         m_hoverJoin->setIconName(joinIcon);
+        m_join->setVisible(!view.mine || !roomAlongside);
         m_join->setEnabled(view.mine || (!blocked && !full && !view.measuring));
         if (view.mine)
         {
@@ -2456,7 +2457,9 @@ private:
         if (tag)
         {
             constexpr int kGap = 8;
-            int room = w - 22 - m_join->sizeHint().width() - 2 * kGap - m_gameOptionsTag->sizeHint().width();
+            int room = w - 22 - kGap - m_gameOptionsTag->sizeHint().width();
+            if (!m_join->isHidden())
+                room -= m_join->sizeHint().width() + kGap;
             if (!m_limits->isHidden())
                 room -= m_limits->sizeHint().width() + kGap;
             if (m_minimal)
@@ -2515,7 +2518,7 @@ private:
     // to take or a room to go back to; a row you can't join shows none.
     void refreshHover()
     {
-        m_hoverJoin->setVisible(m_minimal && !m_expanded && underMouse() && m_join->isEnabled());
+        m_hoverJoin->setVisible(m_minimal && !m_expanded && underMouse() && !m_join->isHidden() && m_join->isEnabled());
     }
 
     void refreshCompactColumns()
@@ -2748,6 +2751,14 @@ void RoomsColumn::setRooms(const QList<RoomRowView>& rooms)
     rebuild();
 }
 
+void RoomsColumn::setRoomAlongside(bool alongside)
+{
+    if (m_roomAlongside == alongside)
+        return;
+    m_roomAlongside = alongside;
+    rebuild();
+}
+
 void RoomsColumn::setThisGameAvailable(bool available)
 {
     m_thisGameAvailable = available;
@@ -2879,7 +2890,7 @@ void RoomsColumn::rebuild()
                     other->setExpanded(other->view().roomId == m_expandedRoomId);
             });
         }
-        row->apply(room);
+        row->apply(room, m_roomAlongside);
         row->setSelected(room.roomId == m_selectedRoomId);
         row->setMinimal(m_minimal);
         row->setExpanded(room.roomId == m_expandedRoomId);

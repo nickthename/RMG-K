@@ -5383,7 +5383,9 @@ void RollbackLobbyDialog::layoutStage()
     m_browsePage->setVisible(!showRoom || popped || m_roomApart);
     m_roomWindow->setVisible(showRoom);
     // Out of a room, its panel takes no space.
-    m_roomPanelHost->setVisible(m_roomApart && inRoom && !popped);
+    const bool alongside = m_roomApart && inRoom && !popped;
+    m_roomPanelHost->setVisible(alongside);
+    m_roomsColumn->setRoomAlongside(alongside);
     // Popped out, or in a panel of its own, the room leaves the lists in sight.
     m_browseRoomsBtn->setVisible(!popped && !m_roomApart);
     // The room's chat in it is read again with the room.
