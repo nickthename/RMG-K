@@ -183,6 +183,7 @@ if (NETPLAY)
         Utilities/KailleraExport/KrecParser.cpp
         Utilities/KailleraExport/PracticeArchive.cpp
         Utilities/KailleraExport/ComboWorker.cpp
+        Utilities/KailleraExport/ComboDifficulty.cpp
         Utilities/KailleraExport/ComboWire.cpp
         Utilities/KailleraExport/ComboPlanner.cpp
         Utilities/KailleraExport/KrecMp4Export.cpp

@@ -40,6 +40,7 @@ private:
     void startPreview(bool force = false);
     void showFinder(bool open);
     void runSearch();
+    void waitForRoute();
     void clearRoute();
     void showRoute(const practice::combo::Lesson& result, bool play);
     void seekRoute(int frame);

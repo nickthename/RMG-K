@@ -754,6 +754,7 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     finder->back = [this]{ showFinder(false); };
     finder->edit = [this]{ clearRoute(); };
     finder->find = [this]{ runSearch(); };
+    finder->clearSelection = [this]{ waitForRoute(); };
     finder->showRoute = [this](const auto& lesson,bool play){ showRoute(lesson,play); };
     comboTrack->jump = finder->jump = [this](int frame){ pause(); finder->markUsed(); seekRoute(frame); };
     auto heading = [](const QString& text) {
@@ -1451,14 +1452,23 @@ void PracticeDialog::runSearch()
     const auto rom = host->ResolvePracticeRom({},archive->digest());
     if (rom.isEmpty()) return report("Add the matching ROM to your library to find combos.");
     if (!worker) report({});
+    waitForRoute();
+    const bool live = archive->growing();
+    finder->start(live ? archive->workingDirectory() : archive->path(),rom,
+                  live ? int(archive->frames.size()) : 0,f.record,player(),opponent());
+}
+
+void PracticeDialog::waitForRoute()
+{
+    // Filtering out the last visible lesson must also clear its playback
+    // and practice button without moving the original search cursor.
+    if (comboTrack->lesson) clearRoute();
     solving = true;
     game->setEnabled(false);
     timeline->setEnabled(false);
     transport->setEnabled(false);
-    comboInfo->setText(QString("Starting from frame %1").arg(f.number+1));
-    const bool live = archive->growing();
-    finder->start(live ? archive->workingDirectory() : archive->path(),rom,
-                  live ? int(archive->frames.size()) : 0,f.record,player(),opponent());
+    practiceButton->setEnabled(false);
+    comboInfo->setText(QString("Starting from frame %1").arg(archive->frames[cursor].number+1));
 }
 
 void PracticeDialog::clearRoute()

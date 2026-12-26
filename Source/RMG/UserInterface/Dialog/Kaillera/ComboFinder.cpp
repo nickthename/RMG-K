@@ -17,10 +17,13 @@
 #include <QSpinBox>
 #include <QStyledItemDelegate>
 #include <QToolTip>
+#include <set>
 
 namespace
 {
 using namespace practice::combo;
+using KailleraExport::Combo::Difficulty;
+using KailleraExport::Combo::Execution;
 namespace Theme = UserInterface::Dialog::LobbyTheme;
 using UserInterface::Dialog::LobbyButton;
 
@@ -122,15 +125,60 @@ QComboBox* movesBox(bool opener)
     return box;
 }
 
+QString level(Difficulty difficulty)
+{
+    static constexpr const char* names[]{"Easy","Medium","Hard","TAS"};
+    static_assert(std::size(names) == int(Difficulty::TAS)+1);
+    return QString::fromLatin1(names[int(difficulty)]);
+}
+
+QString explain(const Execution& execution)
+{
+    static constexpr const char* reasons[] = {
+        "One-frame stick reversal", "Abrupt stick turn and return", "Fast stick turn",
+        "One-frame release during drift", "Rapid taps on the same button", "Attack while drifting",
+        "Double-jump cancel", "Double-jump cancel within two frames",
+        "Link missed one frame earlier and later", "Repeated quick changes of drift",
+        "Tech choice in under 10 frames", "Tech choice in under 15 frames",
+        "Only one neighboring timing connected", "Quick vertical stick change into attack",
+        "Stronger and weaker stick holds both missed", "Walk straight into attack",
+        "Act immediately after landing", "Sensitive to stick strength"
+    };
+    static_assert(std::size(reasons) == Execution::Count);
+    std::vector<std::pair<int,QString>> cues;
+    for (int i = 0; i < Execution::Count; ++i)
+    {
+        const auto& fact = execution.evidence[i];
+        if (!fact.count) continue;
+        auto reason = QString::fromLatin1(reasons[i]);
+        if (fact.count > 1) reason += QString(" ×%1").arg(fact.count);
+        cues.emplace_back(fact.frame,reason);
+    }
+    std::sort(cues.begin(),cues.end());
+    QStringList lines;
+    for (const auto& [frame,reason] : cues) lines << QString("F%1   %2").arg(frame).arg(reason);
+    if (lines.isEmpty()) lines << "No demanding stick changes or tight links detected.";
+    return lines.join('\n');
+}
+
 struct Item final : QListWidgetItem
 {
     Route route;
+    std::vector<Execution> execution;
+    Difficulty difficulty = Difficulty::Easy;
     bool opener;
-    int score;
+    int score, decision = 0;
     QString key, stats, damage;
     QStringList title;
-    Item(Route lines,bool single) : route(std::move(lines)), opener(single)
+    Item(Route lines,std::vector<Execution> ratings,bool single)
+        : route(std::move(lines)), execution(std::move(ratings)), opener(single)
     {
+        size_t hardest = 0;
+        for (size_t i = 0; i < execution.size(); ++i)
+            if (execution[i].level() > execution[hardest].level() ||
+                (execution[i].level() == execution[hardest].level() && execution[i].effort() > execution[hardest].effort()))
+                hardest = i;
+        difficulty = execution[hardest].level();
         const auto& l = route.front();
         const auto text = moves(l);
         const int percent = l.hits.back().damage;
@@ -149,6 +197,7 @@ struct Item final : QListWidgetItem
         }
         else
         {
+            decision = KailleraExport::Combo::decisionFrame({&route[0],&route[1],&route[2],&route[3]});
             int low = 999, high = 0;
             for (const auto& branch : route)
             {
@@ -175,14 +224,20 @@ struct Item final : QListWidgetItem
             }
         }
         setSizeHint(QSize(0,56+17*int(title.size()-1)));
-        setToolTip(text+"   "+damage+"\n"+stats);
+        QString tip = text+"   "+damage+"\n"+stats+"\n"+level(difficulty);
+        if (route.size() > 1) tip += "   ·   "+techName(route[hardest].tech);
+        tip += "\n"+explain(execution[hardest]);
         if (l.conditional)
-            setToolTip(toolTip()+"\nThey can act just before landing. Coverage assumes they land.");
-        setData(Qt::AccessibleTextRole,text+"   "+damage+"   "+stats);
+            tip += "\nThey can act just before landing. Coverage assumes they land.";
+        setToolTip(tip);
+        setData(Qt::AccessibleTextRole,text+"   "+damage+"   "+stats+"   "+level(difficulty));
+        setData(Qt::AccessibleDescriptionRole,tip);
     }
     bool operator<(const QListWidgetItem& b) const override
     {
-        return score < static_cast<const Item&>(b).score;
+        const auto& other = static_cast<const Item&>(b);
+        if (opener != other.opener) return opener;
+        return score != other.score ? score < other.score : difficulty > other.difficulty;
     }
 };
 
@@ -205,7 +260,7 @@ public:
         p->setFont(Theme::uiFont(14,QFont::Bold));
         const int margin = p->fontMetrics().horizontalAdvance(row.damage)+10;
         p->setPen(t.accentInk);
-        p->drawText(content,Qt::AlignRight|Qt::AlignVCenter,row.damage);
+        p->drawText(content.adjusted(0,7,0,0),Qt::AlignRight|Qt::AlignTop,row.damage);
         p->setPen(t.ink);
         p->setFont(Theme::uiFont(13,QFont::DemiBold));
         int top = content.top()+7;
@@ -216,21 +271,46 @@ public:
         }
         p->setFont(Theme::uiFont(12));
         p->setPen(row.route.size()>1 ? t.accentInk : t.ink2);
-        p->drawText(content.adjusted(0,content.height()-28,0,-5),Qt::AlignVCenter,row.stats);
+        const auto footer = content.adjusted(0,content.height()-28,0,-5);
+        const auto grade = level(row.difficulty);
+        const auto label = Theme::uiFont(12,QFont::DemiBold);
+        const int width = QFontMetrics(label).horizontalAdvance(grade);
+        const auto stats = footer.adjusted(0,0,-width-6,0);
+        p->drawText(stats,Qt::AlignVCenter,p->fontMetrics().elidedText(row.stats,Qt::ElideRight,stats.width()));
+        p->setFont(label);
+        p->setPen(row.difficulty == Difficulty::TAS ? t.warn : t.ink2);
+        p->drawText(footer,Qt::AlignRight|Qt::AlignVCenter,grade);
         p->fillRect(o.rect.left(),o.rect.bottom(),o.rect.width(),1,t.line);
         p->restore();
     }
 };
 
-QListWidget* list()
+class ComboList final : public QListWidget
 {
-    auto* l = new QListWidget;
-    l->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    l->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    l->setMouseTracking(true);
-    l->setCursor(Qt::PointingHandCursor);
-    return l;
-}
+public:
+    ComboList()
+    {
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        setMouseTracking(true);
+        setCursor(Qt::PointingHandCursor);
+    }
+
+protected:
+    QModelIndex moveCursor(CursorAction action, Qt::KeyboardModifiers modifiers) override
+    {
+        // QListView can send Home and End directly to a hidden row.
+        // Never start a lesson that the user cannot see in the list.
+        if (action == MoveHome || action == MoveEnd)
+        {
+            const int step = action == MoveHome ? 1 : -1;
+            for (int i = step > 0 ? 0 : count()-1; i >= 0 && i < count(); i += step)
+                if (!isRowHidden(i)) return model()->index(i,0);
+            return {};
+        }
+        return QListWidget::moveCursor(action,modifiers);
+    }
+};
 }
 
 ComboFinder::ComboFinder()
@@ -241,13 +321,26 @@ ComboFinder::ComboFinder()
     layout->setContentsMargins(15,14,15,12);
     layout->setSpacing(13);
     auto* header = new QHBoxLayout;
-    auto* title = heading("COMBO FINDER");
+    title = heading("COMBO FINDER");
     title->setProperty("accent",true);
     auto* close = button("Moments");
     close->setIconName("arrow-left-s-line");
     header->addWidget(close);
     header->addStretch();
     header->addWidget(title);
+    difficulty = choices({"All levels","Easy only","Up to Medium","Up to Hard","TAS only"});
+    difficulty->setAccessibleName("Difficulty");
+    difficulty->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
+    difficulty->setMinimumWidth(135);
+    difficulty->setToolTip("Estimated for an analog stick. TAS means tool-assisted precision.\n"
+                           "Lower the limit to see easier inputs for the same moves.\n"
+                           "Tech chases use their hardest branch. Hover over a combo for the reasons.");
+    filterLabel = new QLabel("Difficulty");
+    filterLabel->setBuddy(difficulty);
+    header->addWidget(filterLabel);
+    header->addWidget(difficulty);
+    filterLabel->hide();
+    difficulty->hide();
     layout->addLayout(header);
     connect(close,&QPushButton::clicked,this,[this]{ back(); });
 
@@ -351,15 +444,13 @@ ComboFinder::ComboFinder()
     progress = new QLabel;
     progress->setFont(Theme::uiFont(12));
     progress->setWordWrap(true);
-    progress->setToolTip("Screened counts projected attack timings. In-game counts controller sequences "
-                         "tested by the emulator. Each result also passes a replay check.");
     found->addWidget(progress);
     empty = new QLabel;
     empty->setAlignment(Qt::AlignCenter);
     empty->setWordWrap(true);
     empty->setMargin(15);
     found->addWidget(empty,1);
-    routes = list();
+    routes = new ComboList;
     routes->setAccessibleName("Combos");
     routes->setItemDelegate(new Delegate(routes));
     found->addWidget(routes,1);
@@ -373,7 +464,7 @@ ComboFinder::ComboFinder()
     subhead->addStretch();
     subhead->addWidget(steps);
     found->addLayout(subhead);
-    links = list();
+    links = new ComboList;
     links->setWordWrap(true);
     links->setTextElideMode(Qt::ElideNone);
     links->setAccessibleName("Combo details");
@@ -401,25 +492,32 @@ ComboFinder::ComboFinder()
         if (selection->route.size()==1 || steps->isChecked()) jump(item->data(Qt::UserRole).toInt());
         else showBranch(links->row(item),true);
     });
-    connect(&worker,&QProcess::readyReadStandardOutput,this,&ComboFinder::read);
-    connect(&worker,&QProcess::errorOccurred,this,[this](auto e) {
-        if (e == QProcess::FailedToStart) finished(worker.errorString());
+    connect(difficulty,&QComboBox::currentIndexChanged,this,[this] {
+        if (!results->isHidden()) filter();
     });
-    connect(&worker,&QProcess::finished,this,[this](int code,QProcess::ExitStatus exit) {
-        read();
-        const auto log = QString::fromUtf8(worker.readAllStandardError());
-        const auto marker = QStringLiteral("Replay export failed: ");
-        const int at = log.lastIndexOf(marker);
-        QString error;
-        if (!stopped && (code || exit != QProcess::NormalExit))
-            error = at >= 0 ? log.mid(at+marker.size()).trimmed() : "The combo search stopped unexpectedly.";
-        finished(error);
-    });
+    for (auto& search : searches)
+    {
+        auto& worker = search.worker;
+        connect(&worker,&QProcess::readyReadStandardOutput,this,[this,&search]{ read(search); });
+        connect(&worker,&QProcess::errorOccurred,this,[this,&search](auto e) {
+            if (e == QProcess::FailedToStart) finished(search,search.worker.errorString());
+        });
+        connect(&worker,&QProcess::finished,this,[this,&search](int code,QProcess::ExitStatus exit) {
+            read(search);
+            const auto log = QString::fromUtf8(search.worker.readAllStandardError());
+            const auto marker = QStringLiteral("Replay export failed: ");
+            const int at = log.lastIndexOf(marker);
+            QString error;
+            if (!stopped && (code || exit != QProcess::NormalExit))
+                error = at >= 0 ? log.mid(at+marker.size()).trimmed() : "The combo search stopped unexpectedly.";
+            finished(search,error);
+        });
+    }
 }
 
 ComboFinder::~ComboFinder()
 {
-    worker.disconnect(this);
+    for (auto& search : searches) search.worker.disconnect(this);
     stop();
 }
 
@@ -434,16 +532,20 @@ void ComboFinder::suggest(const practice::Frame& frame, int player, int opponent
 
 void ComboFinder::stop()
 {
-    if (worker.state() == QProcess::NotRunning) return;
-    stopped = true;
-    worker.kill();
-    worker.waitForFinished(1500);
+    if (searches[0].active || searches[1].active) stopped = true;
+    for (auto& search : searches)
+        if (search.worker.state() != QProcess::NotRunning) search.worker.kill();
+    for (auto& search : searches)
+        if (search.worker.state() != QProcess::NotRunning) search.worker.waitForFinished(1500);
 }
 
 void ComboFinder::reset(bool opening)
 {
     stop();
     results->hide();
+    filterLabel->hide();
+    difficulty->hide();
+    title->show();
     form->show();
     routes->clear();
     links->clear();
@@ -454,6 +556,9 @@ void ComboFinder::start(const QString& path, const QString& rom, int published, 
 {
     reset();
     form->hide();
+    title->hide();
+    filterLabel->show();
+    difficulty->show();
     results->show();
     detail->hide();
     steps->hide();
@@ -472,29 +577,45 @@ void ComboFinder::start(const QString& path, const QString& rom, int published, 
     options.strength = strength->value();
     options.taps = taps->currentIndex();
     options.reaction = reaction->value();
-    used = stopped = chasing = false;
-    tried = projected = 0;
+    used = stopped = false;
+    visible = 0;
+    failure.clear();
+    for (auto& search : searches)
+    {
+        search.tried = search.projected = search.checks = 0;
+        search.active = true;
+        search.chasing = false;
+    }
     status();
 
-    configurePracticeWorker(worker, published > 0);
+    // Each core gets its own prefix cache, beam and verification budget.
+    // Results can be filtered immediately without restarting either pass.
     auto request = KailleraExport::Combo::request(record,player,opponent,options);
     if (published) request.insert("published",published);
-    const auto json = QJsonDocument(request).toJson(QJsonDocument::Compact);
-    worker.start(QCoreApplication::applicationFilePath(),{"--combo-search",QString::fromUtf8(json),
-                 "--export-krec",path,"--export-rom",rom});
+    for (auto& search : searches)
+    {
+        auto& worker = search.worker;
+        configurePracticeWorker(worker, published > 0);
+        request.insert("practical",&search == &searches.back());
+        const auto json = QJsonDocument(request).toJson(QJsonDocument::Compact);
+        worker.start(QCoreApplication::applicationFilePath(),{"--combo-search",QString::fromUtf8(json),
+                     "--export-krec",path,"--export-rom",rom});
+    }
 }
 
-void ComboFinder::read()
+void ComboFinder::read(Search& search)
 {
+    auto& worker = search.worker;
     while (worker.canReadLine())
     {
         const auto row = worker.readLine();
         const auto json = QJsonDocument::fromJson(row.mid(row.indexOf(' ')+1)).object();
         if (row.startsWith("SEARCH "))
         {
-            tried = json["trials"].toInt();
-            projected = json["projected"].toInt();
-            chasing = json["chasing"].toBool();
+            search.tried = json["trials"].toInt();
+            search.projected = json["projected"].toInt();
+            search.checks = json["checks"].toInt();
+            search.chasing = json["chasing"].toBool();
             status();
         }
         else if (row.startsWith("COMBO ") || row.startsWith("OPENER "))
@@ -502,76 +623,137 @@ void ComboFinder::read()
             const auto lines = json["branches"].toArray();
             if (lines.size() != 1 && lines.size() != 4) continue;
             Route route(lines.size());
+            std::vector<Execution> ratings(lines.size());
             bool valid = true;
             for (int i = 0; i < lines.size(); ++i)
-                valid &= KailleraExport::Combo::decode(lines[i].toObject(),route[i]);
-            if (valid) add(std::move(route),row.startsWith("OPENER "));
+                valid &= KailleraExport::Combo::decode(lines[i].toObject(),route[i],ratings[i]);
+            if (valid) add(std::move(route),std::move(ratings),row.startsWith("OPENER "));
         }
     }
 }
 
 QString ComboFinder::counts() const
 {
-    return QString("%L1 screened   ·   %L2 in-game").arg(projected).arg(tried);
+    return QString("%L1 screened   ·   %L2 in-game")
+        .arg(searches[0].projected+searches[1].projected).arg(searches[0].tried+searches[1].tried);
 }
 
 void ComboFinder::status()
 {
-    summary->setText(QString("COMBOS   %1").arg(routes->count()));
-    progress->setText(tried == 0 ? "Restoring the replay…" :
-        QString("%1   ·   %2").arg(chasing ? "Tech chases" : "Searching",counts()));
-}
-
-void ComboFinder::finished(const QString& error)
-{
-    cancel->hide();
-    progress->setText(!error.isEmpty() ? error :
-        QString("%1   ·   %2").arg(stopped ? "Stopped" : "Complete",counts()));
-    if (!routes->count())
-    {
-        empty->setText(stopped ? "Edit the search to try again." :
-            "No matching combo found. Try a different opener, a nearby frame or fewer route goals.");
-        return;
-    }
-    if (static_cast<Item*>(routes->item(0))->opener)
+    const bool running = searches[0].active || searches[1].active;
+    const bool chasing = std::all_of(searches.begin(),searches.end(),[](const auto& s) { return !s.active || s.chasing; });
+    cancel->setVisible(running);
+    summary->setText(QString("COMBOS   %1").arg(visible));
+    progress->setToolTip(QString("Screened counts attack timings across both searches. In-game counts controller sequences "
+                         "tested by the emulator.\n%L1 timing and stick checks. Each result passes a replay check.")
+                         .arg(searches[0].checks+searches[1].checks));
+    const auto state = running ? (chasing ? "Tech chases" : "Searching") : stopped ? "Stopped" : "Complete";
+    progress->setText(running && !(searches[0].tried+searches[1].tried) ? "Restoring the replay…" :
+                      QString("%1   ·   %2").arg(state,counts()));
+    if (!running && !failure.isEmpty()) progress->setText(failure);
+    else if (!running && visible && routes->currentItem() && static_cast<Item*>(routes->currentItem())->opener)
     {
         summary->setText("OPENER");
         progress->setText("No linked follow-up found. You can still practice this opener.");
     }
+    if (!visible)
+    {
+        if (routes->count()) empty->setText(running ?
+            "Looking for combos at this difficulty…\nChoose All levels to see the other results." :
+            "No combos at this difficulty.\nChoose All levels to see the other results.");
+        else if (running) empty->setText("Checking controller inputs from this frame…");
+        else empty->setText(stopped ? "Edit the search to try again." :
+            "No matching combo found. Try a different opener, a nearby frame or fewer route goals.");
+    }
 }
 
-void ComboFinder::add(Route route, bool opener)
+void ComboFinder::finished(Search& search,const QString& error)
+{
+    search.active = false;
+    if (!error.isEmpty()) failure = error;
+    status();
+}
+
+void ComboFinder::add(Route route,std::vector<Execution> execution,bool opener)
 {
     const QSignalBlocker block(routes);
-    auto* item = new Item(std::move(route),opener);
+    auto* item = new Item(std::move(route),std::move(execution),opener);
     for (int i = 0; i < routes->count(); ++i)
     {
         auto* old = static_cast<Item*>(routes->item(i));
-        if (old->key != item->key) continue;
-        if (old->score > item->score)
+        if (old->key != item->key || old->difficulty != item->difficulty || old->opener != opener) continue;
+        if (old->score >= item->score)
         {
             delete item;
             return;
         }
-        // Never replace the inputs under a playing cursor. An improved
-        // alternative can still be listed alongside the active lesson.
         if (used && old == routes->currentItem()) continue;
+        if (old == routes->currentItem()) routes->setCurrentItem(nullptr);
         delete routes->takeItem(i);
         break;
     }
     routes->addItem(item);
     routes->sortItems(Qt::DescendingOrder);
-    routes->show();
-    empty->hide();
-    status();
-    // Follow improvements as they arrive, until the user chooses a
-    // route, inspects its inputs, starts playback or scrubs the timeline.
-    if (!routes->currentItem() || (!used && routes->item(0) == item))
+    filter();
+}
+
+void ComboFinder::filter()
+{
+    const QSignalBlocker block(routes);
+    const int mode = difficulty->currentIndex();
+    const bool onlyOpeners = routes->count() && static_cast<Item*>(routes->item(0))->opener;
+    const auto eligible = [&](const Item& item) {
+        if (item.opener && !onlyOpeners) return false;
+        return !mode || (mode == 4 ? item.difficulty == Difficulty::TAS : int(item.difficulty) < mode);
+    };
+    // Retain alternatives across levels. In each view show one best
+    // version per move string, keeping a lesson in use under the cursor.
+    auto* current = static_cast<Item*>(routes->currentItem());
+    auto* pinned = used && current && eligible(*current) ? current : nullptr;
+    Item* best = nullptr;
+    Item* alternative = nullptr;
+    std::set<QString> seen;
+    visible = 0;
+    for (int i = 0; i < routes->count(); ++i)
     {
-        routes->setCurrentRow(0);
-        routes->scrollToTop();
-        select(false);
+        auto* row = static_cast<Item*>(routes->item(i));
+        const bool show = eligible(*row) && (!pinned || pinned == row || pinned->key != row->key) &&
+                          seen.insert(row->key).second;
+        if (row->isHidden() == show)
+        {
+            row->setFlags(show ? Qt::ItemIsSelectable|Qt::ItemIsEnabled : Qt::NoItemFlags);
+            row->setHidden(!show);
+        }
+        if (!show) continue;
+        if (!best) best = row;
+        if (used && current && row->key == current->key) alternative = row;
+        ++visible;
     }
+    routes->setVisible(best != nullptr);
+    empty->setVisible(!best);
+    if (!pinned && current != best)
+    {
+        // Lowering the limit while studying a move sequence should
+        // switch to its easier inputs if such a version exists.
+        used = alternative != nullptr;
+        if (alternative) best = alternative;
+        routes->setCurrentItem(best);
+        if (best)
+        {
+            if (alternative) routes->scrollToItem(alternative);
+            else routes->scrollToTop();
+            select(false);
+        }
+        else
+        {
+            steps->hide();
+            detail->hide();
+            links->hide();
+            links->clear();
+            clearSelection();
+        }
+    }
+    status();
 }
 
 void ComboFinder::select(bool play)
@@ -630,12 +812,19 @@ void ComboFinder::details()
     }
     else
     {
-        detail->setText(QString("COVERAGE   ·   REACT F%1").arg(line.techFrame+options.reaction+1));
-        for (const auto& response : route)
-            link(QString("%1  %2    ·    %3").arg(techName(response.tech),
+        detail->setText(selection->decision ? QString("COVERAGE   ·   REACT F%1").arg(selection->decision) :
+                                             QString("COVERAGE   ·   SHARED INPUTS"));
+        for (size_t i = 0; i < route.size(); ++i)
+        {
+            const auto& response = route[i];
+            const auto& rating = selection->execution[i];
+            link(QString("%1  %2   ·   %3   ·   %4").arg(techName(response.tech),
                 response.ko ? (response.returned ? QString("KO") : QString("KO, return unconfirmed")) :
                               QString("+%1%").arg(response.hits.back().damage),
-                moves(response,true)),response.techFrame);
+                level(rating.level()),moves(response,true)),response.techFrame);
+            auto* item = links->item(int(i));
+            item->setToolTip(item->toolTip()+"\n"+explain(rating));
+        }
         links->setCurrentRow(branch);
     }
     detail->show();
@@ -667,7 +856,11 @@ void ComboFinder::showBranch(int i, bool play)
     if (!selection || i<0 || i>=int(selection->route.size())) return;
     branch = i;
     if (selection->route.size()>1 && !steps->isChecked()) links->setCurrentRow(i);
-    showRoute({selection->route[i],options,1},play);
+    const auto& line = selection->route[i];
+    auto playback = options;
+    if (selection->route.size() > 1)
+        playback.reaction = (selection->decision ? selection->decision-1 : int(line.inputs.size())) - line.techFrame;
+    showRoute({line,playback,1},play);
 }
 
 ComboTrack::ComboTrack()
@@ -710,9 +903,10 @@ QString ComboTrack::description() const
 {
     if (!lesson) return {};
     const auto& line = lesson->line;
-    if (line.techFrame >= 0 && index >= line.techFrame &&
-        index <= line.techFrame+lesson->options.reaction)
-        return techName(line.tech)+QString("   ·   React on F%1").arg(line.techFrame+lesson->options.reaction+1);
+    const int shared = line.techFrame+lesson->options.reaction;
+    if (line.techFrame >= 0 && index >= line.techFrame && index <= shared)
+        return techName(line.tech)+(shared >= int(line.inputs.size()) ? QString("   ·   Shared inputs") :
+                                    QString("   ·   React on F%1").arg(shared+1));
     for (const auto& hit : line.hits)
         if (hit.frame >= index)
             return QString("F%1   ·   %2").arg(hit.frame).arg(name(hit.move));

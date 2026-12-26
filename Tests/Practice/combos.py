@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "Examples"
 UP_TILT, UP_SMASH, NAIR, FAIR, DAIR, F_THROW = 4, 7, 9, 10, 13, 14
 LEFT, RIGHT, IN_PLACE, MISSED = 2, 3, 4, 5
+EASY, MEDIUM, HARD, TAS = range(4)
 
 
 def pads(branch):
@@ -138,11 +139,22 @@ class Check:
                 assert len(route) in (1, 4)
                 for branch in route:
                     hits = branch["hits"]
-                    assert hits and hits[0][3] and hits[-1][1] <= len(pads(branch))
+                    inputs = pads(branch)
+                    assert hits and hits[0][3] and hits[-1][1] <= len(inputs)
+                    assert branch["difficulty"] in (EASY, MEDIUM, HARD, TAS)
+                    assert all(1 <= f <= len(inputs) and 1 <= count <= len(inputs)
+                               for _, f, count in branch["cues"])
+                    assert len(set(cue[0] for cue in branch["cues"])) == len(branch["cues"])
+                    # A full one-frame reversal in either axis should
+                    # never be sold as a human-friendly input. Ignore DI.
+                    stick = [struct.unpack("bb", struct.pack("<H", p & 0xffff)) for p, _ in inputs]
+                    if any(abs(a - b) >= 108 and a * b < 0
+                           for prev, now in zip(stick, stick[1:]) for a, b in zip(prev, now)):
+                        assert branch["difficulty"] == TAS
                     assert all(a[1] < b[1] for a, b in zip(hits, hits[1:]))
                     assert sum(h[3] for h in hits) <= 9
                     if branch["ko"]:
-                        assert hits[-1][1] <= branch["koFrame"] <= len(pads(branch))
+                        assert hits[-1][1] <= branch["koFrame"] <= len(inputs)
                     else:
                         assert not branch["returned"] and branch["koFrame"] == 0
                 results.append(route)
@@ -189,20 +201,41 @@ class Check:
                 assert timeline[record + t][2] == timeline[record][2] + damage, (branch["tech"], t, damage)
 
 
+def replay_ko(check, recording, frame, initial, best, name):
+    # Replay the exported inputs independently with the ordinary renderer.
+    modified = bytearray(recording)
+    for i, (attacker, target) in enumerate(pads(best)):
+        write_input(modified, frame + i, attacker, target)
+    rendered = check.convert(name, modified)
+    replay = frames(rendered, 1)
+    for _, t, damage, _ in best["hits"]:
+        assert replay[frame+t][2] == initial + damage
+    assert replay[frame + best["koFrame"]][0] <= 3
+    attacker = frames(rendered, 0, include_air=True)
+    end = frame + len(pads(best))
+    assert attacker[end][0] > 9 and not attacker[end][-1]
+
+
 def check_corner(check):
     recording = yoshi_falcon()
     archive = check.convert("corner", recording)
     timeline = frames(archive, 1)
     assert timeline[1160][2] == 0 and timeline[1167][2] == 12
+
+    def moves(branch):
+        return tuple(m for m, _, _, new in branch["hits"] if new)
+
     for frame, options in [(1160, dict(first=UP_TILT)), (1167, {})]:
         routes = check.search(archive, frame, **options)
         direct = [r[0] for r in routes if len(r) == 1]
         winners = [b for b in direct if b["ko"] and b["hits"][0][1] == 1167 - frame]
-        sequences = {tuple(m for m, _, _, new in b["hits"] if new) for b in winners}
+        sequences = {moves(b) for b in winners}
         assert len(sequences) >= 5, (frame, sequences)
         safe = [b for b in winners if b["returned"]]
-        assert len({tuple(m for m, _, _, new in b["hits"] if new) for b in safe}) >= 5
+        assert len({moves(b) for b in safe}) >= 5
         assert check.stats["projected"] > check.stats["trials"] > 0
+        assert check.stats["checks"] > 0
+        assert any(b["difficulty"] == TAS and b["hits"][-1][2] + timeline[frame][2] >= 90 for b in safe)
         assert max(sum(h[3] for h in b["hits"]) for b in direct) >= 6
         assert check.first_ko < 10000, check.first_ko
         best = max(safe, key=lambda b: b["hits"][-1][2])
@@ -212,20 +245,23 @@ def check_corner(check):
             # Exercise the return inputs as well as a long combo.
             best = max(safe, key=lambda b: len(pads(b)) - b["koFrame"])
             assert len(pads(best)) > best["koFrame"]
-        # Independently play the emitted pads through the ordinary renderer.
-        modified = bytearray(recording)
-        for i, (attacker, target) in enumerate(pads(best)):
-            write_input(modified, frame + i, attacker, target)
-        rendered = check.convert(f"corner-{frame}", modified)
-        replay = frames(rendered, 1)
-        for _, t, damage, _ in best["hits"]:
-            assert replay[frame+t][2] == timeline[frame][2] + damage
-        assert replay[frame + best["koFrame"]][0] <= 3
-        attacker = frames(rendered, 0, include_air=True)
-        end = frame + len(pads(best))
-        assert attacker[end][0] > 9 and not attacker[end][-1]
+        replay_ko(check, recording, frame, timeline[frame][2], best, f"corner-{frame}")
         print("Yoshi / Falcon", frame, len(sequences), "distinct KO routes verified",
               check.stats["frames"], "emulated frames", flush=True)
+
+        # The practical pass gets its own search budget. A filter on
+        # the unrestricted pass alone would hide every KO in this case.
+        practice = check.search(archive, frame, practical=True, **options)
+        direct = [r[0] for r in practice if len(r) == 1]
+        assert check.stats["checks"] > 0 and any(b["difficulty"] == EASY for b in direct)
+        smooth = [b for b in direct if b["difficulty"] <= MEDIUM and b["returned"]]
+        assert len({moves(b) for b in smooth}) >= 3
+        assert any(moves(b) in sequences for b in smooth)
+        best = max(smooth, key=lambda b: b["hits"][-1][2])
+        assert best["hits"][-1][2] + timeline[frame][2] >= 65
+        replay_ko(check, recording, frame, timeline[frame][2], best, f"smooth-{frame}")
+        print("Yoshi / Falcon", frame, len(smooth), "KO variants through Medium, best adds",
+              best["hits"][-1][2], "damage", flush=True)
 
     # One tap away puts Falcon over the platform. The follow-up needs
     # to reach him before the landing and leave time for the next move.
@@ -256,6 +292,14 @@ def check_center(check):
     assert best["hits"][-1][2] >= 70
     assert max(sum(h[3] for h in b["hits"]) for b in direct) >= 6
     print("Mario / Falcon from neutral", best["hits"][-1][2], "damage", flush=True)
+
+    # A landing cancel too early in a falling aerial can expire during
+    # hitlag. Keep the easier pass capable of continuing after contact.
+    routes = check.search(archive, 1230, first=0, practical=True)
+    direct = [r[0] for r in routes if len(r) == 1]
+    assert max(b["hits"][-1][2] for b in direct if b["difficulty"] <= MEDIUM) >= 45
+    assert max(b["hits"][-1][2] for b in direct if b["difficulty"] <= HARD) >= 60
+    print("Mario / Falcon practical follow-ups after landing passed", flush=True)
 
 
 def check_us(check):
@@ -370,6 +414,7 @@ def main():
             chase = next(r for r in routes if len(r) == 4)
             assert chase[0]["hits"][0] == [UP_SMASH, 0, 0, True]
             assert all(b["conditional"] for b in chase)
+            assert all(b["difficulty"] == TAS for b in chase)
             check.replay(recording, 1449, chase, 0)
             print("Remix continuation from hitlag and four-way tech chase passed")
 

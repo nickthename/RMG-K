@@ -328,7 +328,7 @@ struct Planner
     void flight(const Arc&);
     void aerials();
     Plan make(const Trial&) const;
-    std::vector<Plan> select(int count);
+    std::vector<Plan> select(int count, bool practical);
 };
 
 void Planner::grounded()
@@ -607,7 +607,7 @@ Plan Planner::make(const Trial& t) const
     return plan;
 }
 
-std::vector<Plan> Planner::select(int count)
+std::vector<Plan> Planner::select(int count, bool practical)
 {
     std::vector<Plan> out;
     auto append = [&](Plan plan) {
@@ -652,6 +652,10 @@ std::vector<Plan> Planner::select(int count)
         // can send them back offstage. Wait for the crossing before
         // drifting so that the hit is on the intended side.
         const int at = last-startup(s.p.character,Nair)-1;
+        // Also try meeting the crossover earlier. It gives the jump
+        // some slack when the defender would be able to act soon.
+        if (practical && at > physics.knee+4)
+            append(make({Nair,{Short},at-2,s.p.facing,dir*80,0,0,0}));
         if (at > physics.knee+2)
             append(make({Nair,{Short},at,s.p.facing,dir*80,0,0,0}));
     }
@@ -788,6 +792,26 @@ std::vector<Plan> Planner::select(int count)
     }
     if (required != Any) for (auto& plan : falling) append(std::move(plan));
 
+    // In the second search, favor contact away from the end of stun
+    // and simple approaches before similar arcs get deduplicated. The
+    // original search still tries its quickest and most damaging line.
+    if (practical)
+        for (auto& t : pool)
+        {
+            const auto& a = t.arc;
+            if (!opening) t.cost += .16f*std::max(0,3-(last-t.contact));
+            if (!aerial(t.move)) continue;
+            if (a.jump)
+            {
+                t.cost += .18f;
+                if (a.after*a.drift < 0) t.cost += .21f;
+                if (t.at-a.jump <= 2) t.cost += .40f;
+            }
+            const int x = t.move == Fair ? t.face : t.move == Bair ? -t.face : 0;
+            if (t.post*x < 0) t.cost += .45f;
+            if (a.fast && t.move == Uair) t.cost += .14f;
+        }
+
     // Retain several kinds of approach and timing per move. A hundred
     // near-identical intersections on the same arc should occupy one
     // slot before crowding out a different jump or attack entirely.
@@ -864,13 +888,13 @@ std::vector<Plan> Planner::select(int count)
 }
 std::vector<Plan> propose(const Position& s, const std::vector<practice::Fighter>& target,
                           Move required, Move finish, int count, bool opening,
-                          const Arena& arena, int* projected, int limit)
+                          const Arena& arena, int* projected, int limit, bool practical)
 {
     if (target.size() < 2 || count < 1) return {};
     Planner planner(s,target,required,finish,opening,arena,limit);
     planner.grounded();
     planner.aerials();
     if (projected) *projected += planner.projected;
-    return planner.select(count);
+    return planner.select(count,practical);
 }
 }

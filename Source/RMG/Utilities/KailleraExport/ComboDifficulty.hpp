@@ -1,0 +1,55 @@
+#pragma once
+
+#include "ComboPlanner.hpp"
+
+namespace KailleraExport::Combo
+{
+using namespace practice::combo;
+
+enum class Difficulty { Easy, Medium, Hard, TAS };
+
+// One observation is one demand on the player, not one hit. Keep an
+// example frame for each reason so the viewer can explain its estimate.
+struct Execution
+{
+    enum Factor
+    {
+        Reversal, Whip, Turn, Flick, RapidTap, Drift, Cancel, QuickCancel,
+        TightLink, Switchback, Read, LateRead, Narrow, Vertical, Precision,
+        Walk, Landing, Sensitive, Count
+    };
+    struct Evidence { int frame = 0, count = 0; };
+    std::array<Evidence,Count> evidence{};
+
+    void note(Factor what, int frame)
+    {
+        auto& item = evidence[what];
+        if (!item.count++) item.frame = frame;
+    }
+    int times(Factor what) const { return evidence[what].count; }
+    int effort() const;
+    Difficulty level() const;
+};
+
+// Observe actions the game accepted. A jump button alone doesn't tell
+// us whether a jump was spent, cancelled, held, or ignored in hitlag.
+struct Motion
+{
+    Execution execution;
+    int jump = -1;
+    void observe(const Position& before, const Position& after, int frame);
+};
+
+// Add demands from the attacker track to the observed movement and
+// any timing windows measured by the emulator.
+Execution controls(const Line& line, Execution cost = {});
+// First frame requiring a different player input across the four tech
+// responses. Zero means the player can play all four the same way.
+int decisionFrame(const std::array<const Line*,4>& branches);
+void reaction(Execution& execution, int frames, int landing);
+
+// The practice search budgets two samples for turning the stick. Keep
+// the original command frames and allow the ROM to reject lost drift.
+void prepareStick(std::vector<uint32_t>& pads);
+uint32_t steer(const std::vector<Pads>& inputs, int at, uint32_t desired);
+}

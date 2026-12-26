@@ -1,8 +1,134 @@
-#include "RMG/Utilities/KailleraExport/ComboPlanner.hpp"
+#include "RMG/Utilities/KailleraExport/ComboDifficulty.hpp"
 #include <cassert>
+
+static void difficultyTests()
+{
+    using namespace KailleraExport::Combo;
+    using E = Execution;
+    constexpr auto right = stick(80,0), left = stick(-80,0);
+    constexpr auto down = stick(0,-80), up = stick(0,72);
+    auto rate = [](std::initializer_list<uint32_t> inputs) {
+        Line line;
+        for (auto input : inputs) line.inputs.push_back({input,line.inputs.size()%2 ? up : down});
+        return controls(line);
+    };
+    // Different fingers, holds, and the target's frantic DI cost nothing.
+    assert(rate({A,R,0,Z}).level() == Difficulty::Easy);
+    assert(rate({A,0,R,0,0}).level() == Difficulty::Easy);
+    assert(rate({A,A,A,A,A,A}).level() == Difficulty::Easy);
+    assert(rate({A,0,A}).times(E::RapidTap) == 1);
+    assert(rate({down,down|A,down}).level() == Difficulty::Easy);
+    assert(rate({down,up|A}).level() == Difficulty::TAS);
+    assert(rate({down,0,up|A}).level() == Difficulty::Hard);
+    assert(rate({down,0,0,up|A}).level() == Difficulty::Medium);
+    assert(rate({down,0,0,0,up|A}).level() == Difficulty::Easy);
+    for (auto sign : {-1,1})
+    {
+        const auto drift = stick(80*sign,0), bair = A|stick(-72*sign,0);
+        const auto snap = rate({drift,bair,drift});
+        assert(snap.level() == Difficulty::TAS && snap.times(E::Reversal) == 2);
+        assert(snap.evidence[E::Reversal].frame == 2);
+        assert(rate({drift,down|A,drift}).level() == Difficulty::TAS);
+        assert(rate({drift,A,drift}).level() == Difficulty::Medium);
+        assert(rate({drift,0,0,bair,0,0,drift}).level() == Difficulty::Hard);
+        assert(rate({drift,0,0,bair,0,0,0,0,0,0,0,drift}).level() < Difficulty::Hard);
+    }
+    std::vector<uint32_t> plan{right,right|Z,left|A};
+    prepareStick(plan);
+    assert((plan == std::vector<uint32_t>{0,Z,left|A}));
+    std::vector<Pads> track{{right,0},{left|A,0}};
+    assert(steer(track,2,right|Z) == Z);
+    track.push_back({});
+    assert(!steer(track,3,right));
+    track.push_back({});
+    assert(steer(track,4,right) == right);
+
+    // Actual jump expenditure into an aerial, not the presence of a
+    // jump button, distinguishes Yoshi's cancel from a normal aerial.
+    auto jumpToAir = [](int character,int interval,bool fall = false) {
+        Motion motion;
+        Position start{};
+        start.p.character = character;
+        start.p.action = 0x16;
+        start.p.air = true;
+        start.body.jumps = 1;
+        auto jump = start;
+        jump.p.action = 0x19;
+        jump.body.jumps = 0;
+        motion.observe(start,jump,3);
+        if (fall)
+        {
+            auto next = jump;
+            next.p.action = 0x1a;
+            motion.observe(jump,next,4);
+            jump = next;
+        }
+        auto attack = jump;
+        attack.p.action = 0xd4;
+        motion.observe(jump,attack,3+interval);
+        motion.observe(attack,attack,4+interval);
+        return motion.execution;
+    };
+    auto djc = jumpToAir(6,1);
+    assert(djc.level() == Difficulty::Hard && djc.times(E::QuickCancel) == 1);
+    djc.note(E::QuickCancel,50);
+    assert(djc.level() == Difficulty::TAS);
+    assert(jumpToAir(11,2).level() == Difficulty::Hard);
+    assert(jumpToAir(6,5).level() == Difficulty::Medium);
+    assert(jumpToAir(6,40,true).level() == Difficulty::Easy);
+    assert(jumpToAir(7,1).level() == Difficulty::Easy);
+    Motion approach;
+    Position walking{},landing{},attack{};
+    walking.p.action = 0x0c;
+    walking.body.x = -35;
+    landing.p.action = 0x1f;
+    landing.body.animation = 3;
+    attack.p.action = 0xcf;
+    approach.observe(walking,attack,10);
+    assert(approach.execution.level() == Difficulty::Easy);
+    approach.observe(landing,attack,30);
+    assert(approach.execution.level() == Difficulty::Medium);
+    assert(approach.execution.times(E::Walk) == 1 && approach.execution.times(E::Landing) == 1);
+    landing.body.animation = 6;
+    approach.observe(landing,attack,50);
+    assert(approach.execution.times(E::Landing) == 1);
+    E aim;
+    aim.note(E::Precision,80);
+    assert(aim.level() == Difficulty::Hard);
+    aim.note(E::TightLink,132);
+    assert(aim.level() == Difficulty::TAS);
+    E timing;
+    timing.note(E::Narrow,23);
+    assert(timing.level() == Difficulty::Medium);
+    timing.note(E::TightLink,40);
+    assert(timing.level() == Difficulty::Hard);
+    timing.note(E::TightLink,120);
+    assert(timing.level() == Difficulty::TAS && timing.evidence[E::TightLink].frame == 40);
+    E answer;
+    reaction(answer,18,30);
+    assert(answer.level() == Difficulty::Easy);
+    reaction(answer,12,30);
+    assert(answer.level() == Difficulty::Hard);
+    reaction(answer,9,30);
+    assert(answer.level() == Difficulty::TAS && answer.evidence[E::Read].frame == 40);
+    Line roll, other, inPlace, miss;
+    inPlace.inputs.resize(31);
+    roll.inputs.resize(45);
+    other.inputs.resize(43);
+    miss.inputs.resize(40);
+    roll.inputs[29].opponent = left | Z;
+    other.inputs[29].opponent = right | Z;
+    std::array<const Line*,4> branches{&inPlace,&roll,&other,&miss};
+    assert(!decisionFrame(branches)); // attacker can cover all four without a read
+    roll.inputs[41].player = right;
+    assert(decisionFrame(branches) == 42); // shortest response has already ended
+    miss.inputs[30].player = A;
+    assert(decisionFrame(branches) == 31);
+}
 
 void comboTests()
 {
+    difficultyTests();
     using namespace KailleraExport::Combo;
     using practice::Direction;
     using practice::Tech;

@@ -24,5 +24,5 @@ bool possibleKO(const Position&, const Arena&);
 std::vector<Plan> propose(const Position&, const std::vector<practice::Fighter>& target,
                           Move required, Move finish, int count, bool opening,
                           const Arena& arena = {}, int* projected = nullptr,
-                          int limit = 3);
+                          int limit = 3, bool practical = false);
 }

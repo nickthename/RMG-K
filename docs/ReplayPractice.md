@@ -29,9 +29,11 @@ Pause at an opening, choose **Play as** and click **Find combo**. The search use
 
 Click **Find combos**. The viewer selects the best result as the search runs. Once you pick a route, play it, step through it or open **Inputs**, the selection stays put. **Stop** keeps the results already found. Click a row to play it in the replay viewer, use the speed control to slow down, or step through individual frames. F0 is the replay cursor. A green dot marks each hit. **Inputs** highlights the current button and stick combination as the route plays and shows frame ranges for holds. Click an input to see that frame with both controllers displayed.
 
+Use **Difficulty** above the results to filter instantly, even during a search. Try **Up to Medium** for practice or **Up to Hard** to include demanding links. **Easy only** and **TAS only** isolate the ends of the scale. **All levels** is the default. You see one version of each move sequence at a time. Lowering the limit can reveal a slower version with more forgiving inputs. Hover over a result for the reasons and example frames.
+
 For a KO, click the KO frame under **Jump to hit** to see the finish. The demo can continue after the KO to show the attacker landing. The list puts KOs with a confirmed landing first, then favors quicker finishes. **Return unconfirmed** means the opponent was KO’d but the solver couldn’t demonstrate getting back onstage. Check your remaining jumps before practicing that route. Other combos rank by damage added.
 
-**Tech chase** rows appear in the same list. The damage range covers all four responses. Pick **In place**, **Roll left**, **Roll right** or **Missed tech** to see the corresponding follow-ups and inputs. The highlighted interval on the timeline shows when the attacker's inputs must match. Each branch can continue for several moves. **If they land** means the opponent can act just before touching down, so a jump could avoid the chase. A tech chase always depends on the landing and the player's response.
+**Tech chase** rows appear in the same list. The damage range covers all four responses and the difficulty reflects the hardest branch. Pick **In place**, **Roll left**, **Roll right** or **Missed tech** to see each response, its rating and its inputs. The highlighted interval on the timeline shows the shared inputs. **React** marks the first frame that actually calls for a different input, which can be later than the minimum you set. Each branch can continue for several moves. **If they land** means the opponent can act just before touching down, so a jump could avoid the chase. A tech chase always depends on the landing and the player's response.
 
 Choose **Practice combo** to take over at F0 after up to 45 frames of lead-in. Use physical controller 1 even when playing as P2. Check your controller mapping if a D-pad shortcut is missing.
 
@@ -47,9 +49,17 @@ The overlay shows your inputs and the target's stick and tech timing. On a live 
 
 To try the US example, open `Examples/us-tech-right.krec`, select P1 and pause on frame 30. Try **Neutral air** with **Forward throw** second and **Forward air** as the finisher. Look for at least 42% damage. The solver can insert other moves before the finisher. Clear the goals and try **Any opener** to compare other routes.
 
+### How difficulty is estimated
+
+The estimate assumes a conventional analog stick. **Easy** means few detected demands. **Medium** includes practiced inputs such as a double-jump cancel with some timing room. **Hard** can include one exact link, a quick cancel or a fast change of direction. **TAS** flags tool-assisted precision, such as a one-frame stick reversal, several exact links, repeated instant cancels or a very early tech read. Several smaller demands can also add up.
+
+The solver checks the attacker's actual stick path, button presses and in-game actions. Holding down from a fast fall into down air is easier than reversing straight into up air. Pressing A then R can use different fingers. Repeatedly pressing the same button earns a penalty. The opponent's DI and extra hits from a single attack do not count as extra commands.
+
+For follow-ups the emulator shifts a jump, attack or stick change and the inputs that follow it by one or two frames. For partial horizontal holds it also tries a stronger and weaker stick position, eight units each way on an 80-unit radius. It checks whether the same move still connects before the opponent can escape. Only the tightest check per move counts. These tests measure local tolerance. The later combo might still change, and the rating cannot predict an individual player's success rate.
+
 ### How the search works
 
-A separate local emulator restores the recording and checks both fighters against the selected frame. The two counters measure different work.
+Two local emulator workers restore the same frame and check both fighters. One pursues the strongest routes. The other has its own budget to try simpler approaches, leave time to move the stick and favor more forgiving follow-ups. Both run together so changing difficulty does not restart the search. The two counters sum work across both passes. Hover over them to see the additional timing and stick checks.
 
 - **Screened** counts attack timings considered along projected approaches, jumps and drifts. The solver uses Launch Lab’s US move measurements, the players’ motion, the stage floors and the opponent’s path in the game to prioritize likely contacts.
 - **In-game** counts controller sequences tried from the selected frame or a later point in a route. Each attempt runs the ROM to check contact, damage, recovery and any opportunity to escape or tech. A single trial can span dozens of frames. Neither counter converts directly to the trial count in Launch Lab.
@@ -106,6 +116,6 @@ The memory readers come from [RMGR recorder PR #310](https://github.com/Jay-Day/
 
 ## Checks
 
-Run `Tests/Practice/run.sh` for search, controller planning, legacy RMGR parsing and defense. After a Linux release build, `Tests/Practice/integration.sh` checks rollback, stock icon decoding, controller behavior, demo playback and retries with a simulated match.
+Run `Tests/Practice/run.sh` for search, controller planning, execution ratings, legacy RMGR parsing and defense. After a Linux release build, `Tests/Practice/integration.sh` checks rollback, stock icon decoding, controller behavior, demo playback and retries with a simulated match.
 
 For a full check, run `python3 Tests/Practice/combos.py --us "/path/to/US.z64" --remix "/path/to/Remix.z64"` with a working OpenGL display. The Remix argument is optional. The test uses the example recordings and generates controller inputs for Dream Land, including Yoshi’s up tilt against Falcon at 0% near the side platform. It checks the opener and continuation separately, then plays selected routes and tech branches through the regular replay renderer to check damage, KOs and landings. No ROM is included.

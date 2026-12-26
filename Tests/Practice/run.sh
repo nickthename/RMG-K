@@ -8,6 +8,7 @@ src="$root/Source/RMG-Core"
 "$cxx" -std=c++20 -Wall -Wextra -Werror -I"$src" -I"$root/Source" ${CXXFLAGS:-} -UNDEBUG \
     "$root/Tests/Practice/practice.cpp" "$root/Tests/Practice/combo.cpp" \
     "$root/Source/RMG/Utilities/KailleraExport/ComboPlanner.cpp" \
+    "$root/Source/RMG/Utilities/KailleraExport/ComboDifficulty.cpp" \
     "$src/Practice/Search.cpp" \
     "$src/Practice/Rmgr.cpp" "$src/Practice/Defense.cpp" -lz -o "$out/test"
 "$out/test" "$@"

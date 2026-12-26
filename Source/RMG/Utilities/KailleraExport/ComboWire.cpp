@@ -36,7 +36,7 @@ bool settings(const QJsonObject& j, Options& opt)
 
 // A result always carries ordinary two-port controller words. The viewer
 // does not need to predict collisions or reconstruct the defender's inputs.
-QJsonObject encode(const Line& line)
+QJsonObject encode(const Line& line, const Execution& execution)
 {
     QByteArray pads(int(line.inputs.size())*8,Qt::Uninitialized);
     int offset = 0;
@@ -49,13 +49,20 @@ QJsonObject encode(const Line& line)
     QJsonArray hits;
     for (const auto& h : line.hits)
         hits.append(QJsonArray{int(h.move),h.frame,h.damage,h.newMove});
+    QJsonArray cues;
+    for (int i = 0; i < Execution::Count; ++i)
+    {
+        const auto& fact = execution.evidence[i];
+        if (fact.count) cues.append(QJsonArray{i,fact.frame,fact.count});
+    }
     return {{"inputs",QString::fromLatin1(pads.toBase64())}, {"hits",hits},
+            {"difficulty",int(execution.level())},{"cues",cues},
             {"tech",int(line.tech)}, {"techFrame",line.techFrame},
             {"conditional",line.conditional}, {"ko",line.ko},
             {"koFrame",line.koFrame}, {"returned",line.returned}};
 }
 
-bool decode(const QJsonObject& json, Line& line)
+bool decode(const QJsonObject& json, Line& line, Execution& execution)
 {
     const auto pads = QByteArray::fromBase64(json["inputs"].toString().toLatin1(),
                                              QByteArray::AbortOnBase64DecodingErrors);
@@ -85,7 +92,18 @@ bool decode(const QJsonObject& json, Line& line)
             h[2].toInt(-1) < 0 || h[2].toInt() > 999) return false;
         line.hits.push_back({Move(h[0].toInt()),h[1].toInt(),h[2].toInt(),h[3].toBool()});
     }
-    return line.hits.front().newMove && (line.ko ?
+    if (!json["cues"].isArray()) return false;
+    execution = {};
+    for (const auto& item : json["cues"].toArray())
+    {
+        const auto cue = item.toArray();
+        if (cue.size() != 3) return false;
+        const int issue = cue[0].toInt(-1), frame = cue[1].toInt(), count = cue[2].toInt();
+        if (issue < 0 || issue >= Execution::Count || frame < 1 || frame > pads.size()/8 ||
+            count < 1 || count > maxLength || execution.evidence[issue].count) return false;
+        execution.evidence[issue] = {frame,count};
+    }
+    return json["difficulty"].toInt(-1) == int(execution.level()) && line.hits.front().newMove && (line.ko ?
         line.koFrame >= line.hits.back().frame && line.koFrame <= int(line.inputs.size()) :
         !line.returned && line.koFrame == 0);
 }
