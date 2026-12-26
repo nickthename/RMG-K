@@ -25,8 +25,10 @@ def pads(branch):
 
 
 def write_input(krec, record, player, target):
-    # The supplied KRC1 examples consist entirely of two-player sync records.
+    # Two-player sync records, optionally preceded by a save manifest.
     offset = 400 + 11 * record
+    if krec[400] == 0x16:
+        offset += 5 + struct.unpack_from("<I", krec, 401)[0]
     assert krec[offset:offset + 3] == b"\x12\x08\x00"
     struct.pack_into("<II", krec, offset + 3, player, target)
 
@@ -43,7 +45,41 @@ def mirror():
     return krec
 
 
-def frames(archive, opponent):
+def yoshi_falcon():
+    # Select Yoshi/Falcon and Dream Land, then walk into up tilt at the
+    # outside of the left platform. All positions come from the controllers.
+    krec = bytearray((EXAMPLES / "us-tech-right.krec").read_bytes())
+    for t in range(39):
+        yoshi = (0x5000 if t < 10 else 0) | (80 if t < 17 else 0)
+        falcon = (0x5000 if t < 35 else 0) | (80 if t < 30 else 0)
+        write_input(krec, 425 + t, yoshi, falcon)
+    for t in range(550, 590):
+        pad = 0
+        if 562 <= t < 566:
+            pad = 0xb0
+        if 574 <= t < 578:
+            pad = 0x5000
+        if 580 <= t < 585:
+            pad = 0x80000000
+        write_input(krec, t, pad, 0)
+    for t in range(975, 1800):
+        yoshi = 0xb000 if 1015 <= t < 1044 else 0x2c00 if 1086 <= t < 1088 else 0
+        falcon = 0xb0 if 1088 <= t < 1092 else 0xd400 if 1128 <= t < 1149 else 0
+        write_input(krec, t, 0x80000025 if t == 1160 else yoshi, falcon)
+
+    # Falcon is locked on an empty cartridge. Build a blank local save
+    # with the roster available, in the emulator's word order.
+    save = bytearray(32768)
+    struct.pack_into(">BBxx2xBBHBB", save, 1104, 1, 1, 0, 0xff, 0xfff, 2, 3)
+    struct.pack_into(">H", save, 1508, 666)
+    struct.pack_into(">I", save, 1512, sum((i + 1) * v for i, v in enumerate(save)))
+    data = b"".join(save[i:i+4][::-1] for i in range(0, len(save), 4))
+    manifest = b"RMGKSAV1" + struct.pack("<III", 3, 0, len(data)) + data + bytes(4)
+    krec[400:400] = b"\x16" + struct.pack("<I", len(manifest)) + manifest
+    return krec
+
+
+def frames(archive, opponent, include_air=False):
     # Independent read of the practice RMGR's trailing frame index.
     raw = archive.read_bytes()
     length, count = struct.unpack_from("<ii", raw, len(raw) - 8)
@@ -54,7 +90,8 @@ def frames(archive, opponent):
     for i in range(count):
         record, = struct.unpack_from("<i", index, i * stride + 8)
         target = fighter.unpack_from(index, i * stride + 24 + opponent * fighter.size)
-        result[record] = (target[4], target[5], target[9])  # action, facing, damage
+        fields = (target[4], target[5], target[9])  # action, facing, damage
+        result[record] = fields + (bool(target[-1]),) if include_air else fields
     return result
 
 
@@ -90,9 +127,12 @@ class Check:
         request = dict(player=player, opponent=1-player, record=record, **options)
         results = []
         done = False
+        self.first_ko = None
+        stats = {}
         for row in self.run(archive, "--combo-search", json.dumps(request)):
             if row.startswith("SEARCH "):
-                done = json.loads(row[7:])["done"]
+                stats = json.loads(row[7:])
+                done = stats["done"]
             if row.startswith(("COMBO ", "OPENER ")):
                 route = json.loads(row.split(" ", 1)[1])["branches"]
                 assert len(route) in (1, 4)
@@ -101,8 +141,15 @@ class Check:
                     assert hits and hits[0][3] and hits[-1][1] <= len(pads(branch))
                     assert all(a[1] < b[1] for a, b in zip(hits, hits[1:]))
                     assert sum(h[3] for h in hits) <= 9
+                    if branch["ko"]:
+                        assert hits[-1][1] <= branch["koFrame"] <= len(pads(branch))
+                    else:
+                        assert not branch["returned"] and branch["koFrame"] == 0
                 results.append(route)
+                if len(route) == 1 and route[0]["ko"] and self.first_ko is None:
+                    self.first_ko = stats["frames"]
         assert done and results, request
+        self.stats = stats
         return results
 
     def reject(self, archive, reason, **options):
@@ -142,7 +189,78 @@ class Check:
                 assert timeline[record + t][2] == timeline[record][2] + damage, (branch["tech"], t, damage)
 
 
+def check_corner(check):
+    recording = yoshi_falcon()
+    archive = check.convert("corner", recording)
+    timeline = frames(archive, 1)
+    assert timeline[1160][2] == 0 and timeline[1167][2] == 12
+    for frame, options in [(1160, dict(first=UP_TILT)), (1167, {})]:
+        routes = check.search(archive, frame, **options)
+        direct = [r[0] for r in routes if len(r) == 1]
+        winners = [b for b in direct if b["ko"] and b["hits"][0][1] == 1167 - frame]
+        sequences = {tuple(m for m, _, _, new in b["hits"] if new) for b in winners}
+        assert len(sequences) >= 5, (frame, sequences)
+        safe = [b for b in winners if b["returned"]]
+        assert len({tuple(m for m, _, _, new in b["hits"] if new) for b in safe}) >= 5
+        assert check.stats["projected"] > check.stats["trials"] > 0
+        assert max(sum(h[3] for h in b["hits"]) for b in direct) >= 6
+        assert check.first_ko < 10000, check.first_ko
+        best = max(safe, key=lambda b: b["hits"][-1][2])
+        assert best["hits"][-1][2] + timeline[frame][2] >= 75
+        assert min(b["koFrame"] for b in safe) < 160
+        if frame == 1167:
+            # Exercise the return inputs as well as a long combo.
+            best = max(safe, key=lambda b: len(pads(b)) - b["koFrame"])
+            assert len(pads(best)) > best["koFrame"]
+        # Independently play the emitted pads through the ordinary renderer.
+        modified = bytearray(recording)
+        for i, (attacker, target) in enumerate(pads(best)):
+            write_input(modified, frame + i, attacker, target)
+        rendered = check.convert(f"corner-{frame}", modified)
+        replay = frames(rendered, 1)
+        for _, t, damage, _ in best["hits"]:
+            assert replay[frame+t][2] == timeline[frame][2] + damage
+        assert replay[frame + best["koFrame"]][0] <= 3
+        attacker = frames(rendered, 0, include_air=True)
+        end = frame + len(pads(best))
+        assert attacker[end][0] > 9 and not attacker[end][-1]
+        print("Yoshi / Falcon", frame, len(sequences), "distinct KO routes verified",
+              check.stats["frames"], "emulated frames", flush=True)
+
+    # One tap away puts Falcon over the platform. The follow-up needs
+    # to reach him before the landing and leave time for the next move.
+    routes = check.search(archive, 1167, direction=0)
+    safe = [r[0] for r in routes if len(r) == 1 and r[0]["ko"] and r[0]["returned"]]
+    best = max(safe, key=lambda b: b["hits"][-1][2])
+    assert best["hits"][0] == [UP_TILT, 0, 0, True]
+    assert pads(best)[0][1] == 0x5000 and pads(best)[1][1] == 0
+    assert best["hits"][-1][2] >= 60
+    print("Yoshi / Falcon with DI away", best["hits"][-1][2], "additional damage", flush=True)
+
+
+def check_center(check):
+    # Same defender at 0% on the ground. Mario must drift across and
+    # reverse, or find a different way to keep the juggle alive.
+    recording = yoshi_falcon()
+    for t in range(39):
+        mario = (0x5000 if t < 12 else 0) | (80 if t < 30 else 0)
+        falcon = (0x5000 if t < 35 else 0) | (80 if t < 30 else 0)
+        write_input(recording, 425 + t, mario, falcon)
+    for t in range(975, 1800):
+        falcon = 0xb0 if 1090 <= t < 1094 else 0x5000 if 1134 <= t < 1143 else 0
+        write_input(recording, t, 0, falcon)
+    archive = check.convert("center", recording)
+    routes = check.search(archive, 1230, first=0)
+    direct = [r[0] for r in routes if len(r) == 1]
+    best = max(direct, key=lambda b: b["hits"][-1][2])
+    assert best["hits"][-1][2] >= 70
+    assert max(sum(h[3] for h in b["hits"]) for b in direct) >= 6
+    print("Mario / Falcon from neutral", best["hits"][-1][2], "damage", flush=True)
+
+
 def check_us(check):
+    check_corner(check)
+    check_center(check)
     recording = mirror()
     archive = check.convert("mirror", recording)
     options = check.search(archive, 1020)

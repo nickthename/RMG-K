@@ -150,11 +150,12 @@ struct Node
     Position s;
     Line line;
     TargetInput guard;
+    bool edge = false;
     int time() const { return int(line.inputs.size()); }
     int moves() const { return guard.moves; }
     int damage() const { return line.hits.empty() ? 0 : line.hits.back().damage; }
     Move last() const { return line.hits.empty() ? Other : line.hits.back().move; }
-    int value() const { return 50000*line.ko + damage()*100 + moves()*8 - time(); }
+    int value() const { return 1000000*line.ko + damage()*1000 - (line.hits.empty() ? 0 : line.hits.back().frame); }
 };
 
 using Nodes = std::vector<Node>;
@@ -172,17 +173,36 @@ int promise(const Node& n)
 {
     const auto& p = n.s.p;
     const auto& d = n.s.d;
-    const float distance = std::abs(d.x-p.x) + .55f*std::abs(d.y-p.y);
-    const int margin = int(d.stun+d.hitlag) - int(std::max(0.f,distance-300)/45);
-    return std::min(35,margin)*5 + n.damage()*2 + n.moves()*12 - n.time()/8;
+    const auto& b = n.s.body;
+    const float lift = p.air && p.vy > 0 ? p.vy*p.vy/(2*std::max(1.f,b.gravity)) : 0;
+    const float dx = std::abs(d.x-p.x), dy = d.y-p.y;
+    const float gap = std::min(28.f,float(d.stun+d.hitlag));
+    const float reach = p.air && !b.jumps ? std::clamp((lift+600-dy)/160,-9.f,0.f) : 0;
+    const float mobility = p.air ? std::min(3,b.jumps*2) + std::min(2.f,lift/450) : 3.5f;
+    const float distance = std::hypot(dx,dy);
+    const float late = std::max(0.f,dx-390-gap*std::max(b.drift,b.runSpeed));
+    const float away = n.s.victim.launchX * sign(d.x-p.x);
+    const float chase = std::max(0.f,away-b.drift);
+    const float score = n.damage() + .40f*gap - distance/180 + mobility + reach - late/110
+                        + (n.edge ? 10 : -.13f*chase);
+    return int(score*100) - n.time()*2;
 }
 
-// Diversify the beam by landed moves first, then keep alternate positions
-// and timings for the same string. Do not keep a savestate per proposal.
+// A shift of a few frames can change the platform under a launch, and
+// the same combo can leave a fresh jump or send the attacker offstage.
+auto bucket(const Node& n)
+{
+    const auto& s = n.s;
+    auto bin = [](float f, int step) { return int(std::round(f/step)); };
+    return std::tuple{n.last(),n.damage(),s.p.air,s.p.facing,s.body.jumps,s.d.stun/4,
+        bin(s.d.x-s.p.x,120),bin(s.d.y-s.p.y,110),bin(s.body.vx,16),bin(s.p.vy,15),
+        bin(s.p.x,160),bin(s.p.y,160)};
+}
+
 Nodes beam(Nodes& all, size_t width)
 {
     std::stable_sort(all.begin(),all.end(),[](const auto& a,const auto& b){ return promise(a) > promise(b); });
-    std::set<std::tuple<std::string,int,int,int,int,int>> seen;
+    std::set<decltype(bucket(Node{}))> seen;
     std::map<std::string,int> counts;
     Nodes result;
     for (int quota : {1,2,4,8})
@@ -190,9 +210,7 @@ Nodes beam(Nodes& all, size_t width)
         {
             if (result.size() >= width) return result;
             auto key = sequence(n);
-            const auto& s = n.s;
-            if (counts[key] >= quota || !seen.emplace(key,int((s.d.x-s.p.x)/125),int((s.d.y-s.p.y)/140),
-                s.d.stun/4,sign(s.p.vy),s.p.facing).second) continue;
+            if (counts[key] >= quota || !seen.emplace(bucket(n)).second) continue;
             ++counts[key];
             result.push_back(n);
         }
@@ -206,13 +224,71 @@ struct Search
     std::string error;
     QElapsedTimer update;
     int trials = 0;
+    int projected = 0;
     int startDamage = 0;
     bool success = false;
     bool chasing = false;
+    std::map<std::string,int> returned;
     std::map<std::string,int> printed;
+    std::map<std::string,Node> alternatives;
+    int bestDamage = -1;
+    Arena stage;
     Nodes landings;
     Node fallback;
     int stopAt = 0;
+
+    // A rollback state contains the entire RDRAM. Bound the cache size
+    // independently of the number of nodes. Reuse even a partial prefix
+    // only if both controllers match exactly. Final verification always
+    // starts at the user's original checkpoint.
+    struct SavedPrefix
+    {
+        std::unique_ptr<Checkpoint> checkpoint;
+        std::vector<Pads> inputs;
+        int used = 0, score = 0;
+    };
+    std::array<SavedPrefix,8> recent;
+    std::unique_ptr<Checkpoint> lastHit;
+    SavedPrefix* bestInBatch = nullptr;
+    int generation = 0;
+
+    void cache(const Node& n)
+    {
+        if (n.time() < 20) return;
+        const int score = promise(n);
+        if (bestInBatch && score <= bestInBatch->score) return;
+        // Reserve one slot for the strongest child. Keep common
+        // ancestors warm when different branches use them repeatedly.
+        if (!bestInBatch)
+            bestInBatch = &*std::min_element(recent.begin(),recent.end(),
+                [](const auto& a,const auto& b){ return a.used < b.used; });
+        auto& best = *bestInBatch;
+        best.used = ++generation;
+        best.score = score;
+        best.inputs = n.line.inputs;
+        if (!best.checkpoint) best.checkpoint = std::make_unique<Checkpoint>();
+        game.save(*best.checkpoint);
+    }
+
+    void restore(const Node& n, size_t end = maxLength)
+    {
+        end = std::min(end,n.line.inputs.size());
+        size_t start = 0;
+        SavedPrefix* match = nullptr;
+        for (auto& entry : recent)
+        {
+            const auto& prefix = entry.inputs;
+            if (prefix.size() > start && prefix.size() <= end &&
+                std::equal(prefix.begin(),prefix.end(),n.line.inputs.begin()))
+            {
+                match = &entry;
+                start = prefix.size();
+            }
+        }
+        if (match) match->used = ++generation;
+        game.load(match ? match->checkpoint->state : game.root.state);
+        for (size_t i = start; i < end; ++i) game.step(n.line.inputs[i]);
+    }
 
     Search(Game& game,const Options& options) : game(game),opt(options) {}
 
@@ -222,7 +298,8 @@ struct Search
     {
         if (done || !update.isValid() || update.elapsed() > 400)
         {
-            send("SEARCH",{{"trials",trials},{"frames",game.frames},{"chasing",chasing},{"done",done}});
+            send("SEARCH",{{"trials",trials},{"projected",projected},{"frames",game.frames},
+                           {"chasing",chasing},{"done",done}});
             update.start();
         }
     }
@@ -255,13 +332,76 @@ struct Search
                          (after.victim.damageCount != n.s.victim.damageCount && after.d.hits > before.hits);
         n.s = after;
         if (hit && !credit(n)) return false;
-        if (after.d.action <= 3 || after.d.stocks < before.stocks) n.line.ko = true;
+        if (after.d.action <= 3 || after.d.stocks < before.stocks)
+        {
+            n.line.ko = true;
+            n.line.koFrame = n.time();
+        }
         return true;
     }
 
     bool goals(const Node& n) const
     {
         return n.moves() && (n.moves() >= 2 || opt.second == Any) && matches(opt.finish,n.last());
+    }
+
+    // A spike that strands the attacker below a ledge should not come
+    // first. After the last hit, try steering back and using a remaining
+    // jump. Keep a changed ending only if the same KO occurs on the same
+    // frame, with no further hit and a demonstrated landing.
+    void recover(Line& line, const Position& end, int start, bool saved)
+    {
+        line.koFrame = int(line.inputs.size());
+        line.returned = !end.p.air && end.p.action > 9;
+        if (line.returned || stage.floors.empty()) return;
+        if (start > line.koFrame) return;
+        if (saved) game.load(lastHit->state);
+        else game.restore(line,start);
+        auto s = game.read();
+        auto inputs = line.inputs;
+        for (int i = start; i < std::min(maxLength,line.koFrame+85); ++i)
+        {
+            const auto& p = s.p;
+            uint32_t pad = 0;
+            if (p.air)
+            {
+                const float projectedX = p.x+6*s.body.vx;
+                float best = 1e9f, dx = 0, dy = 0;
+                for (const auto& f : stage.floors)
+                {
+                    const float margin = std::min(180.f,(f.right-f.left)*.4f);
+                    const float x = std::clamp(projectedX,f.left+margin,f.right-margin);
+                    const float y = f.height(x)-p.y;
+                    const float cost = std::abs(x-projectedX)+1.5f*std::max(0.f,y);
+                    if (cost >= best) continue;
+                    best = cost;
+                    dx = x-projectedX;
+                    dy = y;
+                }
+                if (std::abs(dx) > 50) pad = stick(sign(dx)*80,0);
+                if (s.body.jumps && canStart(s) && p.vy <= 0 && dy > 7*p.vy-120 &&
+                    (std::abs(dx) > 180 || dy > 0)) pad |= C;
+            }
+            if (i >= line.koFrame) inputs.push_back({});
+            inputs[i].player = pad;
+            game.step(inputs[i]);
+            const auto now = game.read();
+            if (!now.p.present || now.p.action <= 9 || now.p.stocks < p.stocks ||
+                now.p.damage > p.damage) return;
+            if (i < line.koFrame)
+            {
+                const bool ko = now.d.action <= 3 || now.d.stocks < s.d.stocks;
+                if (!now.d.present || ko != (i+1 == line.koFrame) ||
+                    now.d.damage > s.d.damage || now.d.hits > s.d.hits) return;
+            }
+            if (i+1 >= line.koFrame && !now.p.air)
+            {
+                line.inputs = std::move(inputs);
+                line.returned = true;
+                return;
+            }
+            s = now;
+        }
     }
 
     // Rewind to the user's original checkpoint, not a trial checkpoint.
@@ -275,8 +415,17 @@ struct Search
         auto prev = game.read();
         size_t next = line.hits.front().frame == 0 ? 1 : 0;
         bool sawTech = false, conditional = false, ko = false;
+        const int start = std::max(line.hits.back().frame,
+            line.techFrame < 0 ? 0 : line.techFrame+opt.reaction);
+        bool saved = false;
         for (int i = 0; i < n.time(); ++i)
         {
+            if (i == start && prev.p.air && (line.ko || possibleKO(n.s,stage)))
+            {
+                if (!lastHit) lastHit = std::make_unique<Checkpoint>();
+                game.save(*lastHit);
+                saved = true;
+            }
             const auto& d = prev.d;
             game.step(line.inputs[i]);
             const auto now = game.read();
@@ -302,7 +451,11 @@ struct Search
                 if (event.frame != i+1 || event.damage != int(now.d.damage)-startDamage ||
                     event.move != attack(now.victim.damageId)) return false;
             }
-            if (now.d.action <= 3 || now.d.stocks < d.stocks) ko = true;
+            if (now.d.action <= 3 || now.d.stocks < d.stocks)
+            {
+                if (!locked(d)) return false;
+                ko = true;
+            }
             prev = now;
         }
         if (next != line.hits.size() || ko != line.ko || sawTech != (line.tech != Tech::Recorded)) return false;
@@ -317,7 +470,8 @@ struct Search
             if (free && j >= 24) break;
             game.step({});
             const auto now = game.read();
-            if (!now.d.present || !now.p.present) break;
+            if (!now.d.present || !now.p.present || now.p.action <= 9 ||
+                now.p.stocks < prev.p.stocks || now.p.damage > prev.p.damage) break;
             if (now.d.damage > prev.d.damage)
             {
                 if (!free) return false;
@@ -331,24 +485,60 @@ struct Search
             if (ko && !free) result.ko = true;
             prev = now;
         }
+        if (result.ko) recover(result,prev,start,saved);
         return true;
     }
 
-    void publish(const Node& n)
+    void publish(const Node& n, bool flush = false)
     {
         if (!goals(n) || !n.time()) return;
-        if (n.moves() == 1 && !n.line.ko)
+        const bool checkKO = n.line.ko || possibleKO(n.s,stage);
+        if (n.moves() == 1 && !checkKO)
         {
             if (n.damage() && (!fallback.time() || n.value() > fallback.value())) fallback = n;
             return;
         }
         const auto key = sequence(n);
-        if (printed.count(key) && printed[key] >= n.value()) return;
-        if (printed.size() >= 90 && n.value() < 3000) return;
+        // Once a sequence gets back safely, spend time on new routes or
+        // materially faster finishes instead of near-identical timings.
+        if (returned.count(key) && n.line.hits.back().frame+6 >= returned[key]) return;
+        const int potential = checkKO ? 3000000 - n.time()*1000 + n.damage() : n.value();
+        if (printed.count(key) && printed[key] >= potential-5) return;
+        // Keep the leader visible as the search progresses. Verifying
+        // every weaker permutation immediately would replay the same
+        // long prefix hundreds of times before getting to later moves.
+        if (!flush && !checkKO && n.damage() <= bestDamage)
+        {
+            auto it = alternatives.find(key);
+            if (it == alternatives.end() || it->second.value() < n.value()) alternatives[key] = n;
+            return;
+        }
         Line line;
         if (!verify(n,line)) return;
-        printed[key] = n.value();
+        if (n.moves() == 1 && !line.ko)
+        {
+            if (n.damage() && (!fallback.time() || n.value() > fallback.value())) fallback = n;
+            return;
+        }
+        const int value = line.score();
+        if (printed.count(key) && printed[key] >= value) return;
+        bestDamage = std::max(n.damage(),bestDamage);
+        if (line.returned) returned[key] = line.hits.back().frame;
+        printed[key] = value;
         send("COMBO",{{"branches",QJsonArray{encode(line)}}});
+    }
+
+    void finishResults()
+    {
+        Nodes finals;
+        for (auto& pair : alternatives) finals.push_back(std::move(pair.second));
+        std::stable_sort(finals.begin(),finals.end(),[](const auto& x,const auto& y){ return x.value() > y.value(); });
+        for (const auto& n : finals)
+        {
+            if (printed.size() >= 18) break;
+            publish(n,true);
+            progress();
+        }
     }
 
     void rememberLanding(const Node& n)
@@ -399,17 +589,26 @@ struct Search
         return path;
     }
 
-    void collect(const Node& n, Nodes& next, Nodes* results)
+    void collect(Node& n, Nodes& next, Nodes* results)
     {
+        if (n.moves() < maxMoves && !n.line.ko && canStart(n.s) && locked(n.s.d) &&
+            landed(n.s.d) == Tech::Recorded && n.time() < maxLength-4)
+        {
+            const auto& d = n.s.d;
+            n.edge = d.air && d.stun >= 10 && !stage.floors.empty() &&
+                     std::abs(d.x-n.s.p.x) < 580 && d.y-n.s.p.y < 1100 &&
+                     std::none_of(stage.floors.begin(),stage.floors.end(),[&](const auto& f) {
+                         return d.x >= f.left && d.x <= f.right && f.height(d.x) <= d.y;
+                     });
+            cache(n);
+            next.push_back(n);
+        }
         if (goals(n))
         {
             if (!results) publish(n);
             else if (n.time() > n.line.techFrame && n.line.hits.back().frame > n.line.techFrame)
                 results->push_back(n);
         }
-        if (n.moves() < maxMoves && !n.line.ko && canStart(n.s) && locked(n.s.d) &&
-            landed(n.s.d) == Tech::Recorded && n.time() < maxLength-4)
-            next.push_back(n);
     }
 
     // One trial starts at a saved actionable frame or in a move already
@@ -447,14 +646,15 @@ struct Search
                     fast = true;
                 }
             }
-            else if (p.air && !p.hitlag)
+            else if (p.air)
             {
                 pad = stick(plan.drift,0);
-                if (plan.fast && p.vy < 0)
+                if (p.vy < 0 && p.hitlag <= 1)
                 {
-                    if (!fast) pad = stick(0,-80);
+                    if (plan.fast && !fast) pad = stick(0,-80);
                     fast = true;
-                    if (p.action >= 0xd1 && p.action <= 0xd5 && falling++ % 4 == 0) pad |= Z;
+                    if (p.action >= 0xd1 && p.action <= 0xd5 &&
+                        (p.hitlag == 1 || falling++ % 8 == 0)) pad |= Z;
                 }
             }
             if (!step(n,pad)) return;
@@ -465,7 +665,11 @@ struct Search
                 if (!impact) rememberLanding(n);
                 break;
             }
-            if (canEscape) break;
+            if (canEscape)
+            {
+                if (impact) return;
+                break;
+            }
             if (landed(before) != Tech::Recorded && landed(d) == Tech::Recorded && !impact && !captured(d.action)) break;
             if (impact) connected = true;
             grabbed = captured(d.action);
@@ -494,28 +698,50 @@ struct Search
             collect(n,next,results);
     }
 
-    void expand(const Node& root, Nodes& next, Nodes* results, int count, bool current = false)
+    struct Batch
+    {
+        Node root;
+        std::vector<Plan> plans;
+        int window;
+    };
+
+    void attempt(const Node& start, const Checkpoint& checkpoint, const std::vector<Plan>& plans,
+                 int window, Nodes& next, Nodes* results)
+    {
+        const bool opening = !start.moves() && !locked(start.s.d);
+        for (const auto& plan : plans)
+        {
+            if (outOfTime()) break;
+            game.load(checkpoint.state);
+            trial(start,plan,next,results,opening,window);
+            progress();
+        }
+    }
+
+    void expand(const Node& root, Nodes& next, Nodes* results, int count, bool current = false,
+                std::vector<Batch>* reserve = nullptr)
     {
         const bool opening = !root.moves() && !locked(root.s.d);
-        if (!current) game.restore(root.line,root.time());
+        if (!current) restore(root);
+        bestInBatch = nullptr;
         Checkpoint here;
         game.save(here);
+        stage = game.sampler.arena(ram,length);
         const auto path = forecast(root,opening);
         Move required = root.moves() == 0 ? opt.first : root.moves() == 1 ? opt.second : Any;
         if (required == Continue) required = Any;
         if (root.moves() == maxMoves-1 && opt.finish != Any) required = opt.finish;
-        auto attempt = [&](const Node& start, const Checkpoint& checkpoint,
-                           const std::vector<Fighter>& track, int width)
+        // Store only unused controller plans. Widening the search later
+        // should not project and count the same timings a second time.
+        const int extra = reserve ? (root.moves() ? 16 : 34) : 0;
+        auto plans = propose(root.s,path,required,opt.finish,count+extra,opening,stage,&projected,opt.limit);
+        const int window = int(path.size())-1;
+        if (reserve && int(plans.size()) > count)
         {
-            for (const auto& plan : propose(start.s,track,required,opt.finish,width,opening))
-            {
-                if (outOfTime()) break;
-                game.load(checkpoint.state);
-                trial(start,plan,next,results,opening,int(track.size())-1);
-                progress();
-            }
-        };
-        attempt(root,here,path,count);
+            reserve->push_back({root,{plans.begin()+count,plans.end()},window});
+            plans.resize(count);
+        }
+        attempt(root,here,plans,window,next,results);
 
         // The first actionable frame after an aerial can still be above
         // the stage. Search grounded attacks from an actual landing, with
@@ -541,7 +767,9 @@ struct Search
                 Checkpoint landed;
                 game.save(landed);
                 const int width = specific ? std::min(48,count) : std::min(32,count/2);
-                attempt(ground,landed,{path.begin()+wait,path.end()},width);
+                const auto attacks = propose(ground.s,{path.begin()+wait,path.end()},required,opt.finish,
+                                             width,opening,stage,&projected,opt.limit);
+                attempt(ground,landed,attacks,window-int(wait),next,results);
                 break;
             }
             if (!tapped || !specific) break;
@@ -550,18 +778,68 @@ struct Search
 
     void follow(Nodes roots, Nodes* results)
     {
-        for (int depth = 0; depth < maxMoves && !roots.empty() && !outOfTime(); ++depth)
+        // Launch Lab's deep beam has room for 28 positions per depth.
+        // Visit one position per depth on each pass. This gives a good
+        // line a chance to reach move nine on the very first pass.
+        const size_t width = chasing ? 5 : 28;
+        std::array<Nodes,maxMoves> pending;
+        std::array<std::vector<Batch>,maxMoves> wider;
+        std::array<std::set<decltype(bucket(Node{}))>,maxMoves> tried;
+        for (auto& n : roots)
+            if (n.moves() < maxMoves) pending[n.moves()].push_back(std::move(n));
+        while (!outOfTime())
         {
-            Nodes next;
-            for (const auto& n : roots)
+            bool worked = false;
+            for (int depth = 0; depth < maxMoves && !outOfTime(); ++depth)
             {
-                if (outOfTime()) break;
-                const bool first = !n.moves();
-                const bool goal = n.moves() == 1 && opt.second != Any;
-                const bool punish = landed(n.s.d) != Tech::Recorded;
-                expand(n,next,results,first ? 164 : punish ? 72 : goal ? 60 : chasing ? 20 : 36);
+                auto& tier = pending[depth];
+                auto& retry = wider[depth];
+                // A good contact with no deep child is worth refining
+                // before searching less promising starts at this depth.
+                const bool refine = depth > 0 && depth+2 < maxMoves && !retry.empty() && returned.empty() &&
+                    tried[depth].size() == 1 && pending[depth+2].empty() && tried[depth+2].empty();
+                const bool again = tier.empty() || refine;
+                if (again && retry.empty()) continue;
+                if (again && depth == 0 && opt.first != Any &&
+                    (std::any_of(pending.begin()+1,pending.end(),[](const auto& v){ return !v.empty(); }) ||
+                     std::any_of(wider.begin()+1,wider.end(),[](const auto& v){ return !v.empty(); }))) continue;
+                Nodes next;
+                if (again)
+                {
+                    const auto& batch = retry.front();
+                    restore(batch.root);
+                    bestInBatch = nullptr;
+                    Checkpoint here;
+                    game.save(here);
+                    stage = game.sampler.arena(ram,length);
+                    attempt(batch.root,here,batch.plans,batch.window,next,results);
+                    retry.erase(retry.begin());
+                }
+                else
+                {
+                    Node n = std::move(tier.front());
+                    tier.erase(tier.begin());
+                    if (!tried[depth].insert(bucket(n)).second) continue;
+                    const bool fixed = opt.first != Any && opt.first != Continue;
+                    const bool direct = fixed && opt.first < Nair && opt.first != Dash && !n.s.p.air;
+                    int count = chasing ? 6 : 8;
+                    if (depth == 0) count = direct ? 1 : fixed ? 6 : 15;
+                    if (depth == 1 && opt.second != Any) count = 14;
+                    else if (depth == 1 && !chasing && opt.first != Any) count = 15;
+                    const bool save = !chasing && tried[depth].size() <= 3 && (!depth || n.s.d.stun >= 7);
+                    expand(n,next,results,count,false,save ? &retry : nullptr);
+                }
+                worked = true;
+                for (auto& child : next)
+                {
+                    const int moves = child.moves();
+                    if (moves < maxMoves && !tried[moves].count(bucket(child)))
+                        pending[moves].push_back(std::move(child));
+                }
+                if (depth+1 < maxMoves && !next.empty())
+                    pending[depth+1] = beam(pending[depth+1],width);
             }
-            roots = beam(next,chasing ? 3 : 9);
+            if (!worked) break;
         }
     }
 
@@ -569,11 +847,11 @@ struct Search
     {
         Nodes links, results;
         Line best;
-        int value = -1;
+        int bestCandidate = -1;
         bool empty() const { return links.empty() && results.empty(); }
     };
 
-    bool prepare(Node& n, Tech choice, Checkpoint& saved);
+    bool prepare(const Node& landing, std::array<Node,4>& roots, std::array<Checkpoint,4>& saved);
     void punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>& shared, Answer& answer);
     bool bundle(std::array<Answer,4>& answers);
     void chase();
@@ -582,7 +860,8 @@ struct Search
     {
         progress();
         game.seek(opt.first == Continue);
-        stopAt = 48000;
+        stage = game.sampler.arena(ram,length);
+        stopAt = 30000;
         Node root;
         root.s = game.read();
         startDamage = root.s.d.damage;
@@ -609,6 +888,7 @@ struct Search
             }
         }
         follow(beam(starts,5),nullptr);
+        finishResults();
         chase();
         if (printed.empty() && fallback.time())
         {
@@ -623,31 +903,43 @@ struct Search
 // Fork before the landing. Supplying the roll direction late keeps the
 // specified hitlag DI intact. The game, not the requested controller
 // direction, decides which branch this is.
-bool Search::prepare(Node& n, Tech choice, Checkpoint& saved)
+bool Search::prepare(const Node& landing, std::array<Node,4>& roots, std::array<Checkpoint,4>& saved)
 {
-    const int t = n.time();
-    n.line.tech = choice;
-    n.line.techFrame = t;
-    n.guard.chased = true;
-    if (choice != Tech::Miss)
+    static constexpr Tech choices[]{Tech::InPlace,Tech::Left,Tech::Right,Tech::Miss};
+    const int t = landing.time();
+    const int from = std::max(landing.line.hits.back().frame,t-4);
+    // Only the last few defender inputs differ. Replay the shared
+    // prefix once, even when the landing occurs late in a long route.
+    restore(landing,from);
+    Checkpoint fork;
+    game.save(fork);
+    for (size_t k = 0; k < roots.size(); ++k)
     {
+        if (k) game.load(fork.state);
+        auto& n = roots[k];
+        n = landing;
+        const auto choice = choices[k];
+        n.line.tech = choice;
+        n.line.techFrame = t;
+        n.guard.chased = true;
         const int x = choice == Tech::Left ? -80 : choice == Tech::Right ? 80 : 0;
-        for (int i = std::max(n.line.hits.back().frame,t-4); i < t; ++i)
+        for (int i = from; i < t; ++i)
         {
-            auto& pad = n.line.inputs[i].opponent;
-            if (pad) continue;
-            pad = stick(x,0) | ((t-i)%2 ? Z : 0);
+            auto& pads = n.line.inputs[i];
+            if (choice != Tech::Miss && !pads.opponent)
+                pads.opponent = stick(x,0) | ((t-i)%2 ? Z : 0);
+            game.step(pads);
         }
+        n.s = game.read();
+        if (landed(n.s.d) != choice) return false;
+        game.save(saved[k]);
     }
-    game.restore(n.line,t);
-    n.s = game.read();
-    if (landed(n.s.d) != choice) return false;
-    game.save(saved);
     return true;
 }
 
 void Search::punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>& shared, Answer& answer)
 {
+    bestInBatch = nullptr;
     game.load(saved.state);
     bool caught = false;
     for (int i = 0; i < 115; ++i)
@@ -665,7 +957,7 @@ void Search::punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>
     if (caught)
         collect(n,answer.links,&answer.results);
     else if (landed(n.s.d) != Tech::Recorded && canStart(n.s))
-        expand(n,answer.links,&answer.results,64,true);
+        expand(n,answer.links,&answer.results,opt.reaction < 10 ? 40 : 24,true);
 }
 
 bool Search::bundle(std::array<Answer,4>& answers)
@@ -675,14 +967,17 @@ bool Search::bundle(std::array<Answer,4>& answers)
         std::stable_sort(a.results.begin(),a.results.end(),[](const auto& x,const auto& y){ return x.value() > y.value(); });
         for (const auto& option : a.results)
         {
-            if (option.value() <= a.value) break;
+            if (option.value() <= a.bestCandidate) break;
             Line line;
             if (!verify(option,line)) continue;
-            a.value = option.value();
-            a.best = std::move(line);
+            // Verification may find a KO during the launch. Compare
+            // candidates and verified finishes on their own scales.
+            a.bestCandidate = option.value();
+            if (a.best.hits.empty() || line.score() > a.best.score())
+                a.best = std::move(line);
             break;
         }
-        if (a.value < 0) return false;
+        if (a.best.hits.empty()) return false;
     }
     QJsonArray branches;
     std::string key = "T";
@@ -696,7 +991,7 @@ bool Search::bundle(std::array<Answer,4>& answers)
             if (line.inputs[i].player != first.inputs[i].player) return false;
         for (const auto& h : line.hits) if (h.newMove) key += char(h.move);
         key += '/';
-        value += a.value;
+        value += line.score();
         branches.append(encode(line));
     }
     if (!printed.count(key) || printed[key] < value)
@@ -718,22 +1013,15 @@ void Search::chase()
         return n.damage()*10 - int(std::abs(n.s.d.x-n.s.p.x)+std::abs(n.s.d.y-n.s.p.y)) / 2;
     };
     std::stable_sort(landings.begin(),landings.end(),[&](const auto& a, const auto& b){ return rank(a)>rank(b); });
-    static constexpr Tech choices[]{Tech::InPlace,Tech::Left,Tech::Right,Tech::Miss};
-    const int end = game.frames + 32000;
+    const int end = game.frames + (printed.empty() ? 16000 : 10500);
     stopAt = end;
     int found = 0;
     for (const auto& landing : landings)
     {
-        if (outOfTime() || found >= 3) break;
+        if (outOfTime() || found >= 2) break;
         std::array<Checkpoint,4> saved;
         std::array<Node,4> roots;
-        bool valid = true;
-        for (int i = 0; i < 4; ++i)
-        {
-            roots[i] = landing;
-            if (!prepare(roots[i],choices[i],saved[i])) { valid = false; break; }
-        }
-        if (!valid) continue;
+        if (!prepare(landing,roots,saved)) continue;
 
         const int delay = std::min(opt.reaction,18);
         const int dir = sign(landing.s.d.x-landing.s.p.x);
@@ -797,7 +1085,7 @@ void Search::chase()
             for (auto& answer : answers)
             {
                 if (answer.links.empty() || outOfTime()) continue;
-                stopAt = std::min(end,game.frames+4500);
+                stopAt = std::min(end,game.frames+2800);
                 follow(beam(answer.links,3),&answer.results);
                 stopAt = end;
                 if (answer.results.empty()) break;

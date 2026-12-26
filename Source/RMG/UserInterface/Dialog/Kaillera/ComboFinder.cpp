@@ -138,9 +138,13 @@ struct Item final : QListWidgetItem
             stats = QString("%1 hit%2   ·   F%3").arg(l.hits.size()).arg(l.hits.size()==1 ? "" : "s").arg(l.hits.front().frame);
             if (l.hits.size() > 1) stats += QString("–%1").arg(l.hits.back().frame);
             if (opener) stats.prepend("Opener only   ·   ");
-            if (l.ko) stats.prepend("KO   ·   ");
+            if (l.ko)
+            {
+                if (l.returned) stats.prepend(QString("KO F%1   ·   ").arg(l.koFrame));
+                else stats = QString("KO F%1   ·   Return unconfirmed").arg(l.koFrame);
+            }
             damage = QString("+%1%").arg(percent);
-            score = (l.ko ? 1000000 : 0) + percent*1000-l.hits.back().frame;
+            score = l.score();
         }
         else
         {
@@ -346,6 +350,8 @@ ComboFinder::ComboFinder()
     progress = new QLabel;
     progress->setFont(Theme::uiFont(12));
     progress->setWordWrap(true);
+    progress->setToolTip("Screened counts projected attack timings. In-game counts controller sequences "
+                         "tested by the emulator. Each result also passes a replay check.");
     found->addWidget(progress);
     empty = new QLabel;
     empty->setAlignment(Qt::AlignCenter);
@@ -466,7 +472,7 @@ void ComboFinder::start(const QString& path, const QString& rom, int published, 
     options.taps = taps->currentIndex();
     options.reaction = reaction->value();
     used = stopped = chasing = false;
-    tried = 0;
+    tried = projected = 0;
     status();
 
     auto env = QProcessEnvironment::systemEnvironment();
@@ -490,6 +496,7 @@ void ComboFinder::read()
         if (row.startsWith("SEARCH "))
         {
             tried = json["trials"].toInt();
+            projected = json["projected"].toInt();
             chasing = json["chasing"].toBool();
             status();
         }
@@ -506,29 +513,28 @@ void ComboFinder::read()
     }
 }
 
+QString ComboFinder::counts() const
+{
+    return QString("%L1 screened   ·   %L2 in-game").arg(projected).arg(tried);
+}
+
 void ComboFinder::status()
 {
     summary->setText(QString("COMBOS   %1").arg(routes->count()));
     progress->setText(tried == 0 ? "Restoring the replay…" :
-        QString("%1   ·   %2 tried").arg(chasing ? "Checking tech chases" : "Checking routes").arg(tried));
+        QString("%1   ·   %2").arg(chasing ? "Tech chases" : "Searching",counts()));
 }
 
 void ComboFinder::finished(const QString& error)
 {
     cancel->hide();
     progress->setText(!error.isEmpty() ? error :
-        QString("%1   ·   %2 tried").arg(stopped ? "Stopped" : "Search complete").arg(tried));
+        QString("%1   ·   %2").arg(stopped ? "Stopped" : "Complete",counts()));
     if (!routes->count())
     {
         empty->setText(stopped ? "Edit the search to try again." :
             "No matching combo found. Try a different opener, a nearby frame or fewer route goals.");
         return;
-    }
-    if (!used && routes->currentRow() != 0)
-    {
-        const QSignalBlocker block(routes);
-        routes->setCurrentRow(0);
-        select(false);
     }
     if (static_cast<Item*>(routes->item(0))->opener)
     {
@@ -541,12 +547,10 @@ void ComboFinder::add(Route route, bool opener)
 {
     const QSignalBlocker block(routes);
     auto* item = new Item(std::move(route),opener);
-    bool selected = false;
     for (int i = 0; i < routes->count(); ++i)
     {
         auto* old = static_cast<Item*>(routes->item(i));
         if (old->key != item->key) continue;
-        selected = old == routes->currentItem();
         if (old->score > item->score)
         {
             delete item;
@@ -554,7 +558,7 @@ void ComboFinder::add(Route route, bool opener)
         }
         // Never replace the inputs under a playing cursor. An improved
         // alternative can still be listed alongside the active lesson.
-        if (selected && used) { selected = false; continue; }
+        if (used && old == routes->currentItem()) continue;
         delete routes->takeItem(i);
         break;
     }
@@ -563,9 +567,12 @@ void ComboFinder::add(Route route, bool opener)
     routes->show();
     empty->hide();
     status();
-    if (routes->count()==1 || selected)
+    // Follow improvements as they arrive, until the user chooses a
+    // route, inspects its inputs, starts playback or scrubs the timeline.
+    if (!routes->currentItem() || (!used && routes->item(0) == item))
     {
-        routes->setCurrentItem(item);
+        routes->setCurrentRow(0);
+        routes->scrollToTop();
         select(false);
     }
 }
@@ -622,13 +629,15 @@ void ComboFinder::details()
             link(QString("F%1    ·    %2     %3").arg(h.frame).arg(name(h.move),label),h.frame);
             damage = h.damage;
         }
+        if (line.ko) link(QString("F%1    ·    KO").arg(line.koFrame),line.koFrame);
     }
     else
     {
         detail->setText(QString("COVERAGE   ·   REACT F%1").arg(line.techFrame+options.reaction+1));
         for (const auto& response : route)
             link(QString("%1  %2    ·    %3").arg(techName(response.tech),
-                response.ko ? QString("KO") : QString("+%1%").arg(response.hits.back().damage),
+                response.ko ? (response.returned ? QString("KO") : QString("KO, return unconfirmed")) :
+                              QString("+%1%").arg(response.hits.back().damage),
                 moves(response,true)),response.techFrame);
         links->setCurrentRow(branch);
     }

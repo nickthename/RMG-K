@@ -13,6 +13,7 @@
 #include "n02_client.h"
 
 #include <cassert>
+#include <bit>
 #include <cstdio>
 #include <fstream>
 
@@ -187,6 +188,54 @@ int main()
     word(0x5600c) = 0x00000001;
     Sampler sampler;
     sampler.variant = identify("F7C52568A31AADF26E14DC2B6416B2ED");
+    word(0x30078) = std::bit_cast<uint32_t>(25.f);
+    word(0x40054) = std::bit_cast<uint32_t>(-23.f);
+    word(0x40058) = std::bit_cast<uint32_t>(50.f);
+    word(0x50054) = std::bit_cast<uint32_t>(.5f);
+    auto motion = sampler.inspect(ram.data(),ram.size()*4,0);
+    assert(motion.animation == 25 && motion.launchX == -23 && motion.launchY == 50);
+    assert(motion.friction == .5f);
+    word(0x30078) = word(0x40054) = word(0x40058) = word(0x50054) = 0;
+
+    // A moving floor with vertices in reverse X order. Addresses are
+    // virtual RDRAM addresses. Incomplete and malformed groups are ignored.
+    {
+        std::vector<uint32_t> arena(0x132000/4);
+        auto sample = [&]{ return sampler.arena(arena.data(),arena.size()*4); };
+        auto set = [&](int addr, uint32_t value){ arena.at(addr/4) = value; };
+        assert(sample().floors.empty());
+        set(0x131300,0x80010000);
+        set(0x10074,0x0fa0f448); // 4000, -3000
+        set(0x10078,0x1388ec78); // 5000, -5000
+        set(0x131304,0x80011000);
+        set(0x131348,1u<<16);
+        set(0x13134c,0x80012000);
+        set(0x13136c,0x80013000);
+        set(0x131370,0x80014000);
+        set(0x131374,0x80015000);
+        set(0x131378,0x80016000);
+        set(0x11000,0x80017000);
+        set(0x17084,1);
+        set(0x1701c,std::bit_cast<uint32_t>(20.f));
+        set(0x17020,std::bit_cast<uint32_t>(50.f));
+        set(0x16000,2);
+        set(0x15000,1);
+        set(0x14000,0x00640064); // (100,100), (-100,0)
+        set(0x14004,0x0000ff9c);
+        auto stage = sample();
+        assert(stage.top == 4000 && stage.bottom == -3000 && stage.left == -5000 && stage.right == 5000);
+        assert(stage.floors.size() == 1);
+        const auto floor = stage.floors.front();
+        assert(floor.left == -80 && floor.right == 120 && floor.height(20) == 100);
+        set(0x17084,3);
+        assert(sample().floors.empty());
+        set(0x17084,1);
+        set(0x16000,0xffff);
+        assert(sample().floors.empty());
+        set(0x16000,2);
+        set(0x131370,0x807ffffc);
+        assert(sample().floors.empty());
+    }
     auto icon = sampler.stock(ram.data(),ram.size()*4,0);
     assert(icon[0]==0xffff && icon[15]==0xffff && !icon[8]);
     word(0x20024) = 0x100;

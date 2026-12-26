@@ -76,6 +76,22 @@ struct Detail
     int x = 0, y = 0;
     float dashSpeed = 0, runSpeed = 0, squat = 0, jumpX = 0, jumpMul = 0, jumpBase = 0;
     float doubleX = 0, doubleY = 0, accel = 0, drift = 0, gravity = 0, fall = 0, fast = 0;
+    float animation = -1, walk = 0, traction = 0, brake = 0, friction = 0;
+    float launchX = 0, launchY = 0;
+};
+
+// A planning hint sampled at a checkpoint. Moving and sloped surfaces
+// are still resolved by the game on every attempted input.
+struct Floor
+{
+    float left, right, y, slope;
+    float height(float x) const { return y + (x-left)*slope; }
+};
+
+struct Arena
+{
+    std::vector<Floor> floors;
+    float left = -32768, right = 32767, bottom = -32768, top = 32767;
 };
 
 struct Options
@@ -169,6 +185,16 @@ struct Line
     int techFrame = -1;
     bool conditional = false; // The target can interrupt before touching down.
     bool ko = false;
+    bool returned = false; // attacker on a floor at the end of a verified KO
+    int koFrame = 0;
+
+    int score() const
+    {
+        const auto& last = hits.back();
+        if (!ko) return last.damage*1000 - last.frame;
+        // Prefer a demonstrated return, then the quickest finish.
+        return (returned ? 3000000 : 2000000) - koFrame*1000 + last.damage;
+    }
 };
 struct Lesson
 {

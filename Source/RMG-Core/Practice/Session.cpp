@@ -18,6 +18,7 @@
 #include <cctype>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -150,10 +151,20 @@ CORE_EXPORT combo::Detail Sampler::inspect(const uint32_t* words, size_t bytes, 
     d.damageCount = ram.ReadU16(*ft+0x810).value_or(0);
     d.damageId = ram.ReadU16(*ft+0x828).value_or(0) & 1023;
     d.instance = ram.ReadU16(*ft+0x82a).value_or(0);
+    // Unlike status_total_tics this animation clock pauses in hitlag.
+    d.animation = ram.ReadF32(*obj+0x78).value_or(-1);
+    d.launchX = ram.ReadF32(*ft+0x54).value_or(0);
+    d.launchY = ram.ReadF32(*ft+0x58).value_or(0);
     const auto attr = ram.ReadU32(*ft+0x9c8);
     if (!attr) return d;
-    const auto value = [&](int off){ return ram.ReadF32(*attr+off).value_or(0); };
+    const auto value = [&](int off) {
+        const float v = ram.ReadF32(*attr+off).value_or(0);
+        return v >= 0 && v <= 1000 ? v : 0.f;
+    };
+    d.walk = value(0x20);
+    d.traction = value(0x24);
     d.dashSpeed = value(0x28);
+    d.brake = value(0x2c);
     d.runSpeed = value(0x30);
     d.squat = value(0x34);
     d.jumpX = value(0x38);
@@ -163,10 +174,73 @@ CORE_EXPORT combo::Detail Sampler::inspect(const uint32_t* words, size_t bytes, 
     d.doubleY = value(0x48);
     d.accel = value(0x4c);
     d.drift = value(0x50);
+    d.friction = value(0x54);
     d.gravity = value(0x58);
     d.fall = value(0x5c);
     d.fast = value(0x60);
     return d;
+}
+
+CORE_EXPORT combo::Arena Sampler::arena(const uint32_t* words, size_t bytes) const
+{
+    // Read the active floor group in the same coordinate system as the
+    // fighters. No assumption about the stage ID or the platform layout
+    // of a particular mod. Ignore unrecognised / incomplete layouts.
+    if (variant == ssb::RomVariant::Unknown) return {};
+    const RdramView ram(words,bytes);
+    const bool jp = variant == ssb::RomVariant::VanillaJp || variant == ssb::RomVariant::Te16Jp;
+    const uint32_t base = jp ? 0x8012ee90u : 0x80131300u;
+    auto pointer = [&](uint32_t addr) {
+        auto p = ram.ReadU32(addr).value_or(0);
+        return ram.TranslateAddress(p) && !(p&3) ? p : 0u;
+    };
+    const auto objects = pointer(base+4), lines = pointer(base+0x4c);
+    const auto info = pointer(base+0x6c), vertices = pointer(base+0x70);
+    const auto ids = pointer(base+0x74), links = pointer(base+0x78);
+    const auto count = ram.ReadU16(base+0x48).value_or(0);
+    if (!objects || !lines || !info || !vertices || !ids || !links || count > 128) return {};
+    combo::Arena result;
+    const auto stage = pointer(base);
+    auto bound = [&](int offset){ return int16_t(ram.ReadU16(stage+offset).value_or(0)); };
+    if (stage && bound(0x74) > bound(0x76) && bound(0x78) > bound(0x7a))
+    {
+        result.top = bound(0x74);
+        result.bottom = bound(0x76);
+        result.right = bound(0x78);
+        result.left = bound(0x7a);
+    }
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto line = ram.ReadU16(lines+2*i).value_or(0xffff);
+        if (line >= 1024) return {};
+        const auto group = ram.ReadU8(info+10*line).value_or(0xff);
+        if (group == 0xff) return {};
+        const auto obj = pointer(objects+4*group);
+        if (!obj) return {};
+        const auto status = ram.ReadU32(obj+0x84).value_or(0);
+        if (status >= 3) continue;
+        const bool moving = status || pointer(obj+0x70);
+        const float dx = moving ? ram.ReadF32(obj+0x1c).value_or(0) : 0;
+        const float dy = moving ? ram.ReadF32(obj+0x20).value_or(0) : 0;
+        if (!(std::abs(dx) < 30000 && std::abs(dy) < 30000)) return {};
+        const auto start = ram.ReadU16(links+line*4);
+        const auto size = ram.ReadU16(links+line*4+2).value_or(0);
+        if (!start || size < 2 || size > 128 || result.floors.size()+size > 512) return {};
+        float x = 0, y = 0;
+        for (unsigned j = 0; j < size; ++j)
+        {
+            const auto index = ram.ReadU16(ids+2*(*start+j));
+            if (!index) return {};
+            const auto px = ram.ReadU16(vertices+6*(*index)), py = ram.ReadU16(vertices+6*(*index)+2);
+            if (!px || !py) return {};
+            const float u = dx + int16_t(*px), v = dy + int16_t(*py);
+            if (j && x != u)
+                result.floors.push_back({std::min(x,u),std::max(x,u),x < u ? y : v,(v-y)/(u-x)});
+            x = u;
+            y = v;
+        }
+    }
+    return result;
 }
 
 CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int record)

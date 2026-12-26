@@ -51,7 +51,8 @@ QJsonObject encode(const Line& line)
         hits.append(QJsonArray{int(h.move),h.frame,h.damage,h.newMove});
     return {{"inputs",QString::fromLatin1(pads.toBase64())}, {"hits",hits},
             {"tech",int(line.tech)}, {"techFrame",line.techFrame},
-            {"conditional",line.conditional}, {"ko",line.ko}};
+            {"conditional",line.conditional}, {"ko",line.ko},
+            {"koFrame",line.koFrame}, {"returned",line.returned}};
 }
 
 bool decode(const QJsonObject& json, Line& line)
@@ -68,6 +69,8 @@ bool decode(const QJsonObject& json, Line& line)
     line.techFrame = json["techFrame"].toInt(-1);
     line.conditional = json["conditional"].toBool();
     line.ko = json["ko"].toBool();
+    line.koFrame = json["koFrame"].toInt();
+    line.returned = json["returned"].toBool();
     if ((tech == 0 && line.techFrame != -1) ||
         (tech != 0 && (line.techFrame < 1 || line.techFrame >= pads.size()/8))) return false;
     for (int i = 0; i < pads.size(); i += 8)
@@ -82,6 +85,8 @@ bool decode(const QJsonObject& json, Line& line)
             h[2].toInt(-1) < 0 || h[2].toInt() > 999) return false;
         line.hits.push_back({Move(h[0].toInt()),h[1].toInt(),h[2].toInt(),h[3].toBool()});
     }
-    return line.hits.front().newMove;
+    return line.hits.front().newMove && (line.ko ?
+        line.koFrame >= line.hits.back().frame && line.koFrame <= int(line.inputs.size()) :
+        !line.returned && line.koFrame == 0);
 }
 }

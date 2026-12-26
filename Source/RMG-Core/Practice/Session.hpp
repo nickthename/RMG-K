@@ -4,7 +4,7 @@ namespace rmgk::replay::smash64 { enum class RomVariant : std::uint8_t; }
 
 namespace practice
 {
-namespace combo { struct Detail; }
+namespace combo { struct Detail; struct Arena; }
 rmgk::replay::smash64::RomVariant identify(std::string md5);
 using StockIcon = std::array<uint16_t,80>;
 struct Sampler
@@ -14,6 +14,7 @@ struct Sampler
     bool inGame = false;
     StockIcon stock(const uint32_t* words, size_t bytes, int port) const;
     combo::Detail inspect(const uint32_t* words, size_t bytes, int port) const;
+    combo::Arena arena(const uint32_t* words, size_t bytes) const;
     Frame sample(const uint32_t* words, size_t bytes, int record);
 };
 

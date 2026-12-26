@@ -76,7 +76,12 @@ public:
         debounce.stop();
         target = 0;
         from = to = -1;
+        // Frame zero precedes the first replacement pad. Keep the sharp
+        // still while the search promotes better routes at this cursor.
+        const int previous = trackData.isEmpty() ? 0 : qFromLittleEndian<qint32>(trackData.constData());
+        auto* still = handoff && (!previous || previous == handoff) ? images.take(handoff) : nullptr;
         images.clear();
+        if (still) images.insert(handoff,still);
         ++revision;
         trackData.resize(16+int(inputs.size())*8);
         auto* dest = trackData.data();
@@ -94,6 +99,8 @@ public:
         target = record;
         start = begin;
         limit = end;
+        if (!playing && record == begin && from < 0)
+            if (const auto* still = images.object(record)) return *still;
         if (available && (record<from || record>to || (playing && record+refill>to && to<end)))
         {
             if (playing)

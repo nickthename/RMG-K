@@ -35,6 +35,7 @@ private:
     void details();
     void finished(const QString& error);
     void status();
+    QString counts() const;
     QProcess worker;
     practice::combo::Options options;
     QWidget *form, *results, *goals, *di;
@@ -44,7 +45,7 @@ private:
     QLabel *summary, *progress, *detail, *empty;
     QListWidget *routes, *links;
     bool stopped = false, used = false, chasing = false, autoOpener = true;
-    int tried = 0, branch = 0, playhead = 0;
+    int tried = 0, projected = 0, branch = 0, playhead = 0;
 };
 
 // A frame scrubber and two controller displays occupy the space normally

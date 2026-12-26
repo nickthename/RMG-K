@@ -27,7 +27,9 @@ Pause at an opening, choose **Play as** and click **Find combo**. The search use
 - **Route goals** lets you require a second move, a finisher or both. **Grab** accepts either throw.
 - **Tech reaction** sets how long you must use the same inputs after landing before responding to the opponent's choice. The default is 18 frames. Zero assumes an immediate read.
 
-Click **Find combos**. Results appear as the search runs. **Stop** keeps the results already found. Click a row to play it in the replay viewer, use the speed control to slow down, or step through individual frames. F0 is the replay cursor. A green dot marks each hit. **Inputs** highlights the current button and stick combination as the route plays and shows frame ranges for holds. Click an input to see that frame with both controllers displayed.
+Click **Find combos**. The viewer selects the best result as the search runs. Once you pick a route, play it, step through it or open **Inputs**, the selection stays put. **Stop** keeps the results already found. Click a row to play it in the replay viewer, use the speed control to slow down, or step through individual frames. F0 is the replay cursor. A green dot marks each hit. **Inputs** highlights the current button and stick combination as the route plays and shows frame ranges for holds. Click an input to see that frame with both controllers displayed.
+
+For a KO, click the KO frame under **Jump to hit** to see the finish. The demo can continue after the KO to show the attacker landing. The list puts KOs with a confirmed landing first, then favors quicker finishes. **Return unconfirmed** means the opponent was KO’d but the solver couldn’t demonstrate getting back onstage. Check your remaining jumps before practicing that route. Other combos rank by damage added.
 
 **Tech chase** rows appear in the same list. The damage range covers all four responses. Pick **In place**, **Roll left**, **Roll right** or **Missed tech** to see the corresponding follow-ups and inputs. The highlighted interval on the timeline shows when the attacker's inputs must match. Each branch can continue for several moves. **If they land** means the opponent can act just before touching down, so a jump could avoid the chase. A tech chase always depends on the landing and the player's response.
 
@@ -43,13 +45,18 @@ Choose **Practice combo** to take over at F0 after up to 45 frames of lead-in. U
 
 The overlay shows your inputs and the target's stick and tech timing. On a live attempt the partner uses the chosen DI and tech response. If your timing changes, the partner responds to the hits you actually land. Automatic retries wait at least until the end of the selected route. **Moments** returns to the original replay.
 
-To try the US example, open `Examples/us-tech-right.krec`, select P1 and pause on frame 30. Try **Neutral air** with **Forward throw** second and **Forward air** as the finisher. The route adds 42%. Clear the goals and try **Any opener** to compare an up-smash tech chase.
+To try the US example, open `Examples/us-tech-right.krec`, select P1 and pause on frame 30. Try **Neutral air** with **Forward throw** second and **Forward air** as the finisher. Look for at least 42% damage. The solver can insert other moves before the finisher. Clear the goals and try **Any opener** to compare other routes.
 
 ### How the search works
 
-A separate local emulator restores the recording, checks the players against the selected frame and tries controller sequences. The search uses Launch Lab's move timing estimates to prioritize attempts. It tests the actual game for contact, recovery, damage and tech outcomes. Candidates must reproduce from the starting checkpoint before they reach the viewer. The preview and practice demo use the same controller words. Search results and their temporary checkpoints stay in memory and leave the recording unchanged.
+A separate local emulator restores the recording and checks both fighters against the selected frame. The two counters measure different work.
 
-The search considers up to nine connected moves under a fixed emulation budget. It can miss routes, particularly unusual specials, projectile setups and character-specific movement. The target takes no new defensive action before the first hit. The search tests the selected DI, stops at an escape window and considers one four-way tech chase per route. It does not guarantee the opener, cover other DI choices or plan a safe return to the stage. **Opener only** means no linked follow-up was found. In games with more than two ports, the other ports keep their recorded inputs.
+- **Screened** counts attack timings considered along projected approaches, jumps and drifts. The solver uses Launch Lab’s US move measurements, the players’ motion, the stage floors and the opponent’s path in the game to prioritize likely contacts.
+- **In-game** counts controller sequences tried from the selected frame or a later point in a route. Each attempt runs the ROM to check contact, damage, recovery and any opportunity to escape or tech. A single trial can span dozens of frames. Neither counter converts directly to the trial count in Launch Lab.
+
+Before listing a route, the solver replays both input tracks from the original checkpoint. The preview and practice demo use those same inputs. Results and temporary checkpoints stay in memory and leave the recording unchanged.
+
+The search considers up to nine connected moves within a fixed emulation budget. It can miss routes, particularly unusual specials, projectile setups and moves unique to Remix. The target takes no new defensive action before the first hit. The search tests the selected DI, stops at an escape window and considers one four-way tech chase per route. It does not guarantee the opener or cover other DI choices. **Opener only** means no linked follow-up was found. In games with more than two ports, the other ports keep their recorded inputs.
 
 ## Saved situations
 
@@ -101,4 +108,4 @@ The memory readers come from [RMGR recorder PR #310](https://github.com/Jay-Day/
 
 Run `Tests/Practice/run.sh` for search, controller planning, legacy RMGR parsing and defense. After a Linux release build, `Tests/Practice/integration.sh` checks rollback, stock icon decoding, controller behavior, demo playback and retries with a simulated match.
 
-For a full check, run `python3 Tests/Practice/combos.py --us "/path/to/US.z64" --remix "/path/to/Remix.z64"` with a working OpenGL display. The Remix argument is optional. The test uses the example recordings, creates temporary KRECs with each branch's inputs, then checks the landings and damage through the regular replay renderer. No ROM is included.
+For a full check, run `python3 Tests/Practice/combos.py --us "/path/to/US.z64" --remix "/path/to/Remix.z64"` with a working OpenGL display. The Remix argument is optional. The test uses the example recordings and generates controller inputs for Dream Land, including Yoshi’s up tilt against Falcon at 0% near the side platform. It checks the opener and continuation separately, then plays selected routes and tech branches through the regular replay renderer to check damage, KOs and landings. No ROM is included.

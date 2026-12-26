@@ -97,9 +97,48 @@ void comboTests()
     p.hitlag = 1;
     assert(!canStart(s));
     p.hitlag = 0;
+    p.character = 6; // Yoshi
+    p.action = 0xc7;
+    assert(startup(p.character,UTilt) == 7);
+    s.body.ticks = 33; // Includes hitlag. The animation clock does not.
+    s.body.animation = 24;
+    assert(!canStart(s));
+    s.body.animation = 25;
+    assert(canStart(s));
+    p.action = 0x1f;
+    s.body.animation = 3;
+    assert(canStart(s));
+    p.action = 0x20;
+    assert(!canStart(s));
+    s.body.animation = 3.5f;
+    assert(canStart(s));
+    p.action = 0x0a;
+
+    Arena stage;
+    stage.right = 4000;
+    d.x = 2500;
+    d.stun = 35;
+    info.launchX = 90;
+    assert(possibleKO(s,stage));
+    info.launchX = -90;
+    assert(!possibleKO(s,stage));
+    info.launchX = 0;
+    d.stun = 0;
+    d.hitlag = 0;
+    d.action = 0x0a;
     d.x = 300;
     d.air = false;
     std::vector<practice::Fighter> path(48,d);
+    int projected = 0;
+    auto one = propose(s,path,UTilt,Any,1,true,stage,&projected);
+    assert(one.size() == 1 && one.front().pads == std::vector<uint32_t>{A | stick(0,35)});
+    assert(projected > 1);
+    // The unit is a possible attack timing. Screening more timings
+    // should not depend on how many get sent to the emulator.
+    int wider = 0;
+    auto several = propose(s,path,UTilt,Any,12,true,stage,&wider);
+    assert(several.size() > 1 && wider == projected);
+    assert(one.front().pads == several.front().pads);
     for (const auto move : {UTilt,Fair,Dair,Grab,NeutralB})
     {
         const auto plans = propose(s,path,move,Any,12,true);
@@ -111,4 +150,17 @@ void comboTests()
         }
     }
     assert(propose(s,{d},Any,Any,12,false).empty());
+
+    Line damage;
+    damage.hits.push_back({Fair,140,120,true});
+    auto risky = damage;
+    risky.ko = true;
+    risky.koFrame = 180;
+    auto safe = risky;
+    safe.koFrame = 220;
+    safe.returned = true;
+    safe.hits.front().damage = 56;
+    auto fast = safe;
+    fast.koFrame = 190;
+    assert(fast.score() > safe.score() && safe.score() > risky.score() && risky.score() > damage.score());
 }

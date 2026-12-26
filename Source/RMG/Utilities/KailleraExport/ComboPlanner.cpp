@@ -1,32 +1,73 @@
 #include "ComboPlanner.hpp"
+
 #include <cmath>
+#include <iterator>
 #include <set>
 #include <tuple>
 
 namespace KailleraExport::Combo
 {
-// Launch Lab's first active frames, in fighter ID order. These are search
-// hints only. Different versions, late hits and Remix characters are always
-// resolved by the running game.
+namespace
+{
+// Small numerical summaries of Launch Lab's US measurements. No motion
+// scripts, character models or site runtime. These only order inputs.
+struct Body { int x, y, flinchX, flinchY, tumbleX, tumbleY; };
+struct Profile { int offset, count, duration; };
+struct Window
+{
+    int first, last, x, y, rx, ry;
+    int damage, angle, base, scaling, fixed;
+};
+#include "ComboProfiles.inc"
+
+const Profile& profile(int character, Move m)
+{
+    // Use a middle-sized fighter as a hint for extra Remix characters.
+    const int index = character >= 0 && character < 12 ? character : 0;
+    return profiles[index][isThrow(m) ? 13 : m-Jab];
+}
+
+constexpr int direction(float delta) { return delta < 0 ? -1 : 1; }
+constexpr bool aerial(Move m) { return m >= Nair && m <= Dair; }
+
+// Approximate the remaining unopposed launch. Only used to prioritize
+// a full check. A wall, slope, moving floor, DI or decaying velocity
+// can all stop a putative KO before it reaches a blast line.
+struct Launch
+{
+    float dx, dy, peak;
+};
+
+Launch travel(float vx, float vy, float fall, int stun, const Detail& victim)
+{
+    const float speed = std::hypot(vx,vy);
+    const float decel = speed > 0 ? 1.7f/speed : 0;
+    Launch result{};
+    for (int i = 1; i < std::min(stun,135); ++i)
+    {
+        const float remaining = std::max(0.f,1-i*decel);
+        fall = std::max(-victim.fall,fall-victim.gravity);
+        result.dx += vx*remaining;
+        result.dy += vy*remaining+fall;
+        result.peak = std::max(result.peak,result.dy);
+    }
+    return result;
+}
+}
+
+bool possibleKO(const Position& s, const Arena& arena)
+{
+    if (!s.d.air || !stunned(s.d.action) || s.d.stun <= 1) return false;
+    const auto v = travel(s.victim.launchX,s.victim.launchY,s.d.vy,s.d.stun,s.victim);
+    const float x = s.d.x+v.dx;
+    return x < arena.left+180 || x > arena.right-180 ||
+           v.peak+s.d.y > arena.top-180 || v.dy+s.d.y < arena.bottom+180;
+}
+
 int startup(int character, Move m)
 {
-    static constexpr int timing[][13] = {
-        {2,8,8,5,5,16,7,8,3,11,10,2,10},  // Mario
-        {3,5,6,6,6,12,6,6,4,6,4,6,4},
-        {5,3,12,4,11,27,16,12,4,8,8,3,6},
-        {4,7,7,8,8,12,17,8,4,5,5,6,4},
-        {2,3,8,5,3,16,7,8,3,11,10,2,10},
-        {6,9,15,8,12,16,11,9,4,15,6,5,5},
-        {3,9,8,7,8,18,9,6,5,11,10,9,4},
-        {5,7,9,8,8,16,4,8,4,7,7,5,7},
-        {3,5,4,4,4,10,14,7,3,8,6,10,4},
-        {2,5,5,5,6,21,10,10,3,7,10,3,8},
-        {5,5,7,7,11,12,8,7,6,8,8,8,4},
-        {2,8,7,5,4,18,13,13,5,10,10,8,4},
-        {3,6,7,5,5,13,7,7,4,7,7,5,5}
-    };
-    if (m >= Jab && m <= Dair) return timing[character >= 0 && character < 12 ? character : 12][m-Jab];
-    if (isThrow(m)) return character == 5 ? 14 : 6;
+    if ((m >= Jab && m <= Dair) || isThrow(m))
+        return windows[profile(character,m).offset].first;
     if (m == NeutralB) return 16;
     if (m == DownB) return 3;
     if (m == UpB && character == 7) return 13;
@@ -38,6 +79,12 @@ bool canStart(const Position& s)
     const auto& p = s.p;
     if (p.hitlag || p.stun) return false;
     const int a = p.action;
+    // Interrupt tests run after the clock advances. Light and heavy
+    // landings allow input at animation frame 4, at different speeds.
+    if (a == 0x1f || a == 0x20) return s.body.animation >= (a == 0x1f ? 3.f : 3.5f);
+    const Move m = action(a);
+    if (m >= Jab && m <= Dair && p.character < 12)
+        return s.body.animation == profile(p.character,m).duration;
     return (a >= 0x0a && a <= 0x0d) || a == 0x0f || a == 0x10 ||
            (a >= 0x16 && a <= 0x1e) || a == 0x21 || a == 0x22 ||
            a == 0x23 || a == 0x39 || stunned(a);
@@ -52,8 +99,9 @@ uint32_t press(Move m, int face)
     case FTilt: return A | stick(35*face,0);
     case UTilt: return A | stick(0,35);
     case DTilt: return A | stick(0,-35);
-    case FSmash: case Fair: return A | stick(80*face,0);
-    case Bair: return A | stick(-80*face,0);
+    case FSmash: return A | stick(80*face,0);
+    case Fair: return A | stick(72*face,0);
+    case Bair: return A | stick(-72*face,0);
     case USmash: case Uair: return A | stick(0,80);
     case DSmash: case Dair: return A | stick(0,-80);
     case FThrow: case BThrow: return R;
@@ -64,252 +112,765 @@ uint32_t press(Move m, int face)
     }
 }
 
+struct Point { float x, y, vx, vy; };
+enum Hop { Ground, Air, Short, Full, Stick, Drop };
+
+struct Arc
+{
+    Hop hop = Ground;
+    int run = 0, approach = 0; // hold before the jump or grounded press
+    int launch = 0, drift = 0;
+    int jump = 0, after = 0; // optional double jump (one-based), new stick
+    bool fast = false;
+};
+
 struct Trial
 {
     Move move;
-    int pre, x, jump, launch, at, drift, face;
-    bool fast;
-    float score;
+    Arc arc;
+    int at, face, post, contact;
+    float cost;
+    int family;
 };
 
-enum { None, Short, Full, Stick, Double, Drop };
+struct Goal
+{
+    float x, y;
+    bool air;
+    bool off;
+};
+
+float drag(float v, float friction)
+{
+    return v - std::clamp(v,-friction,friction);
 }
 
-std::vector<Plan> propose(const Position& s, const std::vector<practice::Fighter>& target,
-                          Move required, Move finish, int count, bool opening)
+struct Physics
 {
-    std::vector<Trial> trials;
-    const int last = int(target.size())-1;
-    if (last < 1) return {};
-    const auto& p = s.p;
-    const auto& body = s.body;
-    const int dir = (s.d.x == p.x) ? p.facing : (s.d.x > p.x ? 1 : -1);
-    const int knee = std::clamp(int(body.squat),2,10);
-    const bool running = p.action == 0x0f || p.action == 0x10;
-    const bool chase = tech(s.d.action) || miss(s.d.action);
-    const int face = p.facing;
-    const float dash = std::clamp(body.dashSpeed,20.f,110.f);
-    const float run = std::clamp(body.runSpeed,20.f,100.f);
-    const float speed = std::clamp(body.drift,15.f,75.f);
-    const float gravity = std::clamp(body.gravity,0.7f,6.f);
-    const float fall = std::clamp(body.fall,20.f,110.f);
-    auto groundX = [&](int pre, int x) {
-        if (std::abs(x) < 56) return p.x + pre*x*.44f;
-        return p.x + (x/80.f)*(std::min(pre,6)*dash + std::max(0,pre-6)*run);
-    };
+    const Detail& b;
+    int character, knee, runAt;
+    float dash, run, friction, accel, speed, gravity, fall;
 
-    // Forecast the defender once with this route's DI. Rank presses by
-    // proximity on their active frames. Large persistent hitboxes can
-    // intersect later on the way down, particularly short-hop drills.
-    auto add = [&](Move m, int pre, int x, int jump, int launch, int at, int drift,
-                   int look, bool fast, float bias) {
-        if (!matches(required,m) || at >= last) return;
-        const int start = startup(p.character,m);
-        const int contact = std::min(last,at+start);
-        if (at+start > last+3 && required == Any && p.character < 12) return;
-        const int lift = jump == Short || jump == Full || jump == Stick ? pre+knee : pre;
-        const bool air = p.air || jump != None;
-        float px = groundX(pre,x), py = p.y, vx = body.vx, vy = p.vy;
-        if (jump == Short || jump == Full || jump == Stick)
-        {
-            const int force = jump == Short ? (launch ? 36 : 45) :
-                              jump == Stick ? 80 : (launch ? 63 : 77);
-            vx = body.jumpX*launch;
-            vy = body.jumpMul*force + body.jumpBase;
-        }
-        else if (jump == Double)
-        {
-            vx = body.doubleX*launch;
-            vy = body.doubleY*(body.jumpMul*80 + body.jumpBase);
-        }
-        else if (jump == Drop) vy = -10;
-        if (air)
-        {
-            for (int t = lift; t < contact; ++t)
-            {
-                if (t > lift || jump == None)
-                    vx += std::clamp(drift/80.f * speed-vx,-2.5f,2.5f);
-                vy = fast && vy < 0 ? -body.fast : std::max(-fall,vy-gravity);
-                px += vx;
-                py += vy;
-            }
-        }
-        else if (m == Dash) px += look*start*24;
-        else if (m == UTilt && (p.character == 0 || p.character == 4)) px += look*110;
-        float reach = 210, height = 0;
-        switch (m)
-        {
-        case Bair: reach = -260; break;
-        case Uair: case USmash: case UTilt: height = 245; reach = 45; break;
-        case Dair: height = -300; reach = 70; break;
-        case Nair: reach = 90; break;
-        case DTilt: case DSmash: height = -120; break;
-        case Fair: case FTilt: case FSmash: reach = 330; break;
-        case UpB: height = 150; break;
-        case NeutralB: reach = 500; break;
-        default: break;
-        }
-        const auto& d = target[contact];
-        float dx = std::abs(d.x-px-look*reach);
-        float dy = std::abs(d.y-py-height);
-        float score = (dx + dy*1.25f)/290.f + bias + at*.031f + start*.012f;
-        if (m == UTilt || m == Uair || m == Dair || m == FThrow) score -= .32f;
-        if (m >= UpB) score += .62f;
-        if (finish != Any && matches(finish,m)) score -= .95f;
-        if (d.air && isThrow(m)) score += 4;
-        if (chase && tech(d.action)) score += .19f*std::max(0,20-int(s.victim.ticks)-contact);
-        if (contact < at+start) score += .4f;
-        if (opening && !at && std::abs(s.d.x-p.x) < 600) score -= .65f;
-        if (opening && !p.air && air && fast && at >= knee+12) score -= .42f;
-        trials.push_back({m,pre,x,jump,launch,at,drift,look,fast,score});
-    };
-
-    const int horizon = std::min(last,55);
-    if (!p.air)
+    explicit Physics(const Position& s) : b(s.body), character(s.p.character)
     {
-        for (int t = 0; t < horizon; ++t)
-        {
-            if (t > 8 && t%2 && !chase) continue;
-            const int to = target[t].x >= p.x ? 1 : -1;
-            for (int m = Jab; m <= DownB; ++m)
-            {
-                if (m >= Nair && m <= Dair) continue;
-                const auto move = Move(m);
-                if (!matches(required,move)) continue;
-                if (m != Dash || running)
-                {
-                    if (t <= 3 || chase || (t%4 == 0 && !opening))
-                        add(move,0,0,None,0,t,0,face,false,0);
-                    if (m == FSmash && face != to)
-                        add(move,0,0,None,0,t,0,to,false,0);
-                    if (t && m != Dash)
-                        add(move,t,to*44,None,0,t,0,to,false,.09f);
-                }
-                if (t && (m == Dash || isThrow(move) || m == UpB || m == USmash))
-                    add(move,t,to*80,None,0,t,0,to,false,.04f);
-                if (t >= 3 && m != Dash && m != Jab)
-                    add(move,t-2,to*80,None,0,t,0,to,false,.21f);
-            }
-        }
+        static constexpr int thresholds[] = {14,12,18,14,14,16,16,16,14,13,14,16};
+        knee = std::clamp(int(b.squat),2,10);
+        runAt = character < 12 ? thresholds[character] : 14;
+        dash = std::clamp(b.dashSpeed,20.f,110.f);
+        run = std::clamp(b.runSpeed,20.f,100.f);
+        friction = std::clamp(b.friction,0.f,2.f);
+        accel = std::clamp(b.accel,.01f,.12f);
+        speed = std::clamp(b.drift,15.f,75.f);
+        gravity = std::clamp(b.gravity,.7f,6.f);
+        fall = std::clamp(b.fall,20.f,110.f);
     }
 
-    for (int m = Nair; m <= DownB; ++m)
+    float steer(float vx, int x) const
     {
-        const auto move = Move(m);
-        if (!matches(required,move) || isThrow(move)) continue;
-        auto flight = [&](int pre, int x, int jump, int launch, int at, int drift, bool fast, float bias) {
-            const int look = pre && x ? (x > 0 ? 1 : -1) : face;
-            add(move,pre,x,jump,launch,at,drift,look,fast,bias);
+        if (std::abs(vx) > speed) return vx - direction(vx)*std::min(1.f,std::abs(vx)-speed);
+        return drag(std::clamp(vx+x*accel,-speed,speed),friction);
+    }
+
+    void ground(Point& p, int t, int x) const
+    {
+        if (std::abs(x) > 55)
+        {
+            if (t >= runAt) p.vx = direction(x)*run;
+            else if (t == 1) p.vx = direction(x)*dash;
+            else if (t >= 7) p.vx = drag(p.vx,b.brake);
+        }
+        else if (x)
+            p.vx = direction(x)*std::max(std::abs(x)*b.walk,p.vx*direction(x)-b.traction);
+        else p.vx = drag(p.vx,4*b.traction);
+        p.x += p.vx;
+    }
+
+    // Yoshi and Ness have a scripted second jump. An aerial cancels it,
+    // taking the *current* velocity into ordinary aerial physics. In
+    // particular Yoshi moves down initially instead of immediately rising.
+    float jumpVelocity(int age, bool backwards) const
+    {
+        static constexpr float yoshi[] = {
+            0,-24.4f,-21,-17.4f,-13.8f,-10,-6.1f,-2.1f,8.2f,20.1f,30.8f,
+            40.2f,48.3f,55.3f,60.9f,65.4f,68.6f,70.6f,71.3f
         };
-        if (p.air)
+        if (character == 6)
         {
-            for (int t = 0; t < horizon; ++t)
-            {
-                if (t > 9 && t%2) continue;
-                for (int x : {dir*80,0,-dir*80})
-                {
-                    flight(0,0,None,0,t,x,false,0);
-                    if (p.vy <= 8) flight(0,0,None,0,t,x,true,.02f);
-                    if (t && body.jumps > 0)
-                    {
-                        flight(0,0,Double,x,t,x,false,.15f);
-                        if (t > 1 && t < 12)
-                            flight(t-1,0,Double,x,t,x,true,.26f);
-                    }
-                }
-            }
+            if (age < int(std::size(yoshi))) return yoshi[age];
+            const float t = float(age-18);
+            return 71.3f - .48f*t - .045f*t*t;
         }
-        else
+        if (age == 0) return 0;
+        const float peak = backwards ? 31 : 28;
+        return age <= peak ? (backwards ? -1.f : 9.f) + age*(backwards ? 1.55f : 1.45f)
+                            : 51.f - 1.7f*(age-peak);
+    }
+
+    void air(Point& p, const Arc& a, int lift, int t, int face) const
+    {
+        int x = a.jump && t >= a.jump ? a.after : a.drift;
+        if (t == lift && a.hop != Drop)
         {
-            for (int pre : {0,3,6,10,15,21,28})
+            x = a.launch;
+            const int force = a.hop == Short ? (x ? 36 : 45) :
+                              a.hop == Stick ? 80 : (x ? 63 : 77);
+            p.vx = b.jumpX*x;
+            p.vy = b.jumpMul*force+b.jumpBase;
+        }
+        if (t == a.jump)
+        {
+            p.vx = b.doubleX*x;
+            p.vy = b.doubleY*(b.jumpMul*80+b.jumpBase);
+        }
+        if (a.jump && t >= a.jump && (character == 6 || character == 11))
+            p.vy = jumpVelocity(t-a.jump,a.after*face<0);
+        else p.vy = a.fast && p.vy < 0 ? -b.fast : std::max(-fall,p.vy-gravity);
+        p.vx = steer(p.vx,x);
+        p.x += p.vx;
+        p.y += p.vy;
+    }
+};
+
+constexpr int horizon = 105;
+constexpr int never = 1000;
+
+struct Planner
+{
+    const Position& s;
+    const Arena& arena;
+    const std::vector<Floor>& floors;
+    const Physics physics;
+    const Move required, finish;
+    const int last, dir, limit;
+    const bool opening, chase;
+    std::array<Goal,horizon+1> goals{};
+    struct Effect { float stun; Launch travel; };
+    std::array<Effect,std::size(windows)> effects{};
+    std::vector<Trial> pool;
+    int projected = 0;
+
+    Planner(const Position& start, const std::vector<practice::Fighter>& path,
+            Move move, Move end, bool first, const Arena& stage, int cap)
+        : s(start), arena(stage), floors(stage.floors), physics(s), required(move), finish(end),
+          last(std::min(int(path.size())-1,horizon)),
+          dir(direction(path[last].x-s.p.x)), limit(cap), opening(first),
+          chase(tech(s.d.action) || miss(s.d.action))
+    {
+        for (int i = 0; i <= last; ++i)
+        {
+            const auto& d = path[i];
+            const auto& body = centers[d.character < 12 ? d.character : 0];
+            const bool spinning = d.action >= 0x33 && d.action <= 0x38;
+            const int x = spinning ? body.tumbleX : stunned(d.action) ? body.flinchX : body.x;
+            const int y = spinning ? body.tumbleY : stunned(d.action) ? body.flinchY : body.y;
+            const bool off = d.air && !floors.empty() &&
+                std::none_of(floors.begin(),floors.end(),[&](const auto& f) {
+                    return d.x >= f.left && d.x <= f.right && f.height(d.x) <= d.y;
+                });
+            goals[i] = {d.x+d.facing*x,d.y+(miss(d.action) ? 95 : y),d.air,off};
+        }
+        static constexpr float weights[] = {1,1,.83f,.92f,1,.96f,.93f,.96f,1.19f,1.16f,1.3f,1.1f};
+        const float weight = s.d.character < 12 ? weights[s.d.character] : 1;
+        for (const auto& attack : profiles[s.p.character < 12 ? s.p.character : 0])
+        {
+            for (int i = attack.offset; i < attack.offset+attack.count; ++i)
             {
-                if (pre+knee+1 >= horizon) break;
-                for (int jump : {Short,Full,Stick})
-                {
-                    for (int x : {0,dir*80,-dir*80})
-                    {
-                        if ((jump == Stick && x) || (pre && x == -dir*80)) continue;
-                        for (int delay : {1,2,4,7,10,13,16,19,22,25,29,33,38})
-                        {
-                            const int t = pre+knee+delay;
-                            if (t >= horizon) break;
-                            const float bias = (pre ? .12f : 0) + (jump == Stick ? .14f : 0);
-                            flight(pre,pre ? dir*80 : 0,jump,x,t,x,true,bias);
-                            if (x != dir*80) flight(pre,pre ? dir*80 : 0,jump,x,t,dir*80,true,bias+.08f);
-                            if (delay > 8) flight(pre,pre ? dir*80 : 0,jump,x,t,0,false,bias+.11f);
-                        }
-                    }
-                }
+                const auto& b = windows[i];
+                const float base = (.1f+.05f*(b.fixed ? b.fixed : b.damage)) *
+                                   (b.fixed ? 10 : s.d.damage+b.damage);
+                const float kb = (base*weight*1.4f+18)*b.scaling*.01f+b.base;
+                const float angle = (b.angle == 361 ? 43 : b.angle)*.017453293f;
+                const float stun = kb/1.875f;
+                effects[i] = {stun,travel(kb*std::cos(angle),kb*std::sin(angle),0,int(stun),s.victim)};
             }
-            if (s.d.y < p.y-100)
-                for (int t : {2,5,9,14,19})
-                    flight(0,0,Drop,0,t,dir*80,false,0);
         }
     }
 
-    std::stable_sort(trials.begin(),trials.end(),[](const Trial& a, const Trial& b){ return a.score < b.score; });
-    std::vector<Plan> out;
-    // At close range a walk can push the opponent or cross a slope.
-    // A distance-only estimate treats that as overshooting. Include
-    // different walk lengths and late, falling aerials in an open search.
-    if (opening && required == Any && !p.air && !running && count >= 90)
+    bool crosses(float x, float before, float y) const
     {
-        for (int hold : {8,18,26,32})
+        if (y >= before) return false;
+        if (floors.empty()) return !s.p.air && before >= s.p.y && y <= s.p.y;
+        for (const auto& f : floors)
         {
-            for (auto m : {USmash,DTilt,UTilt,FThrow})
+            if (x < f.left || x > f.right) continue;
+            const auto level = f.height(x);
+            if (before+.01f >= level && y <= level) return true;
+        }
+        return false;
+    }
+
+    // Cost is in units of a roughly centered hit. Favor contacts with time
+    // to act again. A last active frame just above a platform can be much
+    // better than a hit at the top of the same jump.
+    float value(Move m, const Window& box, int contact, int recovery, float x) const
+    {
+        const auto& goal = goals[contact];
+        const auto& effect = effects[&box-windows];
+        const int damage = box.damage;
+        const float stun = effect.stun;
+        const float advantage = std::clamp(stun-recovery,-18.f,26.f);
+        float cost = contact*(opening ? .009f : .004f) - .041f*advantage - .025f*damage;
+        if (isThrow(m)) cost = .03f - (m == FThrow ? .15f : 0);
+        if (chase) cost += .2f*std::max(0,20-s.victim.ticks-contact);
+        if (m == finish) cost -= 1;
+        if (box.angle < 0 && goal.off) cost -= 2.4f;
+        const auto& v = effect.travel;
+        const float end = goal.x+direction(goal.x-x)*v.dx;
+        if (goal.y+v.peak > arena.top || (goal.off && goal.y+v.dy < arena.bottom) ||
+            end < arena.left || end > arena.right) cost -= 2.6f;
+        if (box.angle >= 65 && box.angle <= 115 && stun >= 19) cost -= .22f;
+        if (m == Dair && damage <= 5 && !goal.air)
+            cost += (limit == 1 ? -.25f : -.45f) + .002f*std::abs(x-goal.x);
+        return cost;
+    }
+
+    void grounded();
+    void flight(const Arc&);
+    void aerials();
+    Plan make(const Trial&) const;
+    std::vector<Plan> select(int count);
+};
+
+void Planner::grounded()
+{
+    if (s.p.air || aerial(required)) return;
+    const bool running = s.p.action == 0x0f || s.p.action == 0x10;
+    auto attempt = [&](int t, int run, int input, const Point& at)
+    {
+        const int face = input ? direction(input) : s.p.facing;
+        const bool dash = std::abs(input) > 55 && t == run;
+        for (int id = Jab; id <= DownB; ++id)
+        {
+            auto m = Move(id);
+            if (!matches(required,m) || aerial(m)) continue;
+            if (dash && m != Dash && !isThrow(m) && m != USmash && m < UpB) continue;
+            if (m == Dash && !running && !dash) continue;
+            if (id >= UpB && t && required == Any && t%4) continue;
+            int look = m == FSmash && dir != face && !input ? dir : face;
+            const int start = startup(s.p.character,m);
+            if (t+start > last && required == Any && s.p.character < 12) continue;
+            ++projected;
+            const Arc arc{Ground,run,input};
+            const int family = !run ? 0 : dash ? 1 : t == run ? 2 : 3;
+            if (id >= UpB)
             {
-                if (hold+startup(p.character,m) > last) continue;
-                Plan plan{m,std::vector<uint32_t>(hold,stick(44*dir,0)),0,false};
-                plan.pads.push_back(press(m,dir));
-                out.push_back(std::move(plan));
+                int i = std::min(t+start,last);
+                const float x = at.x+face*(m == NeutralB ? 460 : 125);
+                const float y = at.y+(m == UpB ? 460 : 200);
+                float cost = (std::abs(x-goals[i].x)+std::abs(y-goals[i].y))/300 + .55f+t*.014f;
+                if (m == finish) cost -= 1;
+                pool.push_back({m,arc,t+1,look,0,i,cost,family});
+                continue;
             }
-            for (auto m : {Dair,Nair,Fair,Uair})
+            const auto& attack = profile(s.p.character,m);
+            float best = 1000;
+            int contact = 0;
+            for (int k = 0; k < attack.count; ++k)
             {
-                if (knee+hold+startup(p.character,m) > last) continue;
-                Plan plan{m,std::vector<uint32_t>(knee+hold),0,true};
-                plan.pads.front() = C;
-                plan.pads.push_back(press(m,face));
-                out.push_back(std::move(plan));
+                const auto& b = windows[attack.offset+k];
+                for (int j = b.first; j <= b.last && t+j <= last; ++j)
+                {
+                    const auto& d = goals[t+j];
+                    if (isThrow(m) && d.air && required == Any) continue;
+                    const float dx = (d.x-at.x-look*b.x)/(b.rx+165.f);
+                    const float dy = (d.y-at.y-b.y)/(b.ry+145.f);
+                    float cost = dx*dx+dy*dy;
+                    if (cost > 3.2f && t && required == Any) continue;
+                    cost += value(m,b,t+j,attack.duration-j,at.x);
+                    if (cost < best) { best = cost; contact = t+j; }
+                }
+            }
+            if (!t && !running && required != Any) best = -5;
+            else if (!t) best -= .26f;
+            else if (!input && !chase) best += .18f;
+            if (t > run && input) best += .20f;
+            if (run && direction(input) != s.p.facing) best += .20f;
+            if (best < 6 || (!t && required != Any))
+                pool.push_back({m,arc,t+1,look,0,contact,best,family});
+        }
+    };
+    for (int input : {0,44*dir,80*dir})
+    {
+        Point p{s.p.x,s.p.y,s.body.vx,0};
+        for (int t = 0; t < std::min(54,last); ++t)
+        {
+            if (t) physics.ground(p,t,input);
+            if (!t && input) continue;
+            if (!input && t > 5 && !chase && t%4) continue;
+            attempt(t,t,input,p);
+            if (t > 0 && t+2 < last && std::abs(input) == 80)
+            {
+                Point stop = p;
+                physics.ground(stop,1,0);
+                physics.ground(stop,2,0);
+                attempt(t+2,t,input,stop);
             }
         }
     }
-    std::set<std::tuple<int,int,int,int,int,bool>> buckets;
-    std::array<int,Other+1> groups{};
-    // First include different moves. Subsequent passes try a variety of
-    // takeoffs, approaches, drifts and one-frame timing variations.
-    for (int quota : {1,3,8,24,count})
+}
+
+void Planner::flight(const Arc& a)
+{
+    const int lift = a.hop == Air ? 0 : a.hop == Drop ? 1 : a.run+physics.knee+1;
+    const int from = a.jump ? a.jump+1 : std::max(1,lift);
+    if (from > last) return;
+    const int look = a.run ? direction(a.approach) : s.p.facing;
+    const bool turn = a.jump && a.after*look < 0 &&
+                      (s.p.character == 6 || s.p.character == 8 || s.p.character == 10);
+    const bool cancel = a.jump && (s.p.character == 6 || s.p.character == 11);
+
+    // Trace once per approach, then intersect every active window with
+    // the actual future positions of the defender. For jump cancels the
+    // trajectory changes on the attack press, so retrace just that tail.
+    std::array<Point,horizon+40> path;
+    path[0] = {s.p.x,s.p.y,s.body.vx,s.p.vy};
+    int landed = never;
+    const int end = last+32;
+    for (int t = 1; t <= end; ++t)
     {
-        for (const auto& t : trials)
+        auto& p = path[t];
+        p = path[t-1];
+        if (t < lift)
         {
-            if (int(out.size()) >= count) return out;
-            if (groups[t.move] >= quota) continue;
-            const int slot = t.jump == None ? (t.pre ? t.x : 0) : t.jump*200 + t.launch;
-            if (!buckets.emplace(t.move,slot,t.at,t.drift,t.face,t.fast).second) continue;
-            Plan plan{t.move,{},t.drift,t.fast};
-            auto& inputs = plan.pads;
-            inputs.resize(t.at);
-            for (int i = 0; i < t.pre; ++i)
-                inputs[i] = t.jump == Double ? stick(t.drift,0) : stick(t.x,0);
-            if (t.jump != None)
+            physics.ground(p,t,t <= a.run ? a.approach : 0);
+            continue;
+        }
+        physics.air(p,a,lift,t,look);
+        if (a.hop != Drop && crosses(p.x,path[t-1].y,p.y))
+        {
+            landed = t;
+            break;
+        }
+    }
+    if (from > std::min(last,landed)) return;
+    const int post = a.jump ? a.after : a.drift;
+    const int family = a.jump ? (cancel && from+6 < last ? 10 : 9) : int(a.hop)+3;
+    const float penalty = (a.run ? .10f : 0) + (a.jump ? .13f : 0) +
+                           (a.fast ? .04f : 0) + (a.hop == Stick ? .055f : 0);
+    for (int at = from; at <= std::min(last,landed); ++at)
+    {
+        const int face = turn && at >= a.jump+5 ? -look : look;
+        const auto& before = path[at-1];
+        int land = landed;
+        std::array<Point,36> tail;
+        if (cancel)
+        {
+            auto p = before;
+            land = never;
+            for (int j = 0; j < int(tail.size()); ++j)
             {
-                const int end = t.pre+(t.jump == Double || t.jump == Drop ? 0 : knee);
-                for (int i = t.pre; i < t.at; ++i)
+                const float prev = p.y;
+                p.vy = std::max(-physics.fall,p.vy-physics.gravity);
+                p.vx = physics.steer(p.vx,post);
+                p.x += p.vx;
+                p.y += p.vy;
+                tail[j] = p;
+                if (crosses(p.x,prev,p.y)) { land = at+j; break; }
+            }
+        }
+        for (int id = Nair; id <= Dair; ++id)
+        {
+            const auto m = Move(id);
+            if (!matches(required,m)) continue;
+            const int axis = m == Fair ? 80*face : m == Bair ? -80*face : 0;
+            if (at == lift && (axis != a.launch || a.hop == Stick)) continue;
+            const auto& attack = profile(s.p.character,m);
+            const int first = windows[attack.offset].first;
+            if (at+first-1 > std::min(last,land)) continue;
+            ++projected;
+            const float dv = at == lift ? 0 :
+                physics.steer(before.vx,axis) - physics.steer(before.vx,post);
+            float best = 1000;
+            int contact = 0;
+            for (int k = 0; k < attack.count; ++k)
+            {
+                const auto& b = windows[attack.offset+k];
+                const int to = std::min({b.last,last-at+1,land-at+1,int(tail.size())});
+                if (b.first > to) break;
+                for (int j = b.first; j <= to; ++j)
                 {
-                    if (i > end) inputs[i] = stick(t.drift,0);
-                    else if (t.jump == Drop) inputs[i] = stick(0,-80);
-                    else if (t.jump == Stick) inputs[i] = stick(0,80);
-                    else
+                    const int t = at+j-1;
+                    const auto& p = cancel ? tail[j-1] : path[t];
+                    const auto& d = goals[t];
+                    const float dy = (d.y-p.y-b.y)/(b.ry+150.f);
+                    if (std::abs(dy) > 1.55f) continue;
+                    const float dx = (d.x-p.x-dv*j-face*b.x)/(b.rx+165.f);
+                    const float dist = dx*dx+dy*dy;
+                    if (dist > 2.25f) continue;
+                    const int lag = std::min(attack.duration-j,land-t+(a.fast ? 7 : 3));
+                    float cost = dist + value(m,b,t,lag,p.x) + penalty;
+                    // Prefer a hit a tick *before* crossing the floor.
+                    // A touching landing frame can cancel the attack.
+                    if (t == land) cost += .42f;
+                    if (m == Dair && b.damage <= 5 && !d.air)
                     {
-                        const int axis = i == t.pre && t.launch*face < 0 && t.jump != Double ? 0 : t.launch;
-                        inputs[i] = stick(axis,0) | (i == t.pre || t.jump == Full ? C : 0);
+                        const int gap = s.p.character == 6 ? 2 : 3;
+                        const int hits = limit ? limit : 6;
+                        cost += std::min(1.4f,.18f*std::abs(land-t-1-(hits-1)*gap));
+                    }
+                    if (cost < best) { best = cost; contact = t; }
+                }
+            }
+            if (contact)
+                pool.push_back({m,a,at,face,post,contact,best,family});
+        }
+    }
+}
+
+void Planner::aerials()
+{
+    if (required != Any && !aerial(required)) return;
+    const int toward = dir*80;
+    if (s.p.air)
+    {
+        for (int x : {toward,0,-toward,dir*40,-dir*40})
+        {
+            flight({Air,0,0,0,x});
+            flight({Air,0,0,0,x,0,0,true});
+            if (!s.body.jumps) continue;
+            for (int jump = 1; jump <= std::min(last-3,64); ++jump)
+            {
+                if (jump == 1 && x != toward) continue;
+                for (int after : {toward,0,-toward})
+                    flight({Air,0,0,0,x,jump,after});
+            }
+        }
+        return;
+    }
+    if (s.d.y < s.p.y-100) flight({Drop,0,0,0,toward});
+    const bool curved = s.p.character == 6 || s.p.character == 11;
+    const int maxRun = std::min({last-physics.knee-3,36,
+        std::max(6,int(std::abs(goals[last].x-s.p.x)/physics.run)+4)});
+    for (int run = 0; run <= maxRun; ++run)
+    {
+        if (run > 10 && run%2) continue;
+        for (auto hop : {Short,Full,Stick})
+        {
+            for (int launch : {0,toward,-toward})
+            {
+                if (hop == Stick && launch) continue;
+                for (int x : {toward,0,-toward})
+                {
+                    const int lift = run+physics.knee+1;
+                    const Arc a{hop,run,toward,launch,x};
+                    flight(a);
+                    if (!run && hop != Stick)
+                        flight({hop,0,0,launch,x,0,0,true});
+                    // Interleave short/full jumps with an independent
+                    // second jump and optional direction reversal.
+                    if (s.body.jumps < 2 || (hop == Stick && (!curved || run)) || last <= lift+4 ||
+                        (run && (run%3 || x != toward || launch == -toward))) continue;
+                    if (!curved && (opening || (x != toward && (launch || x)))) continue;
+                    const int step = curved && !run ? 1 : 3;
+                    for (int j = lift+2; j <= std::min(lift+38,last-3); j += step)
+                    {
+                        for (int after : {toward,0,-toward})
+                            flight({hop,run,toward,launch,x,j,after});
                     }
                 }
             }
-            inputs.push_back(press(t.move,t.face));
-            ++groups[t.move];
-            out.push_back(std::move(plan));
         }
     }
+}
+
+Plan Planner::make(const Trial& t) const
+{
+    const auto& a = t.arc;
+    Plan plan{t.move,std::vector<uint32_t>(t.at),t.post,a.fast};
+    const int lift = a.run+physics.knee+1;
+    for (int f = 1; f < t.at; ++f)
+    {
+        auto& pad = plan.pads[f-1];
+        if (f <= a.run) pad = stick(a.approach,0);
+        else if (a.hop == Ground) continue;
+        else if (a.hop == Drop && f == 1) pad = stick(0,-80);
+        else if (a.hop != Air && a.hop != Drop && f <= lift)
+        {
+            if (a.hop == Stick) pad = stick(0,80);
+            else
+            {
+                const bool start = f == a.run+1;
+                const int face = a.run ? direction(a.approach) : s.p.facing;
+                pad = stick(start && a.launch*face < 0 ? 0 : a.launch,0);
+                if (start || a.hop == Full) pad |= C;
+            }
+        }
+        else if (a.jump && f >= a.jump) pad = stick(a.after,0) | (f == a.jump ? C : 0);
+        else pad = stick(a.drift,0);
+    }
+    plan.pads.back() = press(t.move,t.face);
+    if (a.hop != Air && a.hop != Ground && a.hop != Drop && t.at == lift)
+    {
+        plan.pads.back() = (plan.pads.back() & ~0xff00u) | stick(a.launch,0);
+        if (a.hop == Full) plan.pads.back() |= C;
+    }
+    return plan;
+}
+
+std::vector<Plan> Planner::select(int count)
+{
+    std::vector<Plan> out;
+    auto append = [&](Plan plan) {
+        if (int(out.size()) == count) return;
+        for (const auto& other : out)
+            if (other.move == plan.move && plan.drift == other.drift &&
+                plan.fast == other.fast && plan.pads == other.pads) return;
+        out.push_back(std::move(plan));
+    };
+    if (!s.p.air && chase)
+    {
+        // A tech can carry the defender through the attacker. Include
+        // walks and short dash releases timed around the end of roll
+        // invulnerability, even when a free-run projection overshoots.
+        const int near = direction(s.d.x-s.p.x);
+        for (int when : {20,22,24})
+        {
+            for (Move m : {FSmash,DSmash,USmash,DTilt,FThrow})
+            {
+                if (!matches(required,m)) continue;
+                const int wait = when-s.victim.ticks-startup(s.p.character,m);
+                if (wait < 1 || wait >= last) continue;
+                const int side = direction(goals[std::min(last,when)].x-s.p.x);
+                if (m == FSmash || m == USmash)
+                    append(make({m,{Ground,std::max(0,wait-2),near*80},wait+1,near,0,0,0,0}));
+                append(make({m,{Ground,wait,side*44},wait+1,side,0,0,0,0}));
+            }
+        }
+    }
+
+    if (!s.p.air && opening && (required == Any || required == UTilt))
+    {
+        // Walking into a standing fighter can push them along the floor.
+        // Keep a few simple starts even when the free-walk estimate misses.
+        append({UTilt,{press(UTilt,s.p.facing)},0,false});
+    }
+    if (!s.p.air && !opening && !chase && matches(required,Nair) && s.d.air &&
+        s.d.y > s.p.y+500 && std::abs(s.p.x-goals[last].x) < 350 &&
+        dir*(s.d.x-s.p.x) <= 0)
+    {
+        // If the defender is going to cross over us, a late neutral air
+        // can send them back offstage. Wait for the crossing before
+        // drifting so that the hit is on the intended side.
+        const int at = last-startup(s.p.character,Nair)-1;
+        if (at > physics.knee+2)
+            append(make({Nair,{Short},at,s.p.facing,dir*80,0,0,0}));
+    }
+    if (!s.p.air && !opening && !chase && s.d.air && goals[0].off &&
+        matches(required,Fair) && goals[last].y < s.p.y+600)
+    {
+        // Dashing off an edge can preserve the second jump for recovery.
+        // Account for the slide while turning around after a landing.
+        Point p{s.p.x,s.p.y,s.body.vx,0};
+        const int turn = dir == s.p.facing ? 0 : 5;
+        const int end = std::min(last-startup(s.p.character,Fair),turn+10);
+        for (int t = 1; t <= end; ++t)
+        {
+            physics.ground(p,t-turn,t <= turn ? 0 : dir*80);
+            if (std::any_of(floors.begin(),floors.end(),[&](const auto& f) {
+                return p.x >= f.left && p.x <= f.right && std::abs(f.height(p.x)-p.y) < 180;
+            })) continue;
+            append(make({Fair,{Ground,t,dir*80},t+1,dir,dir*80,0,0,0}));
+            break;
+        }
+    }
+    if (!s.p.air && !opening && !chase && matches(required,Dair) && limit != 1 &&
+        s.p.character < 12 && windows[profile(s.p.character,Dair).offset].damage <= 5 &&
+        (!s.d.air || (std::abs(s.d.y-s.p.y) < 180 && last >= 15)) &&
+        last >= physics.knee+startup(s.p.character,Dair))
+    {
+        // A rising drill can cross a grounded target repeatedly by
+        // steering back after a slanted takeoff.
+        for (int tilt : {-dir*80,dir*80})
+            append(make({Dair,{Short,0,0,tilt,-tilt},physics.knee+2,s.p.facing,-tilt,0,0,0}));
+        if (s.d.air)
+            for (int wait : {1,0})
+                append(make({Dair,{Short},physics.knee+1+wait,s.p.facing,dir*40,0,0,0}));
+    }
+    if (!s.p.air && !opening && !chase && s.d.air && matches(required,USmash) && dir != s.p.facing &&
+        std::abs(s.d.x-s.p.x) < 520 && std::abs(s.d.y-s.p.y) < 280 &&
+        last >= startup(s.p.character,USmash)+5)
+        append(make({USmash,{Ground,5,dir*80},6,dir,0,0,0,0}));
+    if (!s.p.air && !opening && !chase && s.d.air && s.body.jumps >= 2 &&
+        s.d.y-s.p.y > 600 && last <= 17 && matches(required,Uair))
+    {
+        // A tumbling limb can still be in reach after the center has
+        // passed the edge of the hitbox. Canceling the second jump
+        // keeps Yoshi and Ness low enough to act again after a hit.
+        const int jump = physics.knee+3, x = dir*80;
+        if (jump+startup(s.p.character,Uair) <= last)
+        {
+            if (s.p.character == 6 || s.p.character == 11)
+                append(make({Uair,{Stick,0,0,0,x,jump,0},jump+1,s.p.facing,x,0,0,0}));
+            if (std::none_of(pool.begin(),pool.end(),[](const auto& t){ return t.move == Uair; }))
+                for (int delay : {0,1})
+                    append(make({Uair,{Full,0,0,x,x,jump,x},jump+1+delay,s.p.facing,x,0,0,0}));
+        }
+    }
+    if (!s.p.air && !opening && !chase && matches(required,USmash) && limit != 1 &&
+        s.p.character < 12 && windows[profile(s.p.character,USmash).offset].fixed &&
+        last >= 5 + startup(s.p.character,USmash) && std::abs(s.d.x-s.p.x) < 700)
+    {
+        // A linking hit often has low fixed knockback. Catch a grounded
+        // flinch at the edge of its range and let the later hits launch.
+        for (int walk : {5,0,3})
+            append(make({USmash,{Ground,walk,dir*35},walk+1,dir,0,0,0,0}));
+    }
+    std::vector<Plan> falling;
+    if (!s.p.air && opening && s.p.character < 12)
+    {
+        // For short-range starts keep a straight, falling hop. Work
+        // backwards from touchdown so the last impact of a drill and
+        // the landing cancel fit together, even at a three-hit cap.
+        const Arc hop{Short};
+        const int lift = physics.knee+1;
+        Point root{s.p.x,s.p.y,s.body.vx,0};
+        for (int t = lift; t <= last+2; ++t)
+        {
+            const float before = root.y;
+            physics.air(root,hop,lift,t,s.p.facing);
+            if (!crosses(root.x,before,root.y)) continue;
+            for (Move m : {Dair,Nair,Fair,Bair,Uair})
+            {
+                if (!matches(required,m)) continue;
+                const auto& move = profile(s.p.character,m);
+                const auto& first = windows[move.offset];
+                int hit = first.first;
+                if (m == Bair && dir == s.p.facing && t-hit > lift+3)
+                {
+                    // Cross the defender just before the hit, then brake
+                    // back toward them. The stick need not be held for
+                    // the entire jump or only at full deflection.
+                    const int at = t-hit-1;
+                    int start = lift+1;
+                    float best = 1e9f;
+                    for (int from = start; from < at; ++from)
+                    {
+                        float x = s.p.x, vx = 0;
+                        for (int f = from; f < t-1; ++f)
+                        {
+                            vx = physics.steer(vx,dir*(f < at ? 40 : -80));
+                            x += vx;
+                        }
+                        const float cost = std::abs(dir*(x-s.d.x)-std::max(40,-first.x/2));
+                        if (cost < best) { best = cost; start = from; }
+                    }
+                    for (int offset : {0,-2,2})
+                    {
+                        auto plan = make({Bair,hop,at,s.p.facing,-dir*80,0,0,0});
+                        for (int f = std::max(start+offset,lift+1); f < at; ++f)
+                            plan.pads[f-1] = stick(dir*40,0);
+                        falling.push_back(std::move(plan));
+                    }
+                }
+                if (m == Dair && first.damage < 6)
+                {
+                    int count = 1, previous = first.last;
+                    for (int i = 1; i < move.count && (!limit || count < limit); ++i)
+                    {
+                        const auto& part = windows[move.offset+i];
+                        if (part.first > previous+1) { hit = part.first; ++count; }
+                        previous = part.last;
+                    }
+                }
+                for (int early : {0,2})
+                {
+                    int at = t-hit-early;
+                    if (at <= lift || at > last) continue;
+                    auto plan = make({m,hop,at,s.p.facing,0,t-1,0,0});
+                    if (required == Any && m != Dair && m != Nair) falling.push_back(std::move(plan));
+                    else append(std::move(plan));
+                    if (m == Fair)
+                        falling.push_back(make({m,hop,at,s.p.facing,dir*80,0,0,0}));
+                }
+            }
+            break;
+        }
+    }
+    if (required != Any) for (auto& plan : falling) append(std::move(plan));
+
+    // Retain several kinds of approach and timing per move. A hundred
+    // near-identical intersections on the same arc should occupy one
+    // slot before crowding out a different jump or attack entirely.
+    std::stable_sort(pool.begin(),pool.end(),[](const auto& a,const auto& b){ return a.cost < b.cost; });
+    std::array<int,Other+1> moves{};
+    int groups[Other+1][11]{};
+    std::set<std::tuple<int,int,int,int,int,int,int>> seen;
+    std::vector<Trial> diverse;
+    for (auto t : pool)
+    {
+        const int m = t.move;
+        if (moves[m] >= std::max(20,count*2)) continue;
+        const auto& a = t.arc;
+        if (!seen.emplace(m,t.family,t.contact/4,t.face,t.post,a.launch,a.run/5).second) continue;
+        t.cost += .38f*moves[m]++ + .48f*groups[m][t.family]++;
+        diverse.push_back(t);
+    }
+    std::stable_sort(diverse.begin(),diverse.end(),[](const auto& a,const auto& b){ return a.cost < b.cost; });
+    int i = 0;
+    for (const auto& t : diverse)
+    {
+        if (int(out.size()) >= count) break;
+        append(make(t));
+        if (i < 4 && !opening && !chase && aerial(t.move) && t.post != dir*80 &&
+            (goals[0].off || goals[last].off || (s.d.hits <= 1 && s.d.stun > 28 && s.d.air)))
+        {
+            auto plan = make(t);
+            plan.drift = dir*80;
+            append(std::move(plan));
+        }
+        if (++i == 6 && opening && !s.p.air && required == Any)
+        {
+            for (Move m : {USmash,DTilt,FThrow})
+                append({m,{press(m,s.p.facing)},0,false});
+        }
+        if (i == 10 && opening && !s.p.air && required == Any)
+        {
+            for (auto& p : falling) append(std::move(p));
+            for (int walk : {5,11})
+                append(make({USmash,{Ground,walk,dir*50},walk+1,dir,0,0,0,0}));
+        }
+        if (i%5 == 0 && i <= 30)
+        {
+            auto it = diverse.begin()+(i/5)-1;
+            if (aerial(it->move))
+            {
+                Plan plan = make(*it);
+                plan.drift = plan.drift ? -plan.drift : dir*80;
+                append(std::move(plan));
+            }
+        }
+    }
+    // Specials don't share the normal attack animations. Supply air
+    // presses explicitly, and keep fallbacks for modded characters whose
+    // reach isn't represented by a US profile.
+    if (s.p.air || (required >= UpB && required <= DownB))
+    {
+        for (int delay : {0,2,5,9,14,22,32})
+        {
+            if (delay >= last) break;
+            for (Move move : {UpB,DownB,NeutralB})
+            {
+                if (!matches(required,move)) continue;
+                for (int x : {dir*80,0,-dir*80})
+                    append(make({move,{s.p.air ? Air : Ground,0,0,0,x},delay+1,
+                                 s.p.facing,x,0,0,0}));
+            }
+        }
+    }
+    if (out.empty() && aerial(required) && !s.p.air && physics.knee+1 < last)
+        append(make({required,{Short},physics.knee+2,s.p.facing,0,0,0,0}));
     return out;
+}
+}
+std::vector<Plan> propose(const Position& s, const std::vector<practice::Fighter>& target,
+                          Move required, Move finish, int count, bool opening,
+                          const Arena& arena, int* projected, int limit)
+{
+    if (target.size() < 2 || count < 1) return {};
+    Planner planner(s,target,required,finish,opening,arena,limit);
+    planner.grounded();
+    planner.aerials();
+    if (projected) *projected += planner.projected;
+    return planner.select(count);
 }
 }

@@ -310,7 +310,7 @@ struct Preview
 
     // Receive a bounded track on the private viewer socket. No replay
     // input or persistent seek cache is modified.
-    bool changeTrack(int revision)
+    bool changeTrack(int revision, int record)
     {
         auto wait = [&](int bytes) {
             while (socket.bytesAvailable() < bytes)
@@ -335,19 +335,20 @@ struct Preview
             const auto* src = data.constData()+i*8;
             track[i] = {qFromLittleEndian<quint32>(src),qFromLittleEndian<quint32>(src+4)};
         }
-        if (previous != handoff || player != oldPlayer || opponent != oldOpponent || !count)
-            checkpoints.clear();
-        else
+        // Keep the unmodified part of the recording, even when changing
+        // tracks in the middle of a long seek to the practice cursor.
+        int shared = std::min(previous ? previous : recorded,handoff ? handoff : recorded);
+        if (handoff && previous == handoff && player == oldPlayer && opponent == oldOpponent)
         {
             // Branches often share a long prefix. A snapshot just before
             // the first different pad is still valid on the new track.
             const auto common = std::mismatch(track.begin(),track.end(),old.begin(),old.end());
-            const int shared = handoff + int(common.first-track.begin());
-            while (!checkpoints.isEmpty() && checkpoints.lastKey() > shared)
-                checkpoints.remove(checkpoints.lastKey());
+            shared = handoff + int(common.first-track.begin());
         }
+        while (!checkpoints.isEmpty() && checkpoints.lastKey() > shared)
+            checkpoints.remove(checkpoints.lastKey());
         total = count ? std::max(recorded,handoff+count+1) : recorded;
-        changed = true;
+        changed |= record > shared;
         first = 0;
         end = -1;
         return PracticeVideo::send(socket,-1,revision);
@@ -371,8 +372,14 @@ struct Preview
 
     void cachePosition(int record)
     {
-        if (track.empty() || record < handoff-5 || (record-handoff+5)%36 ||
-            checkpoints.contains(record)) return;
+        if (track.empty())
+        {
+            // A combo selected from a paused replay usually starts inside
+            // this window. Retain a single warm-up before its first pad.
+            if (record != first-5) return;
+            checkpoints.clear();
+        }
+        else if (record < handoff-5 || (record-handoff+5)%36 || checkpoints.contains(record)) return;
         QByteArray bytes(maxState,Qt::Uninitialized);
         Snapshot state{reinterpret_cast<unsigned char*>(bytes.data()),maxState,0,record};
         if (core->coreDoCommand(M64CMD_ROLLBACK_SAVE_STATE,0,&state)!=M64ERR_SUCCESS ||
@@ -413,7 +420,7 @@ struct Preview
             if (!PracticeVideo::read(socket,begin,through)) return stop();
             if (begin == -1)
             {
-                if (!changeTrack(through)) return stop("Invalid combo preview track.");
+                if (!changeTrack(through,record)) return stop("Invalid combo preview track.");
                 continue;
             }
             if (begin==0)
