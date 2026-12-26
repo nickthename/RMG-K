@@ -20,6 +20,8 @@ static bool s_SyncedThisFrame = false;
 static bool s_ReplayFinished = false;
 static uint32_t s_CachedInput[4] = {};
 static int s_CachedNumPlayers = 0;
+static int s_Player = -1, s_Opponent = -1;
+static uint32_t s_Pad, s_Reply;
 
 void InitializePifReplay(const KrecData* krecData)
 {
@@ -28,6 +30,7 @@ void InitializePifReplay(const KrecData* krecData)
     s_SyncedThisFrame = false;
     s_ReplayFinished = false;
     s_CachedNumPlayers = 0;
+    s_Player = -1;
     memset(s_CachedInput, 0, sizeof(s_CachedInput));
 }
 
@@ -40,6 +43,14 @@ void SeekPifReplay(int record)
 void ResetPifReplayFrameSync(void)
 {
     s_SyncedThisFrame = false;
+}
+
+void SetPifReplayPads(int player, uint32_t pad, int opponent, uint32_t reply)
+{
+    s_Player = player;
+    s_Pad = pad;
+    s_Opponent = opponent;
+    s_Reply = reply;
 }
 
 int GetPifReplayFrameIndex(void)
@@ -82,14 +93,20 @@ void PifReplayCallback(struct pif* pifState)
         const int bytesPerFrame = numPlayers * 4;
         const int offset = s_InputFrameIndex * bytesPerFrame;
 
-        if (offset + bytesPerFrame <= static_cast<int>(s_KrecData->inputData.size()))
+        const bool recorded = offset + bytesPerFrame <= static_cast<int>(s_KrecData->inputData.size());
+        const bool overridePads = s_Player >= 0 && s_Player < numPlayers &&
+                                  s_Opponent >= 0 && s_Opponent < numPlayers;
+        if (recorded || overridePads)
         {
             s_CachedNumPlayers = numPlayers;
             for (int i = 0; i < numPlayers; ++i)
             {
-                const uint8_t* source = s_KrecData->inputData.data() + offset + i * 4;
-                memcpy(&s_CachedInput[i], source, 4);
+                if (overridePads && i == s_Player) s_CachedInput[i] = s_Pad;
+                else if (overridePads && i == s_Opponent) s_CachedInput[i] = s_Reply;
+                else if (recorded) memcpy(&s_CachedInput[i], s_KrecData->inputData.data() + offset + i * 4, 4);
+                else s_CachedInput[i] = 0;
             }
+            s_Player = -1;
             s_InputFrameIndex++;
         }
         else

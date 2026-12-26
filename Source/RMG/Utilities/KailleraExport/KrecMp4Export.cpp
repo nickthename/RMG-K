@@ -2,6 +2,7 @@
 
 #include "ChatOverlay.hpp"
 #include "PracticeArchive.hpp"
+#include "ComboWorker.hpp"
 #include "PracticeVideo.hpp"
 #include "EmulatorProxy.hpp"
 #include "FfmpegEncoder.hpp"
@@ -13,6 +14,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
@@ -56,6 +59,7 @@ struct ReplayExportOptions
     bool verbose = false;
     bool practice = false;
     QString preview;
+    QString search;
 };
 
 using AudioCaptureSetOutputFn = void (*)(const char*);
@@ -166,7 +170,9 @@ static bool parseOptions(const QCommandLineParser& parser,
     const QString krecValue = parser.value(kExportKrecOption);
     const QString romValue = parser.value(kExportRomOption);
     outOptions.preview = parser.value("practice-preview");
-    const QString outputValue = outOptions.preview.isEmpty() ? parser.value(kExportOutputOption) : QString("preview");
+    outOptions.search = parser.value("combo-search");
+    const QString outputValue = outOptions.preview.isEmpty() && outOptions.search.isEmpty()
+        ? parser.value(kExportOutputOption) : QString("preview");
 
     if (krecValue.isEmpty() || romValue.isEmpty() || outputValue.isEmpty())
     {
@@ -180,7 +186,7 @@ static bool parseOptions(const QCommandLineParser& parser,
     outOptions.krecPath = std::filesystem::path(krecValue.toStdU32String());
     outOptions.romPath = std::filesystem::path(romValue.toStdString());
     outOptions.outputPath = std::filesystem::path(outputValue.toStdU32String());
-    outOptions.practice = parser.isSet("export-practice") || !outOptions.preview.isEmpty();
+    outOptions.practice = parser.isSet("export-practice") || !outOptions.preview.isEmpty() || !outOptions.search.isEmpty();
     if (outOptions.practice)
     {
         // Keep the cheap thumbnail pass independent of the live renderer.
@@ -282,16 +288,26 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
 
     KrecData krecData;
     PracticeArchive preview;
-    if (!options.preview.isEmpty())
+    if (!options.preview.isEmpty() || !options.search.isEmpty())
     {
         QString reason;
         const auto path = QString::fromStdU32String(options.krecPath.u32string());
-        const bool opened = qEnvironmentVariableIsSet("RMG_PRACTICE_GROWING")
-            ? preview.openGrowing(path,reason,true) : preview.open(path,reason);
+        const bool growing = qEnvironmentVariableIsSet("RMG_PRACTICE_GROWING");
+        const bool opened = growing ? preview.openGrowing(path,reason,options.search.isEmpty())
+                                    : preview.open(path,reason);
         if (!opened)
         {
             if (errorMessage) *errorMessage = reason.toStdString();
             return false;
+        }
+        if (growing && !options.search.isEmpty())
+        {
+            const auto request = QJsonDocument::fromJson(options.search.toUtf8()).object();
+            if (!preview.appendThrough(request["published"].toInt()))
+            {
+                if (errorMessage) *errorMessage = "The selected replay frames are no longer available.";
+                return false;
+            }
         }
         if (!ParseKrecBytes(preview.inputs.toStdString(),krecData,errorMessage)) return false;
     }
@@ -333,8 +349,8 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
         !requireExistingFile(corePath, "core DLL/lib", errorMessage) ||
         !requireExistingFile(inputPluginPath, "input plugin", errorMessage) ||
         !requireExistingFile(rspPluginPath, "RSP plugin", errorMessage) ||
-        !requireExistingFile(gfxPluginPath, "graphics plugin", errorMessage) ||
-        !requireExistingFile(audioPluginPath, "audio capture plugin", errorMessage))
+        (options.search.isEmpty() && (!requireExistingFile(gfxPluginPath, "graphics plugin", errorMessage) ||
+        !requireExistingFile(audioPluginPath, "audio capture plugin", errorMessage))))
     {
         return false;
     }
@@ -343,10 +359,10 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
     emulatorConfig.corePath = corePath.string();
     emulatorConfig.configDir = temporaryConfigDirectory.path().toStdString();
     emulatorConfig.dataDir = dataDirectory.string();
-    emulatorConfig.gfxPluginPath = gfxPluginPath.string();
+    if (options.search.isEmpty()) emulatorConfig.gfxPluginPath = gfxPluginPath.string();
     emulatorConfig.rspPluginPath = rspPluginPath.string();
     emulatorConfig.inputPluginPath = inputPluginPath.string();
-    emulatorConfig.audioPluginPath = audioPluginPath.string();
+    if (options.search.isEmpty()) emulatorConfig.audioPluginPath = audioPluginPath.string();
     emulatorConfig.renderWidth = options.renderWidth;
     emulatorConfig.renderHeight = options.renderHeight;
     emulatorConfig.verbose = options.verbose;
@@ -470,6 +486,13 @@ static bool runReplayExport(const ReplayExportOptions& options, std::string* err
             }
             return false;
         }
+    }
+
+    if (!options.search.isEmpty())
+    {
+        const auto ok = FindCombos(emulator, krecData, preview, options.romPath, options.search, errorMessage);
+        shutdownGuard();
+        return ok;
     }
 
     if (options.practice)

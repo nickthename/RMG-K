@@ -256,6 +256,19 @@ typedef void* m64p_dynlib_handle;
 namespace KailleraExport
 {
 
+// Layouts from the bundled core's m64p_types.h, like m64p_command above.
+struct Snapshot { unsigned char* buffer; int len, checksum, frame; };
+struct FrameStats;
+struct RollbackCallbacks
+{
+    void* data;
+    int (*begin)(void*);
+    int (*end)(void*);
+    void (*pace)(void*);
+    void (*complete)(void*, const FrameStats*);
+    int trace;
+};
+
 using EmulatorLogCallback = std::function<void(int level, const char* message)>;
 
 struct EmulatorConfig
@@ -293,6 +306,8 @@ public:
     // place of the ROM database's, before execute().
     bool setRomSettings(int saveType, bool disableExtraMem, bool transferPak, int countPerOp, int siDmaDuration);
     void configureControllersForReplay(int numPlayers);
+    using SetBoundary = void (*)(void (*)(const uint32_t*, size_t));
+    SetBoundary replayBoundary() const;
     void setPifCallback(pif_sync_callback_t callback);
     void setFrameCallback(m64p_frame_callback callback);
     m64p_error execute();

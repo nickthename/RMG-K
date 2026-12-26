@@ -170,7 +170,7 @@ CORE_EXPORT std::vector<Opportunity> search(const Timeline& frames, const Query&
     return results;
 }
 
-bool samePosition(const Frame& a, const Frame& b, int player, int opponent)
+CORE_EXPORT bool samePosition(const Frame& a, const Frame& b, int player, int opponent)
 {
     if (!validPorts(player, opponent)) return false;
     for (int port : {player, opponent})

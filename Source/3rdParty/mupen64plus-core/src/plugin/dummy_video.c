@@ -52,8 +52,13 @@ void dummyvideo_ChangeWindow (void)
 
 }
 
+/* A headless replay still needs the RSP display task to complete. No
+ * window or framebuffer is created in this mode. */
+static GFX_INFO dummy_info;
+
 int dummyvideo_InitiateGFX (GFX_INFO Gfx_Info)
 {
+    dummy_info = Gfx_Info;
     return 1;
 }
 
@@ -63,17 +68,20 @@ void dummyvideo_MoveScreen (int xpos, int ypos)
 
 void dummyvideo_ProcessDList(void)
 {
-
+    if (dummy_info.MI_INTR_REG != NULL) {
+        *dummy_info.MI_INTR_REG |= 0x20; /* MI_INTR_DP */
+        dummy_info.CheckInterrupts();
+    }
 }
 
 void dummyvideo_ProcessRDPList(void)
 {
-
+    dummyvideo_ProcessDList();
 }
 
 void dummyvideo_RomClosed (void)
 {
-
+    dummy_info.MI_INTR_REG = NULL;
 }
 
 int dummyvideo_RomOpen (void)

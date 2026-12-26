@@ -139,6 +139,7 @@ if (NETPLAY)
         UserInterface/Dialog/Kaillera/KailleraPlaybackDialog.cpp
         UserInterface/Dialog/Kaillera/PlaybackTimeline.cpp
         UserInterface/Dialog/Kaillera/PracticeDialog.cpp
+        UserInterface/Dialog/Kaillera/ComboFinder.cpp
         UserInterface/Dialog/Kaillera/KailleraServerBrowserDialog.cpp
         UserInterface/Dialog/Kaillera/KailleraOptionsDialog.cpp
         UserInterface/Dialog/Kaillera/KailleraP2PDialog.cpp
@@ -181,6 +182,9 @@ if (NETPLAY)
         Utilities/KailleraExport/ChatOverlay.cpp
         Utilities/KailleraExport/KrecParser.cpp
         Utilities/KailleraExport/PracticeArchive.cpp
+        Utilities/KailleraExport/ComboWorker.cpp
+        Utilities/KailleraExport/ComboWire.cpp
+        Utilities/KailleraExport/ComboPlanner.cpp
         Utilities/KailleraExport/KrecMp4Export.cpp
         Utilities/KailleraExport/EmulatorProxy.cpp
         Utilities/KailleraExport/PifReplay.cpp

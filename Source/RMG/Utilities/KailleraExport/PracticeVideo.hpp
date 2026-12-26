@@ -15,9 +15,12 @@ constexpr int frameBytes = bytesPerLine * height;
 constexpr int buffers = 3;
 constexpr int sharedBytes = frameBytes * buffers;
 
-// Viewer -> renderer: [first, last] or [0, released buffer].
+// Viewer -> renderer: [first, last] or [0, released buffer]. A change of
+// input track is [-1, revision], [handoff, count], [player, opponent], then
+// count pairs of controller words. Count zero restores the recording.
 // Renderer -> viewer: [record, completed buffer]. The renderer owns a
 // buffer until publication, then the viewer owns it until release.
+// [-1, revision] separates frames rendered on different tracks.
 constexpr int messageBytes = 8;
 inline bool send(QLocalSocket& socket, int a, int b)
 {

@@ -3,6 +3,7 @@
 #include "EmulatorProxy.hpp"
 #include "KrecParser.hpp"
 #include "PifReplay.hpp"
+#include <RMG-Core/Practice/Combo.hpp>
 #include <RMG-Core/Directories.hpp>
 #include <RMG-Core/Compression.hpp>
 #include <QBuffer>
@@ -17,11 +18,6 @@
 #include <QtEndian>
 #include <algorithm>
 #include <cstdio>
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
 
 namespace KailleraExport
 {
@@ -72,7 +68,6 @@ QString cachePath(const QByteArray& inputs, const QByteArray& rom)
 // Reuse unchanged pages from the first checkpoint of each game. A restore
 // needs at most two inflates, even on the last frame of a long game.
 constexpr int page = 4096;
-struct Snapshot { unsigned char* buffer; int len, checksum, frame; };
 
 QByteArray decompress(const QByteArray&,int);
 QByteArray restore(const QString& path,int target,int& saved)
@@ -293,6 +288,12 @@ struct Preview
     QLocalSocket socket;
     QString cache, workingCache;
     int first = 0, end = -1, last = -1, total = 0;
+    int ports = 0, recorded = 0, handoff = 0, player = 0, opponent = 1;
+    std::vector<practice::combo::Pads> track;
+    // Rewind often while stepping through a combo. Keep a small, local
+    // set of states, including a warm-up point just before the handoff.
+    QMap<int,QByteArray> checkpoints;
+    bool changed = false;
     bool drawing = true;
     QByteArray boot;
     int bootRecord = -1;
@@ -307,6 +308,51 @@ struct Preview
         core->stop();
     }
 
+    // Receive a bounded track on the private viewer socket. No replay
+    // input or persistent seek cache is modified.
+    bool changeTrack(int revision)
+    {
+        auto wait = [&](int bytes) {
+            while (socket.bytesAvailable() < bytes)
+                if (!socket.waitForReadyRead(3000)) return false;
+            return true;
+        };
+        const int previous = handoff, oldPlayer = player, oldOpponent = opponent;
+        int count;
+        if (!wait(16) || !PracticeVideo::read(socket,handoff,count) ||
+            !PracticeVideo::read(socket,player,opponent) ||
+            count < 0 || count > practice::combo::maxLength ||
+            (count && (handoff < 1 || handoff >= recorded || player < 0 || player >= ports ||
+                       opponent < 0 || opponent >= ports || player == opponent)) ||
+            !wait(count*8)) return false;
+        const auto data = socket.read(count*8);
+        if (data.size() != count*8) return false;
+        if (!count) handoff = 0;
+        auto old = std::move(track);
+        track.resize(count);
+        for (int i = 0; i < count; ++i)
+        {
+            const auto* src = data.constData()+i*8;
+            track[i] = {qFromLittleEndian<quint32>(src),qFromLittleEndian<quint32>(src+4)};
+        }
+        if (previous != handoff || player != oldPlayer || opponent != oldOpponent || !count)
+            checkpoints.clear();
+        else
+        {
+            // Branches often share a long prefix. A snapshot just before
+            // the first different pad is still valid on the new track.
+            const auto common = std::mismatch(track.begin(),track.end(),old.begin(),old.end());
+            const int shared = handoff + int(common.first-track.begin());
+            while (!checkpoints.isEmpty() && checkpoints.lastKey() > shared)
+                checkpoints.remove(checkpoints.lastKey());
+        }
+        total = count ? std::max(recorded,handoff+count+1) : recorded;
+        changed = true;
+        first = 0;
+        end = -1;
+        return PracticeVideo::send(socket,-1,revision);
+    }
+
     void step()
     {
         int record = GetPifReplayFrameIndex();
@@ -316,6 +362,25 @@ struct Preview
             last = record;
             render(record);
         } while (last<0 && socket.state()==QLocalSocket::ConnectedState);
+        if (record >= handoff && record-handoff < int(track.size()))
+        {
+            const auto pads = track[record-handoff];
+            SetPifReplayPads(player,pads.player,opponent,pads.opponent);
+        }
+    }
+
+    void cachePosition(int record)
+    {
+        if (track.empty() || record < handoff-5 || (record-handoff+5)%36 ||
+            checkpoints.contains(record)) return;
+        QByteArray bytes(maxState,Qt::Uninitialized);
+        Snapshot state{reinterpret_cast<unsigned char*>(bytes.data()),maxState,0,record};
+        if (core->coreDoCommand(M64CMD_ROLLBACK_SAVE_STATE,0,&state)!=M64ERR_SUCCESS ||
+            state.len<1 || state.len>maxState) return;
+        bytes.resize(state.len);
+        bytes.squeeze();
+        if (checkpoints.size() >= 5) checkpoints.erase(++checkpoints.begin());
+        checkpoints.insert(record,std::move(bytes));
     }
 
     void render(int& record)
@@ -346,6 +411,11 @@ struct Preview
             }
             int begin, through;
             if (!PracticeVideo::read(socket,begin,through)) return stop();
+            if (begin == -1)
+            {
+                if (!changeTrack(through)) return stop("Invalid combo preview track.");
+                continue;
+            }
             if (begin==0)
             {
                 if (through<0 || through>=PracticeVideo::buffers || !busy[through])
@@ -363,17 +433,31 @@ struct Preview
             }
             first = begin;
             end = through;
-            if (first<record || first>record+150)
+            if (changed || first<record || first>record+150)
             {
                 int saved = -1;
-                auto bytes = workingCache.isEmpty() ? QByteArray{} : restore(workingCache,first-5,saved);
-                if (bytes.isEmpty()) bytes = restore(cache,first-5,saved);
+                // A seek point from the original recording is only usable
+                // before our first replacement input.
+                const int anchor = track.empty() ? first-5 : std::min(handoff,first)-5;
+                QByteArray bytes;
+                auto checkpoint = checkpoints.upperBound(first-5);
+                if (checkpoint != checkpoints.begin())
+                {
+                    --checkpoint;
+                    saved = checkpoint.key();
+                    bytes = checkpoint.value();
+                }
+                else
+                {
+                    if (!workingCache.isEmpty()) bytes = restore(workingCache,anchor,saved);
+                    if (bytes.isEmpty()) bytes = restore(cache,anchor,saved);
+                }
                 if (bytes.isEmpty())
                 {
                     bytes = boot;
                     saved = bootRecord;
                 }
-                if (first<record || saved>record)
+                if (changed || first<record || saved>record)
                 {
                     Snapshot state{reinterpret_cast<unsigned char*>(bytes.data()),int(bytes.size()),0,saved};
                     if (core->coreDoCommand(M64CMD_ROLLBACK_LOAD_STATE,0,&state)!=M64ERR_SUCCESS)
@@ -381,8 +465,10 @@ struct Preview
                     SeekPifReplay(saved);
                     last = record = saved;
                 }
+                changed = false;
             }
         }
+        cachePosition(record);
         const bool needVideo = record>=first-5;
         if (drawing!=needVideo)
         {
@@ -471,19 +557,15 @@ bool ExportPractice(EmulatorProxy& core, const KrecData& data, const std::filesy
     if (data.header.numPlayers < 2 || data.header.numPlayers > 4 ||
         data.inputData.size() != size_t(c.total) * 4 * data.header.numPlayers)
         return fail("Expected a complete recording with two to four controller ports.");
-    using SetBoundary = void (*)(void (*)(const uint32_t*, size_t));
-#ifdef _WIN32
-    auto hook = reinterpret_cast<SetBoundary>(GetProcAddress((HMODULE)core.getCoreHandle(), "set_replay_boundary_callback"));
-#else
-    auto hook = reinterpret_cast<SetBoundary>(dlsym(core.getCoreHandle(), "set_replay_boundary_callback"));
-#endif
+    auto hook = core.replayBoundary();
     if (!hook) return fail("The bundled emulator core is required.");
     if (preview)
     {
         if (preview->digest()!=QString::fromLatin1(digest.toHex())) return fail("Preview ROM mismatch.");
         Preview live;
         live.core = &core;
-        live.total = c.total;
+        live.recorded = live.total = c.total;
+        live.ports = data.header.numPlayers;
         live.cache = cachePath(raw,digest);
         if (preview->growing()) live.workingCache = preview->workingDirectory()+"/live.seek";
         live.pixels.setKey(pipe+"-rgb");

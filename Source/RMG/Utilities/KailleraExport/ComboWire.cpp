@@ -1,0 +1,87 @@
+#include "ComboWire.hpp"
+#include <QJsonArray>
+#include <QtEndian>
+
+namespace KailleraExport::Combo
+{
+QJsonObject request(int record, int player, int opponent, const Options& opt)
+{
+    return {{"record",record}, {"player",player}, {"opponent",opponent},
+            {"first",int(opt.first)}, {"second",int(opt.second)}, {"finish",int(opt.finish)},
+            {"limit",opt.limit}, {"reaction",opt.reaction}, {"direction",opt.direction},
+            {"strength",opt.strength}, {"after",opt.after}, {"taps",opt.taps}};
+}
+
+bool settings(const QJsonObject& j, Options& opt)
+{
+    auto read = [&](const char* name, int value) { return j[name].toInt(value); };
+    int first = read("first",Continue), second = read("second",Any), finish = read("finish",Any);
+    if (first < Any || first > Continue || second < Any || second > Grab || finish < Any || finish > Grab)
+        return false;
+    opt.first = Move(first);
+    opt.second = Move(second);
+    opt.finish = Move(finish);
+    opt.limit = read("limit",3);
+    opt.reaction = read("reaction",18);
+    opt.direction = read("direction",-1);
+    opt.strength = read("strength",80);
+    opt.after = read("after",0);
+    opt.taps = read("taps",1);
+    return (opt.limit == 0 || opt.limit == 1 || opt.limit == 3) &&
+           opt.reaction >= 0 && opt.reaction <= 60 &&
+           opt.direction >= -1 && opt.direction <= int(practice::Direction::Down) &&
+           opt.strength >= 53 && opt.strength <= 80 && opt.after >= 0 && opt.after <= 9 &&
+           opt.taps >= 0 && opt.taps <= 12;
+}
+
+// A result always carries ordinary two-port controller words. The viewer
+// does not need to predict collisions or reconstruct the defender's inputs.
+QJsonObject encode(const Line& line)
+{
+    QByteArray pads(int(line.inputs.size())*8,Qt::Uninitialized);
+    int offset = 0;
+    for (const auto& input : line.inputs)
+    {
+        qToLittleEndian<quint32>(input.player,pads.data()+offset);
+        qToLittleEndian<quint32>(input.opponent,pads.data()+offset+4);
+        offset += 8;
+    }
+    QJsonArray hits;
+    for (const auto& h : line.hits)
+        hits.append(QJsonArray{int(h.move),h.frame,h.damage,h.newMove});
+    return {{"inputs",QString::fromLatin1(pads.toBase64())}, {"hits",hits},
+            {"tech",int(line.tech)}, {"techFrame",line.techFrame},
+            {"conditional",line.conditional}, {"ko",line.ko}};
+}
+
+bool decode(const QJsonObject& json, Line& line)
+{
+    const auto pads = QByteArray::fromBase64(json["inputs"].toString().toLatin1(),
+                                             QByteArray::AbortOnBase64DecodingErrors);
+    const auto hits = json["hits"].toArray();
+    if (pads.isEmpty() || pads.size()%8 || pads.size() > maxLength*8 ||
+        hits.isEmpty() || hits.size() > maxLength) return false;
+    const auto tech = json["tech"].toInt(-1);
+    if (tech < 0 || tech > int(practice::Tech::Miss) || tech == int(practice::Tech::Random)) return false;
+    line = {};
+    line.tech = practice::Tech(tech);
+    line.techFrame = json["techFrame"].toInt(-1);
+    line.conditional = json["conditional"].toBool();
+    line.ko = json["ko"].toBool();
+    if ((tech == 0 && line.techFrame != -1) ||
+        (tech != 0 && (line.techFrame < 1 || line.techFrame >= pads.size()/8))) return false;
+    for (int i = 0; i < pads.size(); i += 8)
+        line.inputs.push_back({qFromLittleEndian<quint32>(pads.constData()+i),
+                               qFromLittleEndian<quint32>(pads.constData()+i+4)});
+    for (auto value : hits)
+    {
+        const auto h = value.toArray();
+        if (h.size() != 4 || h[0].toInt() < Jab || h[0].toInt() > Other ||
+            h[1].toInt(-1) < 0 || h[1].toInt() > pads.size()/8 ||
+            (!line.hits.empty() && h[1].toInt() <= line.hits.back().frame) ||
+            h[2].toInt(-1) < 0 || h[2].toInt() > 999) return false;
+        line.hits.push_back({Move(h[0].toInt()),h[1].toInt(),h[2].toInt(),h[3].toBool()});
+    }
+    return line.hits.front().newMove;
+}
+}

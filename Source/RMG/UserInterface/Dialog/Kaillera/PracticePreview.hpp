@@ -1,5 +1,6 @@
 #pragma once
 #include "Utilities/KailleraExport/PracticeVideo.hpp"
+#include <RMG-Core/Practice/Combo.hpp>
 #include <QCache>
 #include <QCoreApplication>
 #include <QImage>
@@ -37,6 +38,7 @@ public:
             server.close();
             connect(socket,&QLocalSocket::readyRead,this,[this]{ receive(); });
             debounce.stop();
+            if (revision) changeTrack();
             request();
         });
         connect(&worker,&QProcess::errorOccurred,this,[this](auto){ unavailable(); });
@@ -66,6 +68,25 @@ public:
             worker.kill();
             worker.waitForFinished(1500);
         }
+    }
+
+    void track(int handoff = 0, int player = 0, int opponent = 1,
+               const std::vector<practice::combo::Pads>& inputs = {})
+    {
+        debounce.stop();
+        target = 0;
+        from = to = -1;
+        images.clear();
+        ++revision;
+        trackData.resize(16+int(inputs.size())*8);
+        auto* dest = trackData.data();
+        auto word = [&](quint32 value){ qToLittleEndian(value,dest); dest += 4; };
+        word(handoff);
+        word(inputs.size());
+        word(player);
+        word(opponent);
+        for (const auto& input : inputs) { word(input.player); word(input.opponent); }
+        if (socket) changeTrack();
     }
 
     QImage image(int record,int begin,int end,bool playing)
@@ -103,7 +124,15 @@ private:
     QCache<int,QImage> images{28};
     QSharedMemory pixels;
     int target = 0, start = 0, limit = 0, from = -1, to = -1;
+    int revision = 0, rendering = 0;
+    QByteArray trackData;
     bool available = false;
+
+    void changeTrack()
+    {
+        if (!PracticeVideo::send(*socket,-1,revision) || socket->write(trackData)!=trackData.size())
+            unavailable();
+    }
 
     void unavailable()
     {
@@ -131,12 +160,18 @@ private:
         while (socket->bytesAvailable()>=PracticeVideo::messageBytes)
         {
             int record, slot;
-            if (!PracticeVideo::read(*socket,record,slot) || record<1 || slot<0 || slot>=PracticeVideo::buffers)
+            if (!PracticeVideo::read(*socket,record,slot)) return unavailable();
+            if (record == -1)
+            {
+                rendering = slot;
+                continue;
+            }
+            if (record<1 || slot<0 || slot>=PracticeVideo::buffers)
             {
                 socket->abort();
                 return unavailable();
             }
-            if (record>=from && record<=to)
+            if (rendering==revision && record>=from && record<=to)
             {
                 // OpenGL supplies bottom-up rows. Copy them into the cache
                 // before allowing the renderer to overwrite this slot.
@@ -150,7 +185,7 @@ private:
 #endif
             }
             if (!PracticeVideo::send(*socket,0,slot)) return unavailable();
-            if (target==record && ready) ready(record);
+            if (rendering==revision && target==record && ready) ready(record);
         }
     }
 };

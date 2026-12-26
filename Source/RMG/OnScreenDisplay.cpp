@@ -12,6 +12,7 @@
 #include <RMG-Core/Directories.hpp>
 #ifdef NETPLAY
 #include <RMG-Core/Practice/Session.hpp>
+#include <RMG-Core/Practice/Combo.hpp>
 #include <RMG-Core/Practice/Menu.hpp>
 #endif
 #include <RMG-Core/Callback.hpp>
@@ -693,13 +694,53 @@ static void renderPractice(const practice::Status& state)
     const float scale = std::min(size.x / 440.f, size.y / 390.f);
     if (scale <= 0) return;
     const float x = (size.x - 380*scale)/2;
-    const float y = state.menu < 0 ? size.y - 32*scale : (size.y - 342*scale)/2;
+    const float y = state.menu < 0 ? (state.lesson ? 6*scale : size.y - 32*scale) : (size.y - 342*scale)/2;
     auto pos = [&](float a, float b) { return ImVec2(x + a*scale, y + b*scale); };
     constexpr auto mint = IM_COL32(91,238,199,255);
     constexpr auto white = IM_COL32(236,242,252,255);
     auto label = [&](float a, float b, const std::string& text, ImU32 color = IM_COL32_WHITE) {
         draw->AddText(ImGui::GetFont(), 15*scale, pos(a,b), color, text.c_str());
     };
+    if (state.lesson && state.menu < 0)
+    {
+        using namespace practice::combo;
+        const auto muted = IM_COL32(134,155,178,255);
+        const auto gold = IM_COL32(255,210,94,255);
+        draw->AddRectFilled(pos(-17,0),pos(397,67),IM_COL32(10,17,30,225),6*scale);
+        auto small = [&](float a, float b, const std::string& s, ImU32 color) {
+            draw->AddText(ImGui::GetFont(),12*scale,pos(a,b),color,s.c_str());
+        };
+        auto stickView = [&](float a, uint32_t pad, ImU32 color) {
+            const int sx = int8_t(pad >> 8), sy = int8_t(pad);
+            draw->AddCircle(pos(a,21),14*scale,muted,24,1.2f*scale);
+            const auto tip = pos(a+std::clamp(sx,-80,80)*.15f,21-std::clamp(sy,-80,80)*.15f);
+            draw->AddLine(pos(a,21),tip,color,2*scale);
+            draw->AddCircleFilled(tip,3.5f*scale,color);
+            small(a+20,22,std::to_string(sx)+"  "+std::to_string(sy),white);
+        };
+        label(-7,5,state.watching ? "WATCH" : "Try "+std::to_string(state.attempt),mint);
+        small(-7,24,state.elapsed < 0 ? "Ready "+std::to_string(-state.elapsed) :
+              "F "+std::to_string(state.demoFrame)+(state.watching ? "/"+std::to_string(state.demoLength) : ""),white);
+        stickView(88,state.playerPad,mint);
+        small(108,6,"YOU",mint);
+        stickView(309,state.opponentPad,gold);
+        small(329,6,(state.opponentPad & Z) ? "TECH  Z" : "TARGET",gold);
+        const char* keys[]{"A","B","C","Z","R"};
+        const uint32_t masks[]{A,B,0x000f0000,Z,R};
+        for (int i = 0; i < 5; ++i)
+        {
+            const bool lit = state.playerPad & masks[i];
+            const float a = 174+24*i;
+            draw->AddCircleFilled(pos(a,21),10*scale,lit ? (i==2 ? gold : mint) : IM_COL32(44,61,81,255));
+            label(a-4,13,keys[i],lit ? IM_COL32(5,16,28,255) : muted);
+        }
+        draw->AddLine(pos(-6,41),pos(386,41),IM_COL32(61,86,111,255));
+        small(-6,48,"D-left  Retry",white);
+        small(84,48,"D-right  Watch",white);
+        small(186,48,std::string("D-down  Speed  ")+(state.slowdown==4 ? "0.25x" : state.slowdown==2 ? "0.5x" : "1x"),mint);
+        small(318,48,"Start  Menu",white);
+        return;
+    }
     draw->AddRectFilled(pos(0,0), pos(380,state.menu < 0 ? 27 : 342), IM_COL32(10,17,30,239), 6*scale);
     if (state.menu < 0)
     {
@@ -714,7 +755,15 @@ static void renderPractice(const practice::Status& state)
         return menu::current(row, state.defense, state.duration, state.music);
     };
     label(18,12,"PRACTICE PAUSED",mint);
-    for (int i = 0; i <= menu::Return; ++i)
+    if (state.lesson)
+    {
+        label(18,52,"COMBO FINDER",mint);
+        label(18,80,"D-right   Watch from the start",white);
+        label(18,105,"D-down   Change demo speed",white);
+        label(18,130,"D-left     Try it yourself",white);
+        label(18,170,"Target follows the selected route.",white);
+    }
+    for (int i = state.lesson ? menu::LoopLength : 0; i <= menu::Return; ++i)
     {
         const auto setting = menu::setting(i, state.defense);
         const float row = 42 + i*29;

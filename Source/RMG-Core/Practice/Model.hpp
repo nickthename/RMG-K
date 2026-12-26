@@ -97,6 +97,7 @@ struct Defense
 
 // Let the game drain buffered music before saving the practice checkpoint.
 constexpr int musicLeadRecords = 12;
+namespace combo { struct Lesson; }
 
 struct Drill
 {
@@ -109,5 +110,6 @@ struct Drill
     // Optional acceleration from this installation's own conversion worker.
     int resumeRecord = -1;
     std::shared_ptr<std::vector<unsigned char>> resume;
+    std::shared_ptr<const combo::Lesson> lesson;
 };
 }

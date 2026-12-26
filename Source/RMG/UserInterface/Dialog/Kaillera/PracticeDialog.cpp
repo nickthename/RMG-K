@@ -1,5 +1,6 @@
 #include "PracticeDialog.hpp"
 #include "PracticePreview.hpp"
+#include "ComboFinder.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 #include <QStyledItemDelegate>
@@ -480,6 +481,7 @@ class ReplayScreen final : public QWidget
 public:
     QImage frame;
     bool approximate = false;
+    bool seeking = false;
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
@@ -489,13 +491,13 @@ public:
         target.moveCenter(rect().center());
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.drawImage(target,frame);
-        if (approximate)
+        if (seeking || approximate)
         {
-            const QRect badge(target.left()+8,target.top()+8,72,22);
+            const QRect badge(target.left()+8,target.top()+8,seeking ? 112 : 72,22);
             p.fillRect(badge,QColor(0,0,0,190));
             p.setPen(Qt::white);
             p.setFont(Theme::uiFont(11,QFont::DemiBold));
-            p.drawText(badge,Qt::AlignCenter,"Preview");
+            p.drawText(badge,Qt::AlignCenter,seeking ? "Loading frame…" : "Preview");
         }
     }
 };
@@ -712,6 +714,9 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     left->addLayout(controls);
     timeline = new PracticeTrack;
     left->addWidget(timeline);
+    comboTrack = new ComboTrack;
+    comboTrack->hide();
+    left->addWidget(comboTrack);
     legend = new QLabel(legendText());
     legend->setFont(Theme::uiFont(12,QFont::Medium));
     left->addWidget(legend);
@@ -723,27 +728,45 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     practiceButton->setObjectName("primary");
     practiceButton->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     static_cast<LobbyButton*>(practiceButton)->setButtonSize(LobbyButton::Size::Large);
-    auto* timing = new QLabel("START CONTROL");
+    timing = new QLabel("START CONTROL");
     timing->setFont(Theme::pixelFont(12,0.5));
     saveButton = button("Save situation",":/icons/white/svg/save-3-line.svg");
     connect(saveButton,&QPushButton::clicked,this,&PracticeDialog::saveSituation);
-    auto* action = row({timing,early,saveButton,practiceButton});
+    comboInfo = new QLabel;
+    comboInfo->setFont(Theme::uiFont(14,QFont::DemiBold));
+    comboInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    comboInfo->hide();
+    auto* action = row({timing,early,saveButton,comboInfo,practiceButton});
     action->setStretch(3,1);
+    action->setStretch(4,1);
     left->addLayout(action);
-    auto* panel = new QWidget;
+    panel = new QWidget;
     panel->setObjectName("panel");
     panel->setFixedWidth(377);
     auto* right = new QVBoxLayout(panel);
     right->setContentsMargins(15,14,15,12);
     right->setSpacing(10);
     columns->addWidget(panel);
+    finder = new ComboFinder;
+    finder->hide();
+    columns->addWidget(finder);
+    finder->back = [this]{ showFinder(false); };
+    finder->edit = [this]{ clearRoute(); };
+    finder->find = [this]{ runSearch(); };
+    finder->showRoute = [this](const auto& lesson,bool play){ showRoute(lesson,play); };
+    comboTrack->jump = finder->jump = [this](int frame){ pause(); finder->markUsed(); seekRoute(frame); };
     auto heading = [](const QString& text) {
         auto* label = new QLabel(text);
         label->setFont(Theme::pixelFont(12,0.6));
         return label;
     };
     you = new PracticePlayerSlider;
-    right->addWidget(heading("PLAY AS"));
+    findButton = button("Find combo","search-line");
+    static_cast<LobbyButton*>(findButton)->setButtonSize(LobbyButton::Size::Small);
+    auto* picker = row({heading("PLAY AS"),findButton});
+    picker->setStretch(0,1);
+    right->addLayout(picker);
+    connect(findButton,&QPushButton::clicked,this,[this]{ showFinder(true); });
     right->addWidget(you);
     count = heading("MOMENTS");
     count->setProperty("accent",true);
@@ -833,8 +856,10 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     clock->setTimerType(Qt::PreciseTimer);
     clock->setInterval(8);
     connect(clock,&QTimer::timeout,this,[this] {
-        if ((worker && archive->growing() && cursor == int(archive->frames.size())-1) ||
-            (preview && preview->waiting(archive->frames[cursor].record)))
+        const bool clip = bool(comboTrack->lesson);
+        const int record = archive->frames[cursor].record + (clip ? comboTrack->index : 0);
+        if ((!clip && worker && archive->growing() && cursor == int(archive->frames.size())-1) ||
+            (preview && preview->waiting(record)))
         {
             elapsed.restart();
             return;
@@ -842,22 +867,31 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
         fraction += elapsed.restart() * 0.015 * (1 << speed->currentIndex());
         const int step = int(fraction);
         fraction -= step;
-        if (step) seek(cursor+step);
-        if (!worker && cursor == int(archive->frames.size())-1) pause();
+        if (clip)
+        {
+            if (step) seekRoute(comboTrack->index+step);
+            if (comboTrack->index == int(comboTrack->lesson->line.inputs.size())) pause();
+        }
+        else
+        {
+            if (step) seek(cursor+step);
+            if (!worker && cursor == int(archive->frames.size())-1) pause();
+        }
     });
     connect(openButton,&QPushButton::clicked,this,&PracticeDialog::choose);
     connect(cancelButton,&QPushButton::clicked,this,[this] { if (worker) worker->kill(); });
     connect(transport,&QPushButton::clicked,this,&PracticeDialog::toggle);
     timeline->jump = [this](int i) {
+        if (solving) return;
         pause();
         seek(i);
         if (auto* selected = moments->currentItem(); selected && selected->data(FrameIndex).toInt()!=cursor)
             moments->clearSelection();
     };
-    connect(prev,&QPushButton::clicked,this,[this]{ timeline->jump(cursor-1); });
-    connect(next,&QPushButton::clicked,this,[this]{ timeline->jump(cursor+1); });
-    connect(rewind,&QPushButton::clicked,this,[this]{ timeline->jump(cursor-120); });
-    connect(forward,&QPushButton::clicked,this,[this]{ timeline->jump(cursor+120); });
+    connect(prev,&QPushButton::clicked,this,[this]{ moveBy(-1); });
+    connect(next,&QPushButton::clicked,this,[this]{ moveBy(1); });
+    connect(rewind,&QPushButton::clicked,this,[this]{ moveBy(-120); });
+    connect(forward,&QPushButton::clicked,this,[this]{ moveBy(120); });
     connect(game,&QComboBox::activated,this,[this](int i){ timeline->jump(timeline->games[i].start); });
     connect(practiceButton,&QPushButton::clicked,this,&PracticeDialog::takeOver);
     auto shortcut = [body=this->body](QKeySequence key,QPushButton* button) {
@@ -895,6 +929,7 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
             setEnabled(true);
         }
         else if (training) finish();
+        else if (!finder->isHidden()) showFinder(false);
         else if (browsing && archive) showLibrary(false);
         else reject();
     });
@@ -960,6 +995,7 @@ void PracticeDialog::choose()
 
 void PracticeDialog::openRecording(const QString& path)
 {
+    if (!finder->isHidden()) showFinder(false);
     report({});
     QFileInfo info(path);
     auto data = std::make_unique<PracticeArchive>();
@@ -1089,10 +1125,10 @@ void PracticeDialog::publishFrames(int count, const QString& source, const std::
     indexGames(from);
 }
 
-void PracticeDialog::startPreview()
+void PracticeDialog::startPreview(bool force)
 {
     preview.reset();
-    if (archive->compact())
+    if (archive->compact() || force)
     {
         const auto rom = host->ResolvePracticeRom({},archive->digest());
         if (!rom.isEmpty())
@@ -1100,12 +1136,17 @@ void PracticeDialog::startPreview()
             const bool live = archive->growing();
             preview = std::make_unique<PracticePreview>(live ? archive->workingDirectory() : archive->path(),rom,live);
             preview->ready = [this](int record) {
-                if (archive->frames[cursor].record==record) updatePicture();
+                if (archive->frames[cursor].record+(comboTrack->lesson ? comboTrack->index : 0)==record)
+                    updatePicture();
             };
             preview->failed = [this] {
-                report("Full playback unavailable. Showing one-second previews.");
+                pause();
+                report(comboTrack->lesson ? "Combo video unavailable. You can still watch in practice with D-right."
+                                          : "Full playback unavailable. Showing one-second previews.");
                 if (!timeline->games.empty()) updatePicture();
             };
+            if (comboTrack->lesson)
+                preview->track(archive->frames[cursor].record,player(),opponent(),comboTrack->lesson->line.inputs);
         }
         else report("Showing one-second previews. Add the matching ROM for full playback and takeover.");
     }
@@ -1205,7 +1246,7 @@ void PracticeDialog::indexGames(int from)
         // Appending shouldn't restart the paused seek debounce or repaint
         // the same video frame. Only the displayed duration has changed.
         const auto& g = games[timeline->current];
-        updateStamp(g.start,g.end);
+        if (!comboTrack->lesson) updateStamp(g.start,g.end);
     }
     search(from);
 }
@@ -1385,11 +1426,131 @@ void PracticeDialog::search(int from)
     timeline->update();
 }
 
+void PracticeDialog::showFinder(bool open)
+{
+    if (!archive || training) return;
+    pause();
+    finder->reset(open);
+    // Only one fixed-width panel may contribute to the minimum width.
+    (open ? panel : static_cast<QWidget*>(finder))->hide();
+    (open ? static_cast<QWidget*>(finder) : panel)->show();
+    timing->setVisible(!open);
+    early->setVisible(!open);
+    saveButton->setVisible(!open);
+    comboInfo->setVisible(open);
+    practiceButton->setText(open ? "Practice combo" : "Take over");
+    clearRoute();
+}
+
+void PracticeDialog::runSearch()
+{
+    pause();
+    const auto& f = archive->frames[cursor];
+    const auto& p = f.ports[player()];
+    const auto& d = f.ports[opponent()];
+    if (!p.human || !d.human || p.action <= 9 || d.action <= 9)
+        return report("Pick a frame with both players in play.");
+    const auto rom = host->ResolvePracticeRom({},archive->digest());
+    if (rom.isEmpty()) return report("Add the matching ROM to your library to find combos.");
+    if (!worker) report({});
+    solving = true;
+    game->setEnabled(false);
+    timeline->setEnabled(false);
+    transport->setEnabled(false);
+    comboInfo->setText(QString("Starting from frame %1").arg(f.number+1));
+    const bool live = archive->growing();
+    finder->start(live ? archive->workingDirectory() : archive->path(),rom,
+                  live ? int(archive->frames.size()) : 0,f.record,player(),opponent());
+}
+
+void PracticeDialog::clearRoute()
+{
+    pause();
+    solving = false;
+    if (comboTrack->lesson && preview) preview->track();
+    comboTrack->lesson.reset();
+    screen->seeking = false;
+    comboTrack->hide();
+    timeline->show();
+    timeline->setEnabled(true);
+    legend->setText(legendText());
+    game->setEnabled(true);
+    transport->setEnabled(true);
+    seek(cursor);
+}
+
+void PracticeDialog::showRoute(const practice::combo::Lesson& result,bool play)
+{
+    pause();
+    const bool same = comboTrack->lesson && comboTrack->lesson->line.inputs == result.line.inputs;
+    comboTrack->lesson = std::make_shared<practice::combo::Lesson>(result);
+    timeline->hide();
+    comboTrack->show();
+    transport->setEnabled(true);
+    practiceButton->setEnabled(true);
+    legend->setText("In practice     ·     D-right  Watch     ·     D-down  Speed     ·     D-left  Retry");
+    if (!same)
+    {
+        if (!preview) startPreview(true);
+        else preview->track(archive->frames[cursor].record,player(),opponent(),result.line.inputs);
+        screen->frame = archive->image(cursor);
+        screen->approximate = true;
+        screen->update();
+    }
+    seekRoute(0);
+    if (play) toggle();
+}
+
+void PracticeDialog::seekRoute(int frame)
+{
+    if (!comboTrack->lesson) return;
+    const auto& line = comboTrack->lesson->line;
+    const int length = int(line.inputs.size());
+    const int at = std::clamp(frame,0,length);
+    comboTrack->index = at;
+    comboTrack->update();
+    finder->setFrame(at);
+    comboInfo->setText(comboTrack->description());
+    stamp->setText(QString("F%1  /  %2\n%3").arg(at).arg(length).arg(timecode(at)));
+    const auto& f = archive->frames[cursor];
+    const auto& d = f.ports[opponent()];
+    int damage = 0;
+    for (const auto& hit : line.hits) if (hit.frame <= at) damage = hit.damage;
+    headline->setText(QString("%1   %2%     ·     +%3%").arg(fighter(d.character)).arg(d.damage+damage).arg(damage));
+    updatePicture();
+}
+
+void PracticeDialog::moveBy(int frames)
+{
+    if (comboTrack->lesson) comboTrack->jump(comboTrack->index+frames);
+    else timeline->jump(cursor+frames);
+}
+
 void PracticeDialog::updatePicture()
 {
     const auto& g = timeline->games[timeline->current];
     const auto& frames = archive->frames;
     QImage image;
+    if (comboTrack->lesson)
+    {
+        const int start = frames[cursor].record;
+        if (preview) image = preview->image(start+comboTrack->index,start,
+            start+int(comboTrack->lesson->line.inputs.size()),clock->isActive());
+        if (image.isNull())
+        {
+            if (!clock->isActive() || !comboTrack->index)
+            {
+                screen->seeking = preview && preview->waiting(start+comboTrack->index);
+                screen->update();
+            }
+            return;
+        }
+        screen->seeking = false;
+        screen->approximate = false;
+        screen->frame = image;
+        screen->update();
+        return;
+    }
     if (preview) image = preview->image(frames[cursor].record,frames[g.start].record,
                                        frames[g.end].record,clock->isActive());
     // During continuous playback the clock already waits for a late frame.
@@ -1404,6 +1565,7 @@ void PracticeDialog::updatePicture()
 
 void PracticeDialog::seek(int i)
 {
+    if (comboTrack->lesson) return seekRoute(comboTrack->index);
     const auto& frames = archive->frames;
     const int oldGame = timeline->current;
     cursor = std::clamp(i,0,int(frames.size())-1);
@@ -1445,8 +1607,14 @@ void PracticeDialog::seek(int i)
     }
     updateStamp(g.start,g.end);
     const bool playable = p.present && p.human && o.present && o.human;
-    practiceButton->setEnabled(playable);
+    if (!finder->isHidden() && !solving)
+    {
+        finder->suggest(f,player(),opponent());
+        comboInfo->setText(QString("P%1  %2    ·    Frame %3").arg(player()+1).arg(fighter(p.character)).arg(f.number+1));
+    }
+    practiceButton->setEnabled(playable && finder->isHidden());
     saveButton->setEnabled(playable);
+    findButton->setEnabled(playable && p.action > 9 && o.action > 9);
 }
 
 void PracticeDialog::updateStamp(int start,int end)
@@ -1466,7 +1634,13 @@ void PracticeDialog::toggle()
 {
     if (clock->isActive()) return pause();
     if (!archive) return;
-    if (!worker && cursor==int(archive->frames.size())-1) seek(0);
+    if (comboTrack->lesson)
+    {
+        finder->markUsed();
+        if (comboTrack->index == int(comboTrack->lesson->line.inputs.size())) seekRoute(0);
+    }
+    else if (solving) return;
+    else if (!worker && cursor==int(archive->frames.size())-1) seek(0);
     fraction = 0;
     elapsed.start();
     clock->start();
@@ -1587,6 +1761,7 @@ void PracticeDialog::buildLibrary()
 
 void PracticeDialog::showLibrary(bool show)
 {
+    if (!finder->isHidden()) showFinder(false);
     pause();
     browsing = show;
     if (!worker) report({});
@@ -1683,7 +1858,7 @@ practice::Drill PracticeDialog::selectedDrill() const
 {
     const auto& frames = archive->frames;
     const int first = timeline->games[timeline->current].start;
-    const int at = handoffIndex();
+    const int at = comboTrack->lesson ? cursor : handoffIndex();
     practice::Drill d;
     d.player = player();
     d.opponent = opponent();
@@ -1696,7 +1871,16 @@ void PracticeDialog::takeOver()
 {
     if (training || !archive) return;
     pause();
-    startDrill(selectedDrill(),archive->inputs,archive->digest());
+    auto d = selectedDrill();
+    if (comboTrack->lesson)
+    {
+        finder->markUsed();
+        finder->stop();
+        auto lesson = std::make_shared<practice::combo::Lesson>(*comboTrack->lesson);
+        lesson->slowdown = speed->currentIndex() == 0 ? 4 : speed->currentIndex() == 1 ? 2 : 1;
+        d.lesson = lesson;
+    }
+    startDrill(d,archive->inputs,archive->digest());
 }
 
 void PracticeDialog::startDrill(practice::Drill d,const QByteArray& inputs,const QString& digest)
@@ -1779,6 +1963,7 @@ void PracticeDialog::done(int result)
 {
     advancing = false;
     pause();
+    finder->stop();
     if (worker)
     {
         worker->disconnect(this);

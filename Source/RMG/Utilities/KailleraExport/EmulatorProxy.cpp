@@ -361,11 +361,11 @@ bool EmulatorProxy::init(const EmulatorConfig& config)
         return false;
     }
 
-    configureGlideN64();
+    if (!config.gfxPluginPath.empty()) configureGlideN64();
 
-    if (!loadPlugin(config.gfxPluginPath, M64PLUGIN_GFX) ||
+    if ((!config.gfxPluginPath.empty() && !loadPlugin(config.gfxPluginPath, M64PLUGIN_GFX)) ||
         !loadPlugin(config.rspPluginPath, M64PLUGIN_RSP) ||
-        !loadPlugin(config.audioPluginPath, M64PLUGIN_AUDIO) ||
+        (!config.audioPluginPath.empty() && !loadPlugin(config.audioPluginPath, M64PLUGIN_AUDIO)) ||
         !loadPlugin(config.inputPluginPath, M64PLUGIN_INPUT))
     {
         return false;
@@ -426,11 +426,8 @@ bool EmulatorProxy::attachPlugins()
     for (m64p_plugin_type type : pluginTypes)
     {
         const int index = static_cast<int>(type) - 1;
-        if (m_PluginHandles[index] == nullptr)
-        {
-            continue;
-        }
-
+        // A null handle explicitly starts the core's dummy plugin in the
+        // isolated combo worker. No graphics context or audio device needed.
         const m64p_error result = m_CoreAttachPlugin(type, m_PluginHandles[index]);
         if (result != M64ERR_SUCCESS)
         {
@@ -488,6 +485,11 @@ void EmulatorProxy::configureControllersForReplay(int numPlayers)
         int pluginType = 1;
         m_ConfigSetParameter(section, "Plugin", M64TYPE_INT, &pluginType);
     }
+}
+
+EmulatorProxy::SetBoundary EmulatorProxy::replayBoundary() const
+{
+    return reinterpret_cast<SetBoundary>(GET_PROC(m_CoreHandle, "set_replay_boundary_callback"));
 }
 
 void EmulatorProxy::setPifCallback(pif_sync_callback_t callback)

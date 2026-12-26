@@ -301,10 +301,13 @@ static void fileTests()
     assert(!readRmgr(pack(s),t,err));
 }
 
+void comboTests();
+
 int main(int argc, char** argv)
 {
     searchTests();
     defenseTests();
+    comboTests();
     fileTests();
     for (int i=1; i<argc; ++i)
     {

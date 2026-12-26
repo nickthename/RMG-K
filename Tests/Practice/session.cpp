@@ -2,6 +2,7 @@
 // the emulator callbacks, controller and memory so no commercial ROM is needed.
 #define CORE_INTERNAL
 #include "Practice/Session.hpp"
+#include "Practice/Combo.hpp"
 #include "Practice/Menu.hpp"
 #include "Replay/Smash64Memory.hpp"
 #include "Emulation.hpp"
@@ -480,6 +481,79 @@ int main()
     assert(status().attempt == 1 && word(0x20004) == 0x02000803 && !word(0x6007c));
     cancel();
     endFile();
+    // Local combo practice: only the demo plays both tracks. D-right
+    // restores the original checkpoint; D-left always returns control.
+    auto lesson = std::make_shared<combo::Lesson>();
+    lesson->line.inputs = {{A,0x5000},{combo::C,0},{combo::Z,0xb000}};
+    lesson->options.direction = int(Direction::Left);
+    lesson->options.strength = 70;
+    d.lesson = lesson;
+    assert(!queue(&d)); // playlist D-right is already reserved
+    d.playlist = false;
+    d.duration = 1;
+    d.handoff = d.start;
+    assert(queue(&d));
+    beginFile();
+    frame(3);
+    assert(status().lesson && !status().watching && status().demoLength==3);
+    pad = A;
+    assert(overrideInput(values,2) && values[1]==A && values[0]==0x5000);
+    frame(3);
+    assert(status().attempt==1 && status().elapsed==1); // live timing covers the entire route
+    pad = Right;
+    assert(overrideInput(values,2));
+    frame(3);
+    assert(status().watching && status().attempt==1 && status().demoFrame==0);
+    pad = Down | B;
+    assert(overrideInput(values,2) && values[1]==A && values[0]==0x5000);
+    frame(3);
+    assert(status().watching && status().demoFrame==1 && status().slowdown==2);
+    assert(status().playerPad==A && status().opponentPad==0x5000);
+    assert(overrideInput(values,2) && values[1]==combo::C && !values[0]);
+    frame(3);
+    assert(status().watching && status().slowdown==2); // held Down; live loop duration ignored
+    pad = 0;
+    assert(overrideInput(values,2) && values[1]==combo::Z && values[0]==0xb000);
+    frame(3);
+    assert(!status().watching && status().attempt==2 && status().elapsed==0);
+    pad = Right;
+    assert(overrideInput(values,2) && !values[1]);
+    frame(3);
+    assert(status().watching);
+    pad = 0x02000000;
+    assert(overrideInput(values,2));
+    frame(3);
+    assert(!status().watching && status().attempt==3);
+    pad = B;
+    assert(overrideInput(values,2) && values[1]==B && !values[0]); // different attack
+    word(0x40024) = 0x29;
+    word(0x40040) = 6;
+    word(0x4080c) = 1;
+    word(0x40810) = 0x10000;
+    word(0x40828) = 0x40004;
+    frame(3);
+    assert(overrideInput(values,2) && values[0]==combo::stick(-70,0)); // DI follows actual contact
+    word(0x40024) = 10;
+    word(0x40040) = 0;
+    cancel();
+    endFile();
+    lesson->line.hits = {{combo::UTilt,1,10,true}};
+    assert(queue(&d));
+    beginFile();
+    frame(3);
+    pad = 0;
+    assert(overrideInput(values,2));
+    pad = Right;
+    assert(overrideInput(values,2));
+    frame(3);
+    assert(status().watching);
+    pad = 0;
+    assert(overrideInput(values,2));
+    frame(3); // expected hit never occurred
+    assert(status().phase==Phase::Error);
+    cancel();
+    endFile();
+    d.lesson.reset();
     n02::playbackBeginStream();
     assert(!queue(&d));
     n02::playbackStopStream();

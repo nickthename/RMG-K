@@ -379,6 +379,9 @@ int main(int argc, char **argv)
     QCommandLineOption practicePreview("practice-preview", "Internal replay renderer", "pipe");
     practicePreview.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(practicePreview);
+    QCommandLineOption comboSearch("combo-search", "Internal practice combo search", "settings");
+    comboSearch.setFlags(QCommandLineOption::HiddenFromHelp);
+    parser.addOption(comboSearch);
     parser.addOption(exportKrecOption);
     parser.addOption(exportRomOption);
     parser.addOption(exportOutputOption);

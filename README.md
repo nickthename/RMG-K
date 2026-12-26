@@ -54,6 +54,7 @@ This fork is focused around netplay with the Kaillera protocol, supporting both 
 - Playback with pause, resume, and frame-advance controls
 - Player names visible in the replay list
 - [Replay practice for Smash 64](docs/ReplayPractice.md) lets you find situations in a recording, take over a player, change the opponent's defense in game and retry from the same frame.
+- [Combo Finder](docs/ReplayPractice.md#find-and-practice-a-combo) searches from the replay cursor. Preview a route in the emulator, check the inputs and switch between watching it and trying it yourself.
 
 <img width="702" height="482" alt="image" src="https://github.com/user-attachments/assets/99a90662-7cae-400f-b5bf-0831750b8375" />
 

@@ -1,5 +1,6 @@
 #define CORE_INTERNAL
 #include "Session.hpp"
+#include "Combo.hpp"
 #include "Defense.hpp"
 #include "Menu.hpp"
 #include "Emulation.hpp"
@@ -62,6 +63,11 @@ struct Run
     int retryGrace = 0;
     Frame live;
     Defender defender;
+    combo::TargetInput response;
+    bool watching = false, watchRequested = false, matching = true;
+    int slowdown = 1, lastDamage = -1, lastDemoFrame = -1;
+    combo::Pads pads{};
+    std::chrono::steady_clock::time_point nextFrame{};
     CoreRollbackState snapshot;
     std::vector<unsigned char> storage;
 } run;
@@ -119,6 +125,48 @@ CORE_EXPORT StockIcon Sampler::stock(const uint32_t* words, size_t bytes, int po
         }
     }
     return result;
+}
+
+CORE_EXPORT combo::Detail Sampler::inspect(const uint32_t* words, size_t bytes, int port) const
+{
+    combo::Detail d;
+    const RdramView ram(words,bytes);
+    const auto match = ssb::ReadMatchInfo(ram,variant);
+    if (!match || port < 0 || port > 3) return d;
+    const auto s = ssb::ReadPortPlayerState(ram,match->matchInfoPtr,port);
+    if (!s) return d;
+    d.ticks = s->actionFrameCounter;
+    d.vx = s->velocityX;
+    d.jumps = s->jumpsRemaining;
+    d.x = s->stickX;
+    d.y = s->stickY;
+    const auto obj = ram.ReadU32(match->matchInfoPtr+0x78+port*0x74);
+    if (!obj) return d;
+    const auto ft = ram.ReadU32(*obj+0x84);
+    if (!ft) return d;
+    // FTStruct::damage_player, damage_count, damage_stat_flags and
+    // damage_stat_count. Only the low ten bits of GMStatFlags are the ID.
+    d.damagePlayer = int(ram.ReadU32(*ft+0x80c).value_or(~0u));
+    d.damageCount = ram.ReadU16(*ft+0x810).value_or(0);
+    d.damageId = ram.ReadU16(*ft+0x828).value_or(0) & 1023;
+    d.instance = ram.ReadU16(*ft+0x82a).value_or(0);
+    const auto attr = ram.ReadU32(*ft+0x9c8);
+    if (!attr) return d;
+    const auto value = [&](int off){ return ram.ReadF32(*attr+off).value_or(0); };
+    d.dashSpeed = value(0x28);
+    d.runSpeed = value(0x30);
+    d.squat = value(0x34);
+    d.jumpX = value(0x38);
+    d.jumpMul = value(0x3c);
+    d.jumpBase = value(0x40);
+    d.doubleX = value(0x44);
+    d.doubleY = value(0x48);
+    d.accel = value(0x4c);
+    d.drift = value(0x50);
+    d.gravity = value(0x58);
+    d.fall = value(0x5c);
+    d.fast = value(0x60);
+    return d;
 }
 
 CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int record)
@@ -208,7 +256,7 @@ void updateRetryGrace(const Fighter& before, const Fighter& now, const RdramView
         run.retryGrace = std::max(run.retryGrace, comboFrames);
 }
 
-void resetAttempt()
+void resetAttempt(bool watch = false)
 {
     const auto& d = *run.drill;
     run.live = d.start;
@@ -217,7 +265,15 @@ void resetAttempt()
     run.cursor = d.start.record;
     run.elapsed = run.cursor - d.handoff.record;
     run.muted = run.checkpointMuted;
-    ++run.attempt;
+    run.watching = watch;
+    run.watchRequested = false;
+    run.matching = true;
+    run.pads = {};
+    run.response = {};
+    run.lastDamage = -1;
+    run.lastDemoFrame = -1;
+    run.nextFrame = {};
+    if (!watch) ++run.attempt;
     run.defender.reset(d.defense, uint32_t(run.cursor) ^ uint32_t(run.attempt));
 }
 
@@ -283,8 +339,63 @@ void publish()
     const auto& d = *run.drill;
     std::lock_guard lock(mailbox.mutex);
     if (!mailbox.cancel)
+    {
         mailbox.state = {Phase::Playing, run.attempt, run.elapsed, {}, run.menu,
                          d.duration, d.defense, run.leave, d.music, d.playlist, run.next, run.picker};
+        if (d.lesson)
+        {
+            auto& s = mailbox.state;
+            s.lesson = true;
+            s.watching = run.watching;
+            s.slowdown = run.slowdown;
+            s.demoLength = int(d.lesson->line.inputs.size());
+            s.demoFrame = std::max(0,run.cursor-d.handoff.record);
+            s.playerPad = run.pads.player;
+            s.opponentPad = run.pads.opponent;
+        }
+    }
+}
+
+void lessonFrame(const uint32_t* words, size_t bytes)
+{
+    const auto& d = *run.drill;
+    if (run.elapsed < 0) return;
+    if (!run.watching)
+    {
+        const auto& target = run.live.ports[d.opponent];
+        const auto info = run.sampler.inspect(words,bytes,d.opponent);
+        if (info.damageCount != run.lastDamage && info.damagePlayer == d.player &&
+            (run.lastDamage >= 0 || (combo::stunned(target.action) && target.stun)))
+            run.response.hit(d.lesson->options,run.live.ports[d.player],target,info);
+        run.lastDamage = info.damageCount;
+        return;
+    }
+    // Pace just the demonstration. Do not change the user's emulator
+    // speed, throttle, or the timing of an actual practice attempt.
+    if (run.slowdown > 1)
+    {
+        using namespace std::chrono;
+        if (run.nextFrame > steady_clock::now()) std::this_thread::sleep_until(run.nextFrame);
+        run.nextFrame = steady_clock::now() + microseconds(1000000*run.slowdown/60);
+    }
+}
+
+// Check the visible core against the solver's events. A wrong move,
+// damage total or roll must never silently become a demonstration.
+bool demoMatches(const Drill& d, const uint32_t* words, size_t bytes)
+{
+    const auto& line = d.lesson->line;
+    const int frame = run.cursor-d.handoff.record;
+    if (frame <= run.lastDemoFrame) return true;
+    run.lastDemoFrame = frame;
+    const auto& target = run.live.ports[d.opponent];
+    if (frame == line.techFrame && combo::landed(target) != line.tech) return false;
+    const auto hit = std::lower_bound(line.hits.begin(),line.hits.end(),frame,
+        [](const auto& h,int at){ return h.frame < at; });
+    if (hit == line.hits.end() || hit->frame != frame || frame == 0) return true;
+    const auto info = run.sampler.inspect(words,bytes,d.opponent);
+    return target.present && info.damagePlayer == d.player && combo::attack(info.damageId) == hit->move &&
+           int(target.damage)-int(d.handoff.ports[d.opponent].damage) == hit->damage;
 }
 
 // Stay at a single VI. Only the host pad and graphics plugin run here.
@@ -361,6 +472,7 @@ void boundary(const uint32_t* words, size_t bytes)
             return fail("Unable to capture the practice checkpoint.");
         run.checkpointMuted = run.muted;
         run.drill->start = frame;
+        if (d.lesson) run.slowdown = d.lesson->slowdown;
         resetAttempt();
     }
     else
@@ -379,12 +491,18 @@ void boundary(const uint32_t* words, size_t bytes)
         updateRetryGrace(run.live.ports[d.opponent], next.ports[d.opponent], {words, bytes});
         run.live = next;
         if (run.elapsed >= 0) ++run.elapsed;
-        const bool expired = d.duration > 0 && run.elapsed >= d.duration;
-        if (mailbox.retry.exchange(false) || (expired && !run.retryGrace))
+        if (run.watching && !demoMatches(d,words,bytes))
+            return fail("The demonstration went out of sync. Choose an earlier frame and search again.");
+        // The loop timer is a minimum. A long branch can include a roll
+        // that outlasts the usual hitstun grace period.
+        const bool finishedLine = !d.lesson || run.cursor-d.handoff.record >= int(d.lesson->line.inputs.size());
+        const bool expired = !run.watching && finishedLine && d.duration > 0 && run.elapsed >= d.duration;
+        const bool watched = run.watching && finishedLine;
+        if (mailbox.retry.exchange(false) || run.watchRequested || watched || (expired && !run.retryGrace))
         {
             if (!CoreRollbackLoadGameState(run.snapshot))
                 return fail("Could not restore the practice checkpoint.");
-            resetAttempt();
+            resetAttempt(run.watchRequested);
         }
         else if (run.elapsed < 0)
         {
@@ -398,6 +516,7 @@ void boundary(const uint32_t* words, size_t bytes)
         }
     }
     updateMusic(words, bytes);
+    if (d.lesson) lessonFrame(words,bytes);
     publish();
 }
 }
@@ -405,6 +524,9 @@ void boundary(const uint32_t* words, size_t bytes)
 CORE_EXPORT bool queue(const Drill* d)
 {
     if (!n02::isPlaybackActive() || n02::playbackIsStream()) return false;
+    if (d && d->lesson && (d->playlist || d->lesson->line.inputs.empty() ||
+        d->lesson->line.inputs.size() > combo::maxLength ||
+        (d->lesson->slowdown != 1 && d->lesson->slowdown != 2 && d->lesson->slowdown != 4))) return false;
     if (d && (d->player < 0 || d->player >= 4 || d->opponent < 0 || d->opponent >= 4 ||
               d->opponent == d->player || d->start.record < 1 ||
               d->start.record >= n02::playbackGetTotalFrames() ||
@@ -526,7 +648,7 @@ void menuInput(uint32_t pad)
     {
         const int delta = press & up ? last : 1;
         do run.menu = (run.menu + delta) % (last + 1);
-        while (!menu::enabled(run.menu, drill.defense));
+        while ((drill.lesson && run.menu < menu::LoopLength) || !menu::enabled(run.menu, drill.defense));
     }
     else if (run.menu != last && (press & (left | right | aButton)))
     {
@@ -569,8 +691,14 @@ bool overrideInput(uint32_t* values, int players)
     const auto press = pad & ~run.held;
     run.held = pad;
     run.consumed &= pad;
-    if (press & start) run.menu = 0;
+    if (press & start) run.menu = d.lesson ? menu::LoopLength : 0;
     else if (press & left) mailbox.retry = true;
+    else if (d.lesson && (press & right)) run.watchRequested = true;
+    else if (d.lesson && (press & down))
+    {
+        run.slowdown = run.slowdown == 4 ? 1 : run.slowdown*2;
+        run.nextFrame = {};
+    }
     else if (d.playlist && (press & right))
     {
         run.next = run.leave = true;
@@ -580,6 +708,26 @@ bool overrideInput(uint32_t* values, int players)
     }
     if (run.elapsed >= 0)
     {
+        if (d.lesson)
+        {
+            const auto& clip = *d.lesson;
+            const int i = run.cursor-1-d.handoff.record;
+            const bool inRange = i >= 0 && i < int(clip.line.inputs.size());
+            auto pads = inRange ? clip.line.inputs[i] : combo::Pads{};
+            if (!run.watching)
+            {
+                const auto actual = pad & ~(start | left | right | down | run.consumed);
+                run.matching &= inRange && actual == pads.player;
+                const auto reply = run.response.input(clip.options,run.live.ports[d.opponent],clip.line.tech);
+                // A late/early human hit needs its own DI and tech timing.
+                if (!run.matching) pads.opponent = reply;
+                pads.player = actual;
+            }
+            run.pads = pads;
+            values[d.player] = pads.player;
+            values[d.opponent] = pads.opponent;
+            return true;
+        }
         values[d.player] = pad & ~(start | left | (d.playlist ? right : 0u) | run.consumed);
         values[d.opponent] = run.defender.input(run.live.ports[d.opponent],
                                                 run.live.ports[d.player], values[d.opponent]);

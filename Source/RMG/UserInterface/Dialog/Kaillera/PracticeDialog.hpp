@@ -20,6 +20,8 @@ class ReplayScreen;
 class PracticePlayerSlider;
 class PracticeTrack;
 class PracticePreview;
+class ComboFinder;
+class ComboTrack;
 
 class PracticeDialog final : public QDialog
 {
@@ -35,7 +37,13 @@ private:
     void openRecording(const QString& path);
     void convert(const QString& source, const QString& target, const QString& rom);
     void load(std::unique_ptr<KailleraExport::PracticeArchive> data, const QString& path);
-    void startPreview();
+    void startPreview(bool force = false);
+    void showFinder(bool open);
+    void runSearch();
+    void clearRoute();
+    void showRoute(const practice::combo::Lesson& result, bool play);
+    void seekRoute(int frame);
+    void moveBy(int frames);
     void publishFrames(int count, const QString& source, const std::shared_ptr<QTemporaryDir>& staging);
     void indexGames(int from = 0);
     void search(int from = 0);
@@ -94,6 +102,12 @@ private:
     QWidget* body;
     ReplayScreen* screen;
     PracticeTrack* timeline;
+    ComboFinder* finder;
+    ComboTrack* comboTrack;
+    QWidget* panel;
+    QLabel *timing, *comboInfo;
+    QPushButton* findButton;
+    bool solving = false;
     QProgressBar* progress;
     QLabel *legend = nullptr;
     QLabel *fileName, *stamp, *headline, *notice, *count;
