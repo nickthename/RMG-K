@@ -459,8 +459,8 @@ void CreateRoomDialog::onCreateClicked()
     m_romRegion  = ""; // baked into the ROM; resolved later via md5 lookup
     m_maxPlayers = m_playersGroup->checkedId();
     m_password   = m_passwordButton->isChecked() ? m_passwordEdit->text() : QString();
-    m_maxPing    = m_maxPingCombo->currentData().toInt();
-    m_wiredOnly  = m_wiredOnlyButton->isChecked();
+    m_maxPing    = m_maxPingAllowed ? m_maxPingCombo->currentData().toInt() : 0;
+    m_wiredOnly  = m_wiredOnlyAllowed && m_wiredOnlyButton->isChecked();
 
     setFormEnabled(false);
     setStatus(tr("Creating room..."), false);
@@ -490,19 +490,19 @@ void CreateRoomDialog::showCreateFailure(const QString& reason)
     adjustSize();
 }
 
-void CreateRoomDialog::setJoinLimitsAllowed(bool ping, bool wired)
+void CreateRoomDialog::setJoinLimitsAllowed(bool wiredOnly, bool maxPing)
 {
     // Keep selected defaults for servers that do allow these restrictions.
-    if (m_maxPingAllowed && !ping)
+    if (m_maxPingAllowed && !maxPing)
         m_maxPing = m_maxPingCombo->currentData().toInt();
-    if (m_wiredOnlyAllowed && !wired)
+    if (m_wiredOnlyAllowed && !wiredOnly)
         m_wiredOnly = m_wiredOnlyButton->isChecked();
-    if (ping != m_maxPingAllowed)
-        m_maxPingCombo->setCurrentIndex(m_maxPingCombo->findData(ping ? m_maxPing : 0));
-    if (wired != m_wiredOnlyAllowed)
-        (wired && m_wiredOnly ? m_wiredOnlyButton : m_anyConnectionButton)->setChecked(true);
-    m_maxPingAllowed = ping;
-    m_wiredOnlyAllowed = wired;
+    if (maxPing != m_maxPingAllowed)
+        m_maxPingCombo->setCurrentIndex(m_maxPingCombo->findData(maxPing ? m_maxPing : 0));
+    if (wiredOnly != m_wiredOnlyAllowed)
+        (wiredOnly && m_wiredOnly ? m_wiredOnlyButton : m_anyConnectionButton)->setChecked(true);
+    m_maxPingAllowed = maxPing;
+    m_wiredOnlyAllowed = wiredOnly;
     updateJoinLimitControls();
 }
 
@@ -586,6 +586,11 @@ void CreateRoomDialog::fillGameSettings(const GameSettingsChoice& current)
     const QSignalBlocker blocker(m_gameSettingsCombo);
     m_gameSettingsCombo->setCurrentIndex(index);
     m_gameSettingsData = current.data();
+    m_gameSettingsOptions = current.Options;
+    m_gameSettingsLists = current.Lists;
+    const CoreGameOptionPresetInfo* preset =
+        current.Type == GameSettingsChoice::Kind::Preset ? catalog.offeredPreset(current.Id) : nullptr;
+    m_gameSettingsRuleset = preset && preset->Server;
     QString tip = catalog.choiceTip(current, items.at(index));
     if (current.Type != GameSettingsChoice::Kind::Default)
         tip += QLatin1Char('\n') + tr("Every player's game is changed for the match, and so is its replay.");
@@ -610,6 +615,29 @@ GameSettingsChoice CreateRoomDialog::gameSettingsChoice() const
     const GameSettingsChoice choice = catalog.choiceFromData(m_gameSettingsData, saved, m_customGameOptions, m_customGameLists);
     return catalog.choiceFor(choice.Options, choice.Lists, saved,
                              choice.Type == GameSettingsChoice::Kind::Saved ? choice.Id : QString());
+}
+
+void CreateRoomDialog::refreshGameSettings()
+{
+    if (!m_gameSettingsCombo)
+        return;
+    const GameSettingsCatalog catalog = GameSettingsCatalog::forRom(m_romMd5);
+    // The lobby took back the ruleset that's picked: the host keeps its
+    // options, as a set of their own, rather than the room quietly going
+    // without them. A pack's preset the ruleset replaced has its id again, but
+    // isn't what was picked.
+    const CoreGameOptionPresetInfo* offered = m_gameSettingsData.startsWith(QLatin1String("preset:"))
+        ? catalog.offeredPreset(m_gameSettingsData.mid(7)) : nullptr;
+    const bool gone = !offered || (m_gameSettingsRuleset && !offered->Server);
+    if (m_gameSettingsData.startsWith(QLatin1String("preset:")) && gone && !m_gameSettingsOptions.isEmpty())
+    {
+        m_customGameOptions = m_gameSettingsOptions;
+        m_customGameLists = m_gameSettingsLists;
+        m_gameSettingsData = QStringLiteral("custom");
+    }
+    fillGameSettings(gameSettingsChoice());
+    if (m_customGameSettings)
+        m_customGameSettings->refreshPresets();
 }
 
 void CreateRoomDialog::onGameSettingsPicked()
@@ -646,6 +674,7 @@ void CreateRoomDialog::openCustomGameSettings()
     if (m_gameOptionsCheck)
         dialog->setApplyCheck(m_gameOptionsCheck);
     m_customGameSettingsOpen = true;
+    m_customGameSettings = dialog;
     // Save as in the editor also updates the picker.
     connect(dialog, &GameSettingsDialog::savedSetsChanged, this, [this]() { fillGameSettings(gameSettingsChoice()); });
     connect(dialog, &QDialog::finished, this, [this, dialog](int result) {
