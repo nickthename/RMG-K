@@ -1835,6 +1835,7 @@ namespace
     // Inside the box: the label's left, and the controls' room from the edges.
     constexpr int kDelayTitleLeft = 7;
     constexpr int kDelayInset = 5;
+    constexpr int kDelayInlineInset = 3;
     constexpr int kDelayGap = 4;
 }
 
@@ -1845,6 +1846,7 @@ DelayControl::DelayControl(const QString& title, const QString& autoText, QWidge
     // As wide as its seat gives it, and never narrower than its controls.
     setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_stepper = new FrameStepper(0, 9, this);
+    m_stepper->setCompact(20);
     m_auto = new ChipToggle(autoText, this);
     m_slim = -1;
     setSlim(0);
@@ -1874,8 +1876,6 @@ void DelayControl::setSlim(int height)
     m_slim = height;
     m_stacked = false;
     m_auto->setChipHeight(height > 0 ? 16 : 14);
-    m_stepper->setCompact(height > 0 ? std::min(20, height - 6) : 20);
-    m_stepper->adjustSize();
     refit();
 }
 
@@ -1899,7 +1899,7 @@ void DelayControl::refit()
 
 int DelayControl::lineWidth() const
 {
-    return kDelayInset + m_auto->sizeHint().width() + kDelayGap + stepperWidth() + kDelayInset;
+    return 2 * kDelayInlineInset + m_auto->sizeHint().width() + kDelayGap + stepperWidth();
 }
 
 int DelayControl::stackedWidth() const
@@ -1915,8 +1915,10 @@ QSize DelayControl::minimumSizeHint() const
 
 QSize DelayControl::sizeHint() const
 {
-    const QSize least = minimumSizeHint();
-    return oneLine() ? QSize(least.width() + titleWidth() + kDelayGap + 2, least.height()) : least;
+    if (!oneLine())
+        return minimumSizeHint();
+    const int controls = m_auto->sizeHint().width() + kDelayGap + stepperWidth();
+    return QSize(kDelayTitleLeft + titleWidth() + kDelayGap + controls + kDelayInset, height());
 }
 
 bool DelayControl::titleShown() const
@@ -1926,13 +1928,16 @@ bool DelayControl::titleShown() const
 
 void DelayControl::place()
 {
+    const bool framed = titleShown();
+    if (m_slim > 0)
+        m_auto->setChipHeight(framed ? 16 : 20);
     const QSize chip = m_auto->sizeHint();
     if (oneLine())
     {
         // Right to left: the stepper, the chip, then the label if there's room.
         const int stepper = stepperWidth();
         const int side = m_stepper->minimumSizeHint().height();
-        const int stepperLeft = width() - kDelayInset - stepper;
+        const int stepperLeft = width() - (framed ? kDelayInset : kDelayInlineInset) - stepper;
         m_stepper->setGeometry(stepperLeft, (height() - side) / 2, stepper, side);
         m_auto->setGeometry(stepperLeft - kDelayGap - chip.width(), (height() - chip.height()) / 2,
                             chip.width(), chip.height());
@@ -1958,6 +1963,8 @@ void DelayControl::changeEvent(QEvent* event)
 
 void DelayControl::paintEvent(QPaintEvent*)
 {
+    if (!titleShown())
+        return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     const Tokens& t = LobbyTheme::tokens();
@@ -1969,8 +1976,6 @@ void DelayControl::paintEvent(QPaintEvent*)
     painter.setBrush(live ? LobbyTheme::mix(t.accentTint, t.stat, 0.6) : t.stat);
     const qreal radius = m_slim > 0 ? 5 : 3;
     painter.drawRoundedRect(box, radius, radius);
-    if (!titleShown())
-        return;
     painter.setFont(titleFont());
     painter.setPen(t.muted);
     const QRect area = oneLine() ? QRect(kDelayTitleLeft, 0, titleWidth() + 2, height())
