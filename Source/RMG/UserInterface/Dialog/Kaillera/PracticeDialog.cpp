@@ -1,5 +1,6 @@
 #include "PracticeDialog.hpp"
 #include "PracticePreview.hpp"
+#include "PracticeWorker.hpp"
 #include "ComboFinder.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
@@ -1039,10 +1040,7 @@ void PracticeDialog::convert(const QString& source, const QString& target, const
     if (archive) body->setEnabled(false);
     report("Preparing "+QFileInfo(source).fileName()+"…");
     worker = new QProcess(this);
-    auto env = QProcessEnvironment::systemEnvironment();
-    env.insert("RMG_PRACTICE_GROWING","1");
-    worker->setProcessEnvironment(env);
-    worker->setWorkingDirectory(QCoreApplication::applicationDirPath());
+    configurePracticeWorker(*worker, true);
     worker->setReadChannel(QProcess::StandardError);
     connect(worker,&QProcess::readyReadStandardError,this,[this,source,staging] {
         int latest = 0;

@@ -1,4 +1,5 @@
 #pragma once
+#include "PracticeWorker.hpp"
 #include "Utilities/KailleraExport/PracticeVideo.hpp"
 #include <RMG-Core/Practice/Combo.hpp>
 #include <QCache>
@@ -43,11 +44,7 @@ public:
         });
         connect(&worker,&QProcess::errorOccurred,this,[this](auto){ unavailable(); });
         connect(&worker,&QProcess::finished,this,[this]{ unavailable(); });
-        auto env = QProcessEnvironment::systemEnvironment();
-        if (growing) env.insert("RMG_PRACTICE_GROWING","1");
-        else env.remove("RMG_PRACTICE_GROWING");
-        worker.setProcessEnvironment(env);
-        worker.setWorkingDirectory(QCoreApplication::applicationDirPath());
+        configurePracticeWorker(worker, growing);
         worker.setStandardOutputFile(QProcess::nullDevice());
         worker.setStandardErrorFile(QProcess::nullDevice());
         available = true;

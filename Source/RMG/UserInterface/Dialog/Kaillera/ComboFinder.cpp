@@ -1,4 +1,5 @@
 #include "ComboFinder.hpp"
+#include "PracticeWorker.hpp"
 #include "Utilities/KailleraExport/ComboWire.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
@@ -475,11 +476,7 @@ void ComboFinder::start(const QString& path, const QString& rom, int published, 
     tried = projected = 0;
     status();
 
-    auto env = QProcessEnvironment::systemEnvironment();
-    if (published) env.insert("RMG_PRACTICE_GROWING","1");
-    else env.remove("RMG_PRACTICE_GROWING");
-    worker.setProcessEnvironment(env);
-    worker.setWorkingDirectory(QCoreApplication::applicationDirPath());
+    configurePracticeWorker(worker, published > 0);
     auto request = KailleraExport::Combo::request(record,player,opponent,options);
     if (published) request.insert("published",published);
     const auto json = QJsonDocument(request).toJson(QJsonDocument::Compact);
