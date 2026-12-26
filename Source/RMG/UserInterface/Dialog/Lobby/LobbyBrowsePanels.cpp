@@ -2146,6 +2146,8 @@ public:
         m_hoverJoin = new LobbyButton(tr("Join"), LobbyButton::Kind::Secondary, m_compactGameBox);
         m_hoverJoin->setObjectName("RoomHoverJoinButton");
         m_hoverJoin->setButtonSize(LobbyButton::Size::Compact);
+        // Keep both lines at the same positions when the hover action appears.
+        m_compactGameBox->setMinimumHeight(m_hoverJoin->sizeHint().height());
         m_hoverJoin->setVisible(false);
         gameLine->addWidget(m_hoverJoin);
         m_compact->addDetail(m_compactGameBox);
