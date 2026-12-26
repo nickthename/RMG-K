@@ -4671,10 +4671,6 @@ ROMディレクトリへ追加して一覧を更新してから、もう一度�
             <translation>ゲスト</translation>
         </message>
         <message>
-            <source>Change username…</source>
-            <translation>ユーザー名を変更…</translation>
-        </message>
-        <message>
             <source>Search your games</source>
             <translation>ゲームを検索</translation>
         </message>
@@ -5606,10 +5602,6 @@ When off, challenges and invites appear only in history. In-game chat stays visi
         <message>
             <source>Password</source>
             <translation>パスワード</translation>
-        </message>
-        <message>
-            <source>Allow spectators</source>
-            <translation>観戦を許可</translation>
         </message>
         <message>
             <source>Cancel</source>
@@ -6887,17 +6879,6 @@ When off, challenges and invites appear only in history. In-game chat stays visi
     </message>
 </context>
 <context>
-    <name>UserInterface::Dialog::LobbyConnectDialog</name>
-    <message>
-        <source>Change</source>
-        <translation>変更</translation>
-    </message>
-    <message>
-        <source>Change Username</source>
-        <translation>ユーザー名を変更</translation>
-    </message>
-</context>
-<context>
     <name>UserInterface::Dialog::RollbackLobbyDialog</name>
     <message>
         <source>%1 isn&apos;t taking challenges</source>
@@ -6910,10 +6891,6 @@ When off, challenges and invites appear only in history. In-game chat stays visi
     <message>
         <source>&quot;%1&quot; takes players within %2 ms of the host. Your ping to them is %3 ms.</source>
         <translation>「%1」はホストへのPingが%2 ms以下のプレイヤーのみ参加できます。あなたのPingは%3 msです。</translation>
-    </message>
-    <message>
-        <source>Changing your name reconnects you, so you&apos;ll leave your room.</source>
-        <translation>名前を変えると再接続するため、今いるルームから退出します。</translation>
     </message>
     <message>
         <source>Every region</source>
@@ -8724,24 +8701,12 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>チャットを表示</translation>
         </message>
         <message>
-            <source>Split chat, stacked</source>
-            <translation>チャットを上下に分割</translation>
-        </message>
-        <message>
-            <source>Split chat, side by side</source>
-            <translation>チャットを左右に分割</translation>
-        </message>
-        <message>
             <source>List view</source>
             <translation>リスト表示</translation>
         </message>
         <message>
             <source>Card view</source>
             <translation>カード表示</translation>
-        </message>
-        <message>
-            <source>Cancel split</source>
-            <translation>分割をキャンセル</translation>
         </message>
         <message>
             <source>Spectator chat is hidden. Turn on Show chat to read it.</source>
@@ -8780,10 +8745,6 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>国旗・国名を隠す</translation>
         </message>
         <message>
-            <source>Remember input delay</source>
-            <translation>入力遅延を記憶する</translation>
-        </message>
-        <message>
             <source>Show spectator count in game</source>
             <translation>ゲーム中に観戦者数を表示</translation>
         </message>
@@ -8792,48 +8753,12 @@ Undo it in Ignored players… in your account menu.</source>
             <translation>外観</translation>
         </message>
         <message>
-            <source>Rejoin lobby</source>
-            <translation>ロビーに再接続</translation>
-        </message>
-        <message>
             <source>Open settings</source>
             <translation>設定を開く</translation>
         </message>
         <message>
             <source>Settings can&apos;t be opened right now.</source>
             <translation>今は設定を開けません。</translation>
-        </message>
-        <message>
-            <source>You&apos;re not connected.</source>
-            <translation>接続されていません。</translation>
-        </message>
-        <message>
-            <source>Finish your match first.</source>
-            <translation>先に対戦を終了してください。</translation>
-        </message>
-        <message>
-            <source>Leave your room first.</source>
-            <translation>先にルームを退出してください。</translation>
-        </message>
-        <message>
-            <source>Stop watching first.</source>
-            <translation>先に観戦を終了してください。</translation>
-        </message>
-        <message>
-            <source>Stop searching first.</source>
-            <translation>先に検索をやめてください。</translation>
-        </message>
-        <message>
-            <source>You&apos;re joining a room.</source>
-            <translation>ルームに参加しています。</translation>
-        </message>
-        <message>
-            <source>Cancel your challenge first.</source>
-            <translation>先に対戦の申し込みを取り消してください。</translation>
-        </message>
-        <message>
-            <source>Remove the other players on this PC first.</source>
-            <translation>先にこのPCの他のプレイヤーを外してください。</translation>
         </message>
         <message>
             <source>Ignoring %1&apos;s challenges</source>

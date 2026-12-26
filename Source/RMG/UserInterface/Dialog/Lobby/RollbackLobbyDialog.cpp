@@ -4055,87 +4055,15 @@ void RollbackLobbyDialog::promptForUsername(const QString& statusMessage)
 
     if (result != QDialog::Accepted)
     {
-        // A new name the lobby refused: cancelling goes back to the old one.
-        if (!m_renameFallbackUsername.isEmpty())
-        {
-            const QString previous = m_renameFallbackUsername;
-            m_renameFallbackUsername.clear();
-            QSettings("RMG-K", "n02").setValue("Lobby/Username", previous);
-            connectAs(previous, m_serverUrl);
-            return;
-        }
         close();
         return;
     }
     connectAs(prompt.username(), prompt.serverUrl());
 }
 
-void RollbackLobbyDialog::changeUsername()
-{
-    if (matchTransportInProgress() || m_client->state() != LobbyClient::ConnectionState::Connected)
-        return;
-    LobbyConnectDialog prompt(this);
-    prompt.setRenameMode();
-    prompt.setUsername(m_username);
-    if (m_currentRoomId != 0)
-        prompt.setStatusMessage(tr("Changing your name reconnects you, so you'll leave your room."));
-    m_connectPromptOpen = true;
-    const int result = prompt.exec();
-    m_connectPromptOpen = false;
-    // The connection dropped while the prompt was open, so the usual prompt
-    // never came: this one stands in for it.
-    const LobbyClient::ConnectionState state = m_client->state();
-    if (state == LobbyClient::ConnectionState::Disconnected || state == LobbyClient::ConnectionState::Failed)
-    {
-        if (result == QDialog::Accepted)
-            connectAs(prompt.username(), m_serverUrl);
-        else
-            promptForUsername(m_connectPromptMessage);
-        return;
-    }
-    // Cancel, or the same name: nothing changes, and you stay connected.
-    if (result != QDialog::Accepted || prompt.username() == m_username ||
-        state != LobbyClient::ConnectionState::Connected)
-        return;
-    m_renameUsername = prompt.username();
-    m_renameFallbackUsername = m_username;
-    m_client->disconnectFromServer(); // onClientStateChanged reconnects under the new name
-}
-
-QString RollbackLobbyDialog::rejoinBlocked() const
-{
-    if (m_client->state() != LobbyClient::ConnectionState::Connected)
-        return tr("You're not connected.");
-    if (matchTransportInProgress())
-        return tr("Finish your match first.");
-    if (m_currentRoomId != 0)
-        return tr("Leave your room first.");
-    if (m_spectatingMatchId != 0 || m_pendingSpectate.matchId != 0 || m_viewerHost->count() > 0)
-        return tr("Stop watching first.");
-    if (m_quickMatchActive)
-        return tr("Stop searching first.");
-    if (m_pingCheck.roomId != 0)
-        return tr("You're joining a room.");
-    if (m_outgoingChallenge.id != 0 || m_acceptedChallenge.id != 0)
-        return tr("Cancel your challenge first.");
-    // The lobby drops them with the connection.
-    if (!m_client->localPlayers().isEmpty())
-        return tr("Remove the other players on this PC first.");
-    return QString();
-}
-
-void RollbackLobbyDialog::rejoinLobby()
-{
-    if (!rejoinBlocked().isEmpty())
-        return;
-    m_rejoining = true;
-    m_client->disconnectFromServer(); // onClientStateChanged reconnects
-}
-
 void RollbackLobbyDialog::connectAs(const QString& username, const QString& serverUrl)
 {
-    m_username  = username;
-    m_serverUrl = serverUrl;
+    m_username = username;
 
     // A new WebSocket session has no claim on a room from the previous server
     // session. This is normally already cleared by the disconnect handler, but
@@ -4152,7 +4080,7 @@ void RollbackLobbyDialog::connectAs(const QString& username, const QString& serv
             break;
         romHashes << QString::fromStdString(rom.MD5);
     }
-    m_client->connectToServer(m_serverUrl, m_username, romHashes, QString());
+    m_client->connectToServer(serverUrl, m_username, romHashes, QString());
 }
 
 bool RollbackLobbyDialog::matchTransportInProgress() const
@@ -4259,30 +4187,6 @@ void RollbackLobbyDialog::onClientStateChanged(LobbyClient::ConnectionState s)
     m_liveGallery->setOffline(!connected);
     m_roomsColumn->setOffline(!connected);
     onRoomListChanged();
-
-    if (connected)
-        m_renameFallbackUsername.clear();
-
-    // Changing your name: straight back in under the new one.
-    if (s == LobbyClient::ConnectionState::Disconnected && !m_renameUsername.isEmpty())
-    {
-        const QString name = m_renameUsername;
-        m_renameUsername.clear();
-        QTimer::singleShot(0, this, [this, name]() { connectAs(name, m_serverUrl); });
-        return;
-    }
-
-    // Rejoining: back in under the same name, once the lobby has let it go.
-    if (s == LobbyClient::ConnectionState::Disconnected && m_rejoining)
-    {
-        m_rejoining = false;
-        constexpr int kRejoinDelayMs = 500;
-        QTimer::singleShot(kRejoinDelayMs, this, [this]() {
-            if (isVisible() && !m_connectPromptOpen && m_client->state() == LobbyClient::ConnectionState::Disconnected)
-                connectAs(m_username, m_serverUrl);
-        });
-        return;
-    }
 
     // A normal disconnect returns to the username prompt. Failed connections
     // are reopened by the error slots below so the server's message is retained.

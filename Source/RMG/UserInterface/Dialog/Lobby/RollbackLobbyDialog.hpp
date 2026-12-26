@@ -345,14 +345,6 @@ private:
 
     void     showUserMenu();
     void     updateUserChip();
-    // Asks for a new name while staying connected. Only an accepted name
-    // reconnects; if the lobby then refuses it, cancelling the prompt that
-    // follows goes back to the old one instead of closing the lobby.
-    void     changeUsername();
-    // Disconnects and comes straight back, for what's only sent on connecting.
-    void     rejoinLobby();
-    // Why it can't now; empty when it can.
-    QString  rejoinBlocked() const;
     void     connectAs(const QString& username, const QString& serverUrl);
 
     // Repopulate the browse-view ROM picker from m_roms (RMG-K library).
@@ -1118,9 +1110,6 @@ private:
     bool         m_docked = false;
     LobbyCard*   m_playersCard = nullptr;
     void applyDockedLayout();
-    QString      m_renameUsername;          // reconnect under this once disconnected
-    bool         m_rejoining = false;       // reconnect under the same name once disconnected
-    QString      m_renameFallbackUsername;  // ...and back to this if it's refused
 
     // ── The launcher in the app header: a game to play, or the ticket for a
     //    search, a stream being watched or the room this PC is in ──
@@ -1389,7 +1378,6 @@ private:
     const QAction* m_settingsAction = nullptr;
     const QAction* m_inputSettingsAction = nullptr;
     QString  m_lastRoomName;
-    QString  m_serverUrl;
     quint64  m_currentRoomId = 0;
     bool aloneInRoom() const;
     struct RoomSwitch
