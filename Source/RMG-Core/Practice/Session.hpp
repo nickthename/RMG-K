@@ -4,6 +4,7 @@ namespace rmgk::replay::smash64 { enum class RomVariant : std::uint8_t; }
 
 namespace practice
 {
+struct TrainingSprites;
 namespace combo { struct Detail; struct Arena; }
 rmgk::replay::smash64::RomVariant identify(std::string md5);
 using StockIcon = std::array<uint16_t,80>;
@@ -33,6 +34,8 @@ struct Status
     bool lesson = false, watching = false;
     int slowdown = 1, demoFrame = 0, demoLength = 0;
     uint32_t playerPad = 0, opponentPad = 0;
+    int comboHits = 0, comboDamage = 0;
+    std::shared_ptr<const TrainingSprites> sprites{};
 };
 
 // UI thread. Queue only after playbackLoad, before the first state-machine tick.

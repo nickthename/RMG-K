@@ -4,6 +4,7 @@
 #include "Practice/Session.hpp"
 #include "Practice/Combo.hpp"
 #include "Practice/Menu.hpp"
+#include "Practice/TrainingMeter.hpp"
 #include "Replay/Smash64Memory.hpp"
 #include "Emulation.hpp"
 #include "Kaillera.hpp"
@@ -64,6 +65,7 @@ bool CoreGetCurrentRomSettings(CoreRomSettings& rom)
     rom.MD5 = "f7c52568a31aadf26e14dc2b6416b2ed";
     return true;
 }
+std::shared_ptr<const practice::TrainingSprites> practice::trainingSprites(rmgk::replay::smash64::RomVariant) { return {}; }
 bool CoreIsKailleraPlaybackMode() { return true; }
 int CoreGetKailleraNumPlayers() { return 2; }
 bool CoreStartPlaybackSeek(int target, bool pause) { assert(!pause); seek = target; return true; }
@@ -545,26 +547,39 @@ int main()
     beginFile();
     frame(3);
     assert(status().lesson && !status().watching && status().demoLength==3);
+    assert(!status().comboDamage && !status().comboHits);
     pad = A;
     assert(overrideInput(values,2) && values[1]==A && values[0]==0x5000);
+    word(0x20070) = 25;
+    word(0x20074) = 2;
     frame(3);
+    assert(status().comboDamage==25 && status().comboHits==2);
+    assert(!status().playerPad && !status().opponentPad);
+    word(0x20070) = word(0x20074) = 0;
     assert(status().attempt==1 && status().elapsed==1); // live timing covers the entire route
     pad = Right;
     assert(overrideInput(values,2));
     frame(3);
     assert(status().watching && status().attempt==1 && status().demoFrame==0);
+    assert(!status().comboDamage && !status().comboHits);
     pad = Down | B;
     assert(overrideInput(values,2) && values[1]==A && values[0]==0x5000);
+    word(0x20070) = 12;
+    word(0x20074) = 1;
     frame(3);
     assert(status().watching && status().demoFrame==1 && status().slowdown==2);
+    assert(status().comboDamage==12 && status().comboHits==1);
+    word(0x20070) = word(0x20074) = 0;
     assert(status().playerPad==A && status().opponentPad==0x5000);
     assert(overrideInput(values,2) && values[1]==combo::C && !values[0]);
     frame(3);
     assert(status().watching && status().slowdown==2); // held Down; live loop duration ignored
+    assert(status().comboDamage==12 && status().comboHits==1);
     pad = 0;
     assert(overrideInput(values,2) && values[1]==combo::Z && values[0]==0xb000);
     frame(3);
     assert(!status().watching && status().attempt==2 && status().elapsed==0);
+    assert(!status().comboDamage && !status().comboHits);
     pad = Right;
     assert(overrideInput(values,2) && !values[1]);
     frame(3);

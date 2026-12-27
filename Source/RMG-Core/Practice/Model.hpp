@@ -23,6 +23,7 @@ struct Fighter
     uint16_t stun = 0;
     uint32_t hitlag = 0; // live state only
     bool air = false;
+    uint16_t comboDamage = 0; // live Training Mode counter, not part of the replay index
 };
 
 struct Frame

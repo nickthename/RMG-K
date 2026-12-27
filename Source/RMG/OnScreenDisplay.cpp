@@ -14,6 +14,7 @@
 #include <RMG-Core/Practice/Session.hpp>
 #include <RMG-Core/Practice/Combo.hpp>
 #include <RMG-Core/Practice/Menu.hpp>
+#include <RMG-Core/Practice/TrainingMeter.hpp>
 #endif
 #include <RMG-Core/Callback.hpp>
 #include <RMG-Core/Plugins.hpp>
@@ -684,63 +685,110 @@ static void OnScreenDisplayRenderKailleraPortLabels(void)
     ImGui::PopStyleColor(2);
 }
 
-// A large message box centered on screen, drawn over everything else. Used for
-// the spectate "Stream is buffering..." banner during fast-forward catch-up.
 #ifdef NETPLAY
+static const char* watchSpeed(const practice::Status& state)
+{
+    return state.slowdown == 4 ? "0.25x" : state.slowdown == 2 ? "0.5x" : "1x";
+}
+
+static void renderComboPractice(const practice::Status& state)
+{
+    using namespace practice::combo;
+    auto* draw = ImGui::GetForegroundDrawList();
+    const auto size = ImGui::GetIO().DisplaySize;
+    const float unit = std::min(size.x/320.f,size.y/240.f);
+    if (unit <= 0 || state.elapsed < 0) return;
+    auto pos = [&](float x,float y) {
+        return ImVec2(std::round(size.x*.5f + (x-160)*unit),std::round(size.y*.5f + (y-120)*unit));
+    };
+    auto text = [&](float x,float y,float height,ImU32 color,const std::string& label) {
+        draw->AddText(ImGui::GetFont(),height*unit,pos(x,y),color,label.c_str());
+    };
+
+    // Use Training Mode's palette, two rows and fixed-width counters.
+    // Draw IA8 runs directly so this works with both OSD backends and
+    // requires no texture upload, device state or on-disk sprite cache.
+    if (state.sprites)
+    {
+        const auto& hud = *state.sprites;
+        auto glyph = [&](int x,int y,const practice::TrainingSprites::Glyph& tile,bool label = false) {
+            const int width = tile.width;
+            for (int row = 0; row < 16; ++row)
+                for (int i = 0, end; i < width; i = end)
+                {
+                    const auto pixel = tile.pixels[row*width+i];
+                    end = i+1;
+                    while (end < width && tile.pixels[row*width+end] == pixel) ++end;
+                    if (!(pixel & 15)) continue;
+                    const int shade = pixel >> 4, alpha = (pixel & 15)*17;
+                    const auto ink = label ? IM_COL32(175*shade/15,174*shade/15,221*shade/15,alpha)
+                                           : IM_COL32(108*shade/15,255*shade/15,108*shade/15,alpha);
+                    draw->AddRectFilled(pos(x+i,y+row),pos(x+end,y+row+1),ink);
+                }
+        };
+        auto digit = [&](int cx,int y,int number) {
+            const auto& tile = hud.digits[number%10];
+            glyph(cx-(tile.width+1)/2,y,tile);
+        };
+        glyph(12,8,hud.damage,true);
+        glyph(12,24,hud.combo,true);
+        for (int i = 0, value = state.comboDamage; i < 3; ++i, value /= 10) digit(87-10*i,8,value);
+        glyph(92,8,hud.percent);
+        digit(61,24,state.comboHits/10);
+        digit(71,24,state.comboHits);
+    }
+    else
+    {
+        draw->AddRectFilled(pos(12,8),pos(100,40),IM_COL32(10,17,30,200),3*unit);
+        text(17,11,11,IM_COL32(196,195,241,255),"Damage");
+        text(17,25,11,IM_COL32(196,195,241,255),"Combo");
+        text(64,11,11,IM_COL32(108,255,108,255),std::to_string(state.comboDamage)+"%");
+        text(64,25,11,IM_COL32(108,255,108,255),std::to_string(state.comboHits));
+    }
+    if (!state.watching) return;
+
+    constexpr auto mint = IM_COL32(91,238,199,255), gold = IM_COL32(255,210,94,255);
+    constexpr auto muted = IM_COL32(167,184,203,255);
+    draw->AddRectFilled(pos(112,8),pos(308,40),IM_COL32(10,17,30,216),4*unit);
+    text(117,14,8,mint,"WATCH");
+    text(117,25,8,IM_COL32_WHITE,watchSpeed(state));
+    auto stickView = [&](float x,uint32_t pad,ImU32 color,const char* name) {
+        const int sx = int8_t(pad >> 8), sy = int8_t(pad);
+        draw->AddCircle(pos(x,24),9*unit,muted,24,unit);
+        const auto tip = pos(x+std::clamp(sx,-80,80)*.095f,24-std::clamp(sy,-80,80)*.095f);
+        draw->AddLine(pos(x,24),tip,color,1.5f*unit);
+        draw->AddCircleFilled(tip,2.5f*unit,color);
+        text(x+12,14,8,color,name);
+        text(x+12,25,8,IM_COL32_WHITE,std::to_string(sx)+" "+std::to_string(sy));
+    };
+    stickView(153,state.playerPad,mint,"YOU");
+    stickView(266,state.opponentPad,gold,(state.opponentPad & Z) ? "TECH Z" : "TARGET");
+    constexpr const char* keys[]{"A","B","C","Z","R"};
+    constexpr uint32_t masks[]{A,B,0x000f0000,Z,R};
+    for (int i = 0; i < 5; ++i)
+    {
+        const bool lit = state.playerPad & masks[i];
+        const float x = 200+12*i;
+        draw->AddCircleFilled(pos(x,24),5.5f*unit,lit ? (i==2 ? gold : mint) : IM_COL32(44,61,81,255));
+        text(x-2.4f,19.5f,9,lit ? IM_COL32(5,16,28,255) : muted,keys[i]);
+    }
+}
+
 static void renderPractice(const practice::Status& state)
 {
+    if (state.lesson && state.menu < 0) return renderComboPractice(state);
     auto* draw = ImGui::GetForegroundDrawList();
     const auto size = ImGui::GetIO().DisplaySize;
     const float scale = std::min(size.x / 440.f, size.y / 390.f);
     if (scale <= 0) return;
     const float x = (size.x - 380*scale)/2;
-    const float y = state.menu < 0 ? (state.lesson ? 6*scale : size.y - 32*scale) : (size.y - 342*scale)/2;
+    const float y = state.menu < 0 ? size.y - 32*scale : (size.y - 342*scale)/2;
     auto pos = [&](float a, float b) { return ImVec2(x + a*scale, y + b*scale); };
     constexpr auto mint = IM_COL32(91,238,199,255);
     constexpr auto white = IM_COL32(236,242,252,255);
     auto label = [&](float a, float b, const std::string& text, ImU32 color = IM_COL32_WHITE) {
         draw->AddText(ImGui::GetFont(), 15*scale, pos(a,b), color, text.c_str());
     };
-    if (state.lesson && state.menu < 0)
-    {
-        using namespace practice::combo;
-        const auto muted = IM_COL32(134,155,178,255);
-        const auto gold = IM_COL32(255,210,94,255);
-        draw->AddRectFilled(pos(-17,0),pos(397,67),IM_COL32(10,17,30,225),6*scale);
-        auto small = [&](float a, float b, const std::string& s, ImU32 color) {
-            draw->AddText(ImGui::GetFont(),12*scale,pos(a,b),color,s.c_str());
-        };
-        auto stickView = [&](float a, uint32_t pad, ImU32 color) {
-            const int sx = int8_t(pad >> 8), sy = int8_t(pad);
-            draw->AddCircle(pos(a,21),14*scale,muted,24,1.2f*scale);
-            const auto tip = pos(a+std::clamp(sx,-80,80)*.15f,21-std::clamp(sy,-80,80)*.15f);
-            draw->AddLine(pos(a,21),tip,color,2*scale);
-            draw->AddCircleFilled(tip,3.5f*scale,color);
-            small(a+20,22,std::to_string(sx)+"  "+std::to_string(sy),white);
-        };
-        label(-7,5,state.watching ? "WATCH" : "Try "+std::to_string(state.attempt),mint);
-        small(-7,24,state.elapsed < 0 ? "Ready "+std::to_string(-state.elapsed) :
-              "F "+std::to_string(state.demoFrame)+(state.watching ? "/"+std::to_string(state.demoLength) : ""),white);
-        stickView(88,state.playerPad,mint);
-        small(108,6,"YOU",mint);
-        stickView(309,state.opponentPad,gold);
-        small(329,6,(state.opponentPad & Z) ? "TECH  Z" : "TARGET",gold);
-        const char* keys[]{"A","B","C","Z","R"};
-        const uint32_t masks[]{A,B,0x000f0000,Z,R};
-        for (int i = 0; i < 5; ++i)
-        {
-            const bool lit = state.playerPad & masks[i];
-            const float a = 174+24*i;
-            draw->AddCircleFilled(pos(a,21),10*scale,lit ? (i==2 ? gold : mint) : IM_COL32(44,61,81,255));
-            label(a-4,13,keys[i],lit ? IM_COL32(5,16,28,255) : muted);
-        }
-        draw->AddLine(pos(-6,41),pos(386,41),IM_COL32(61,86,111,255));
-        small(-6,48,"D-left  Retry",white);
-        small(84,48,"D-right  Watch",white);
-        small(186,48,std::string("D-down  Speed  ")+(state.slowdown==4 ? "0.25x" : state.slowdown==2 ? "0.5x" : "1x"),mint);
-        small(318,48,"Start  Menu",white);
-        return;
-    }
     draw->AddRectFilled(pos(0,0), pos(380,state.menu < 0 ? 27 : 342), IM_COL32(10,17,30,239), 6*scale);
     if (state.menu < 0)
     {
@@ -757,11 +805,14 @@ static void renderPractice(const practice::Status& state)
     label(18,12,"PRACTICE PAUSED",mint);
     if (state.lesson)
     {
-        label(18,52,"COMBO FINDER",mint);
-        label(18,80,"D-right   Watch from the start",white);
-        label(18,105,"D-down   Change demo speed",white);
-        label(18,130,"D-left     Try it yourself",white);
-        label(18,170,"Target follows the selected route.",white);
+        label(18,52,"COMBO CONTROLS",mint);
+        label(18,82,"D-left",mint);
+        label(110,82,"Retry and take control",white);
+        label(18,110,"D-right",mint);
+        label(110,110,"Watch from the start",white);
+        label(18,138,"D-down",mint);
+        label(110,138,std::string("Change watch speed    ")+watchSpeed(state),white);
+        draw->AddLine(pos(18,184),pos(362,184),IM_COL32(61,86,111,255));
     }
     for (int i = state.lesson ? menu::LoopLength : 0; i <= menu::Return; ++i)
     {
@@ -815,6 +866,8 @@ static void renderPractice(const practice::Status& state)
 }
 #endif
 
+// A large message box centered on screen, drawn over everything else. Used for
+// the spectate "Stream is buffering..." banner during fast-forward catch-up.
 static void OnScreenDisplayRenderCenterMessage(void)
 {
     std::lock_guard<std::mutex> lock(l_KailleraOverlayMutex);

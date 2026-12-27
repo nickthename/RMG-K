@@ -52,4 +52,8 @@ void reaction(Execution& execution, int frames, int landing);
 // the original command frames and allow the ROM to reject lost drift.
 void prepareStick(std::vector<uint32_t>& pads);
 uint32_t steer(const std::vector<Pads>& inputs, int at, uint32_t desired);
+
+// Propose a more forgiving controller track for a known sequence.
+// Its hits, DI, ending and difficulty must all be measured again.
+std::vector<uint32_t> practiceInputs(const Line& line, int coast, int earlier);
 }

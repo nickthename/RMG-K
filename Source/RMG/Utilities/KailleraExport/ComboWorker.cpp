@@ -253,8 +253,12 @@ struct Search
     int bestDamage = -1;
     Arena stage;
     Nodes landings;
-    Node fallback;
+    Node fallback, origin;
     int stopAt = 0;
+    int practiceFrames = 0;
+    struct Example { Line line; Execution rating; };
+    std::map<std::string,Example> examples;
+    std::set<std::string> retried;
 
     // A rollback state contains the entire RDRAM. Bound the cache size
     // independently of the number of nodes. Reuse even a partial prefix
@@ -372,7 +376,7 @@ struct Search
     // first. After the last hit, try steering back and using a remaining
     // jump. Keep a changed ending only if the same KO occurs on the same
     // frame, with no further hit and a demonstrated landing.
-    void recover(Line& line, const Position& end, int start, bool saved)
+    void recover(Line& line, const Position& end, int start, bool saved, bool gentle)
     {
         line.koFrame = int(line.inputs.size());
         line.returned = !end.p.air && end.p.action > 9;
@@ -406,7 +410,7 @@ struct Search
                     (std::abs(dx) > 180 || dy > 0)) pad |= C;
             }
             if (i >= line.koFrame) inputs.push_back({});
-            inputs[i].player = practical ? steer(inputs,i,pad) : pad;
+            inputs[i].player = gentle ? steer(inputs,i,pad) : pad;
             game.step(inputs[i]);
             const auto now = game.read();
             if (!now.p.present || now.p.action <= 9 || now.p.stocks < p.stocks ||
@@ -509,7 +513,7 @@ struct Search
     // Rewind to the user's original checkpoint, not a trial checkpoint.
     // The exact two tracks sent to the viewer must reproduce each hit and
     // each selected tech. Refuse a line with gaps or late excess multihits.
-    bool verify(const Node& n, Line& result, Execution& rating)
+    bool verify(const Node& n, Line& result, Execution& rating, bool simplified = false)
     {
         if (!n.moves() || !n.time()) return false;
         const auto& line = n.line;
@@ -616,7 +620,7 @@ struct Search
             if (ko && !free) result.ko = true;
             prev = now;
         }
-        if (result.ko) recover(result,prev,start,saved);
+        if (result.ko) recover(result,prev,start,saved,practical || simplified);
         rating = controls(result,motion.execution);
         return true;
     }
@@ -682,6 +686,11 @@ struct Search
         if (!improves(key,rating.level(),line.score(),line.returned ? last : 0)) return;
         bestDamage = std::max(n.damage(),bestDamage);
         send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
+        if (!practical && rating.level() >= Difficulty::Hard && n.moves() > 1)
+        {
+            if (line.ko) simplify(line,rating,7500);
+            else examples[key] = {std::move(line),rating};
+        }
     }
 
     void finishResults()
@@ -694,6 +703,19 @@ struct Search
             if (printed.size() >= 18 && (!practical || !printed.count(sequence(n)))) continue;
             publish(n,true);
             progress();
+        }
+        // Spend the remaining simplification budget on the strongest
+        // nonlethal strings. Keep the normal and tech search budgets intact.
+        std::vector<const Example*> ranked;
+        for (const auto& [key,example] : examples)
+            if (printed.at(key).back().score < 1000000) ranked.push_back(&example);
+        std::stable_sort(ranked.begin(),ranked.end(),[](const auto* a,const auto* b) {
+            return a->line.score() > b->line.score();
+        });
+        for (const auto* example : ranked)
+        {
+            if (practiceFrames >= 10500) break;
+            simplify(example->line,example->rating,10500);
         }
     }
 
@@ -790,6 +812,77 @@ struct Search
             if (gap >= 0 && gap <= reach) return true;
         }
         return false;
+    }
+
+    // Follow the same moves from the actual handoff. Recreate the
+    // defender's DI at each new contact, even when its frame or launch
+    // direction changes. The old controller track is just a proposal.
+    bool replayInputs(const Line& model, const std::vector<uint32_t>& pads, Line& line, Execution& rating)
+    {
+        Node n = origin;
+        game.load(game.root.state);
+        bool cancelled = false;
+        ++trials;
+        const int last = model.hits.back().frame;
+        while (n.time() < std::min(maxLength,last+10) && n.line.hits.size() < model.hits.size())
+        {
+            if (n.moves() && !locked(n.s.d)) return false;
+            const auto& p = n.s.p;
+            auto pad = n.time() < last ? pads[n.time()] : 0u;
+            // Replace repeated Z taps with one press near the landing.
+            if (!p.air || (pad & A)) cancelled = false;
+            if (p.air && p.action >= 0xd1 && p.action <= 0xd5)
+            {
+                pad &= ~Z;
+                if (!cancelled && p.vy < 0 && p.hitlag <= 1 && nearFloor(n.s))
+                {
+                    pad |= Z;
+                    cancelled = true;
+                }
+            }
+            const auto hit = n.line.hits.size();
+            if (!step(n,pad)) return false;
+            if (hit < n.line.hits.size() && (model.hits[hit].move != n.line.hits[hit].move ||
+                model.hits[hit].newMove != n.line.hits[hit].newMove)) return false;
+            if (n.line.ko) break;
+        }
+        if (n.line.hits.size() != model.hits.size() || !goals(n)) return false;
+        // Finish the last hit's DI before testing the launch and return.
+        while (!n.line.ko && n.s.d.hitlag > 1)
+            if (!step(n,0) || n.line.hits.size() != model.hits.size()) return false;
+        if (!verify(n,line,rating,true)) return false;
+        if (model.returned) return line.returned;
+        if (model.ko) return line.ko;
+        return line.ko || line.hits.back().damage >= model.hits.back().damage;
+    }
+
+    void simplify(const Line& model, const Execution& original, int budget)
+    {
+        if (practiceFrames >= budget) return;
+        std::string key;
+        for (const auto& h : model.hits) key += h.newMove ? char(h.move) : '+';
+        if (!retried.insert(key).second) return;
+        auto best = original.level();
+        const int earlier = original.times(Execution::QuickCancel) ? 3 : 0;
+        std::vector<uint32_t> previous;
+        for (const auto [coast,lead] : {std::pair{4,earlier}, {4,0}, {2,earlier}, {2,0}})
+        {
+            if (practiceFrames >= budget) break;
+            auto pads = practiceInputs(model,coast,lead);
+            if (pads == previous) continue;
+            previous = std::move(pads);
+            const int start = game.frames, before = spent();
+            Line line;
+            Execution rating;
+            const bool valid = replayInputs(model,previous,line,rating);
+            practiceFrames += game.frames-start;
+            checkFrames += spent()-before;
+            progress();
+            if (!valid || rating.level() >= best) continue;
+            send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
+            best = rating.level();
+            if (best <= Difficulty::Medium) break;
+        }
     }
 
     // One trial starts at a saved actionable frame or in a move already
@@ -1066,6 +1159,7 @@ struct Search
             if (!credit(root)) throw std::runtime_error("Could not identify the active hit.");
             root.guard.uses[0].count = game.currentHits;
         }
+        origin = root;
         Nodes starts;
         if (canStart(root.s))
             starts.push_back(root);

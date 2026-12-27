@@ -3,11 +3,9 @@
 #include "StageList.hpp"
 #include "Directories.hpp"
 #include "Callback.hpp"
-#include "Archive.hpp"
 #include "Library.hpp"
 #include "String.hpp"
 #include "Error.hpp"
-#include "File.hpp"
 #include "Rom.hpp"
 
 #include "m64p/Api.hpp"
@@ -2085,65 +2083,6 @@ static std::vector<std::pair<const LoadedPack*, const LoadedOption*>> offered_op
     return offered;
 }
 
-// The ROM file's bytes in .z64 order, read the way CoreOpenRom reads it.
-static bool read_rom_image(const std::filesystem::path& rom, std::vector<char>& image)
-{
-    const std::string extension = CoreLowerString(rom.has_extension() ? rom.extension().string() : std::string());
-    if (extension == ".zip" || extension == ".7z")
-    {
-        std::filesystem::path extracted;
-        bool isDisk = false;
-        if (!CoreReadArchiveFile(rom, extracted, isDisk, image))
-        {
-            return false;
-        }
-        if (isDisk)
-        {
-            CoreSetError("Game options only apply to cartridge games");
-            return false;
-        }
-    }
-    else if (extension == ".d64" || extension == ".ndd")
-    {
-        CoreSetError("Game options only apply to cartridge games");
-        return false;
-    }
-    else if (!CoreReadFile(rom, image))
-    {
-        return false;
-    }
-
-    if (image.size() < 4)
-    {
-        CoreSetError("The ROM file isn't an N64 ROM");
-        return false;
-    }
-    const unsigned char* head = reinterpret_cast<const unsigned char*>(image.data());
-    if (head[0] == 0x80 && head[1] == 0x37 && head[2] == 0x12 && head[3] == 0x40)
-    {
-        return true;
-    }
-    if (head[0] == 0x37 && head[1] == 0x80 && head[2] == 0x40 && head[3] == 0x12 && image.size() % 2 == 0)
-    {
-        for (size_t i = 0; i < image.size(); i += 2)
-        {
-            std::swap(image[i], image[i + 1]);
-        }
-        return true;
-    }
-    if (head[0] == 0x40 && head[1] == 0x12 && head[2] == 0x37 && head[3] == 0x80 && image.size() % 4 == 0)
-    {
-        for (size_t i = 0; i < image.size(); i += 4)
-        {
-            std::swap(image[i], image[i + 3]);
-            std::swap(image[i + 1], image[i + 2]);
-        }
-        return true;
-    }
-    CoreSetError("The ROM file isn't an N64 ROM");
-    return false;
-}
-
 static std::string hex_offset(uint32_t offset)
 {
     char buffer[16];
@@ -2461,7 +2400,7 @@ CORE_EXPORT bool CoreResolveGameOptions(const std::filesystem::path& rom, const 
     }
 
     std::vector<char> image;
-    if (!read_rom_image(rom, image))
+    if (!CoreReadRomImage(rom, image))
     {
         const std::string why = CoreGetError();
         options = {};
@@ -2526,7 +2465,7 @@ CORE_EXPORT bool CoreReadStageListIcons(const std::filesystem::path& rom, const 
         return false;
     }
     std::vector<char> image;
-    if (!read_rom_image(rom, image))
+    if (!CoreReadRomImage(rom, image))
     {
         return false;
     }

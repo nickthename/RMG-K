@@ -1,4 +1,5 @@
 #include "RMG/Utilities/KailleraExport/ComboDifficulty.hpp"
+#include "RMG-Core/Practice/TrainingMeter.hpp"
 #include <cassert>
 
 static void difficultyTests()
@@ -42,6 +43,18 @@ static void difficultyTests()
     assert(!steer(track,3,right));
     track.push_back({});
     assert(steer(track,4,right) == right);
+
+    practice::TrainingMeter meter;
+    meter.update(120,1000);
+    assert(meter.hits.value == 99 && meter.damage.value == 999);
+    for (int i = 0; i < 90; ++i) meter.update(0,0);
+    assert(meter.hits.value == 99 && meter.damage.value == 999);
+    meter.update(0,0);
+    assert(!meter.hits.value && !meter.damage.value);
+    meter.update(5,71);
+    meter.update(0,0);
+    meter.update(1,12);
+    assert(meter.hits.value == 1 && meter.damage.value == 12);
 
     // Actual jump expenditure into an aerial, not the presence of a
     // jump button, distinguishes Yoshi's cancel from a normal aerial.

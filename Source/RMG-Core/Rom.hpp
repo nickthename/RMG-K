@@ -11,6 +11,7 @@
 #define CORE_ROM_HPP
 
 #include <filesystem>
+#include <vector>
 
 enum class CoreRomType
 {
@@ -32,5 +33,10 @@ bool CoreGetRomPath(std::filesystem::path& path);
 
 // closes ROM
 bool CoreCloseRom(void);
+
+#ifdef CORE_INTERNAL
+// Unpack a cartridge image and normalize its byte order to .z64.
+bool CoreReadRomImage(const std::filesystem::path& rom, std::vector<char>& image);
+#endif
 
 #endif // CORE_ROM_HPP

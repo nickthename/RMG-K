@@ -43,6 +43,61 @@ uint32_t steer(const std::vector<Pads>& inputs, int at, uint32_t desired)
     return desired;
 }
 
+std::vector<uint32_t> practiceInputs(const Line& line, int coast, int earlier)
+{
+    std::vector<uint32_t> pads;
+    for (const auto& input : line.inputs) pads.push_back(input.player);
+    const int length = int(pads.size());
+    const auto pressed = [&](int i, uint32_t buttons) {
+        return pads[i] & ~(i ? pads[i-1] : 0u) & buttons;
+    };
+    // A one-frame double-jump cancel is often just the planner's first
+    // choice. Try starting the jump earlier, keeping the attack on its
+    // original beat. Never move it through another button press.
+    if (earlier > 0)
+        for (int i = earlier+1; i+1 < length; ++i)
+        {
+            if (!pressed(i,C) || (pads[i] & (A|B|R)) ||
+                !(pressed(i+1,A) || (i+2 < length && pressed(i+2,A)))) continue;
+            const int start = i-earlier;
+            if (std::any_of(pads.begin()+start-1,pads.begin()+i,
+                [](uint32_t pad){ return pad & (A|B|R|C); })) continue;
+            pads[start] = pads[i];
+            for (int k = start+1; k <= i; ++k) pads[k] = pads[i] & 0xffff;
+        }
+    // Let the stick settle for the press, then give it time to return.
+    // Preserve button edges and hold directions, including neutral air.
+    std::vector<bool> keep(pads.size());
+    for (int i = 0; i < length; ++i)
+    {
+        keep[i] = keep[i] || pressed(i,A|B|C|R);
+        if (i+1 < length && pressed(i,A) && !(pads[i+1] & (A|B|C|R)) &&
+            travel(pads[i],pads[i+1]) >= 68*68)
+        {
+            pads[i+1] = (pads[i+1] & 0xffff0000) | (pads[i] & 0xffff);
+            keep[i+1] = true;
+        }
+    }
+    for (int i = 1; i < length; ++i)
+    {
+        if (!(pads[i] & 0xffff)) continue;
+        for (int k = i-1; k >= std::max(0,i-coast); --k)
+        {
+            if (travel(pads[k],pads[i]) <= 90*90) continue;
+            // A quarter turn into an up air needs less time than a
+            // full throw across the gate for a reverse back air.
+            if (!opposed(pads[k],pads[i]) && i-k > 2) continue;
+            if (!keep[k]) pads[k] &= 0xffff0000;
+            else
+            {
+                if (!keep[i]) pads[i] &= 0xffff0000;
+                break;
+            }
+        }
+    }
+    return pads;
+}
+
 void Motion::observe(const Position& before, const Position& after, int frame)
 {
     const auto& p = after.p;
@@ -61,7 +116,9 @@ void Motion::observe(const Position& before, const Position& after, int frame)
         execution.note(Execution::Landing,frame);
     if (p.action != before.p.action && move >= Nair && move <= Dair)
     {
-        if (jump >= 0 && (p.character == 6 || p.character == 11))
+        // Attacking well into a double jump doesn't demand the rapid
+        // two-button motion of a DJC. Its actual timing is tested below.
+        if (jump >= 0 && frame-jump <= 6 && (p.character == 6 || p.character == 11))
             execution.note(frame-jump <= 2 ? Execution::QuickCancel : Execution::Cancel,frame);
         else if (before.p.air && std::abs(before.body.vx) > 12)
             execution.note(Execution::Drift,frame);
@@ -162,9 +219,9 @@ int Execution::effort() const
     // ordinary actions so a long routine alone never implies TAS.
     return 12*(times(Reversal)+times(Whip)+times(Read)) +
            5*(times(TightLink)+times(Precision)+times(QuickCancel)+times(LateRead)+times(Switchback)) +
-           4*times(Turn) + 3*times(Cancel) +
+           4*times(Turn) + 2*times(Cancel) +
            2*(times(Flick)+times(RapidTap)+times(Narrow)+times(Vertical)+times(Sensitive)) +
-           std::min(5,times(Drift)+times(Walk)+times(Landing));
+           std::min(2,times(Drift)+times(Walk)+times(Landing));
 }
 
 Difficulty Execution::level() const

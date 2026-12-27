@@ -1482,6 +1482,7 @@ void PracticeDialog::clearRoute()
     timeline->show();
     timeline->setEnabled(true);
     legend->setText(legendText());
+    legend->show();
     game->setEnabled(true);
     transport->setEnabled(true);
     seek(cursor);
@@ -1496,7 +1497,7 @@ void PracticeDialog::showRoute(const practice::combo::Lesson& result,bool play)
     comboTrack->show();
     transport->setEnabled(true);
     practiceButton->setEnabled(true);
-    legend->setText("In practice     ·     D-right  Watch     ·     D-down  Speed     ·     D-left  Retry");
+    legend->hide();
     if (!same)
     {
         if (!preview) startPreview(true);
@@ -1519,12 +1520,13 @@ void PracticeDialog::seekRoute(int frame)
     comboTrack->update();
     finder->setFrame(at);
     comboInfo->setText(comboTrack->description());
-    stamp->setText(QString("F%1  /  %2\n%3").arg(at).arg(length).arg(timecode(at)));
+    stamp->setText(QString("Frame %1  /  %2\n%3").arg(at).arg(length).arg(timecode(at)));
     const auto& f = archive->frames[cursor];
     const auto& d = f.ports[opponent()];
     int damage = 0;
     for (const auto& hit : line.hits) if (hit.frame <= at) damage = hit.damage;
-    headline->setText(QString("%1   %2%     ·     +%3%").arg(fighter(d.character)).arg(d.damage+damage).arg(damage));
+    const auto target = QString("%1   %2%").arg(fighter(d.character)).arg(d.damage+damage);
+    headline->setText(line.ko ? target : target+QString("     ·     +%1%").arg(damage));
     updatePicture();
 }
 

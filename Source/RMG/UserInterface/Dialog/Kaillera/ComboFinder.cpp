@@ -156,7 +156,7 @@ QString explain(const Execution& execution)
     }
     std::sort(cues.begin(),cues.end());
     QStringList lines;
-    for (const auto& [frame,reason] : cues) lines << QString("F%1   %2").arg(frame).arg(reason);
+    for (const auto& [frame,reason] : cues) lines << QString("Frame %1   %2").arg(frame).arg(reason);
     if (lines.isEmpty()) lines << "No demanding stick changes or tight links detected.";
     return lines.join('\n');
 }
@@ -167,7 +167,7 @@ struct Item final : QListWidgetItem
     std::vector<Execution> execution;
     Difficulty difficulty = Difficulty::Easy;
     bool opener;
-    int score, decision = 0;
+    int score, time, decision = 0, knockouts = 0;
     QString key, stats, damage;
     QStringList title;
     Item(Route lines,std::vector<Execution> ratings,bool single)
@@ -184,16 +184,15 @@ struct Item final : QListWidgetItem
         const int percent = l.hits.back().damage;
         if (route.size() == 1)
         {
-            stats = QString("%1 hit%2   ·   F%3").arg(l.hits.size()).arg(l.hits.size()==1 ? "" : "s").arg(l.hits.front().frame);
-            if (l.hits.size() > 1) stats += QString("–%1").arg(l.hits.back().frame);
+            stats = QString("%1 hit%2").arg(l.hits.size()).arg(l.hits.size()==1 ? "" : "s");
             if (opener) stats.prepend("Opener only   ·   ");
-            if (l.ko)
-            {
-                if (l.returned) stats.prepend(QString("KO F%1   ·   ").arg(l.koFrame));
-                else stats = QString("KO F%1   ·   Return unconfirmed").arg(l.koFrame);
-            }
-            damage = QString("+%1%").arg(percent);
-            score = l.score();
+            if (l.ko && !l.returned) stats += "   ·   Return unconfirmed";
+            knockouts = l.ko;
+            damage = l.ko ? "KO" : QString("+%1%").arg(percent);
+            // A slightly faster version of a KO mustn't hide the easier
+            // recording. Keep both for the individual difficulty filters.
+            score = l.ko ? (l.returned ? 3000000 : 2000000) : percent*1000;
+            time = l.ko ? l.koFrame : l.hits.back().frame;
         }
         else
         {
@@ -201,12 +200,15 @@ struct Item final : QListWidgetItem
             int low = 999, high = 0;
             for (const auto& branch : route)
             {
+                knockouts += branch.ko;
                 low = std::min(low,branch.hits.back().damage);
                 high = std::max(high,branch.hits.back().damage);
             }
             stats = l.conditional ? "Tech chase   ·   4 options if they land" : "Tech chase   ·   All 4 options";
-            damage = low == high ? QString("+%1%").arg(low) : QString("+%1–%2%").arg(low).arg(high);
-            score = low*1000+high-l.techFrame;
+            if (knockouts) damage = knockouts == 4 ? "KO" : QString("%1/4 KO").arg(knockouts);
+            else damage = low == high ? QString("+%1%").arg(low) : QString("+%1–%2%").arg(low).arg(high);
+            score = low*1000+high;
+            time = l.techFrame;
         }
         key = QString::number(route.size())+text;
         // Keep the finisher visible even when many rows share an opener.
@@ -237,7 +239,9 @@ struct Item final : QListWidgetItem
     {
         const auto& other = static_cast<const Item&>(b);
         if (opener != other.opener) return opener;
-        return score != other.score ? score < other.score : difficulty > other.difficulty;
+        if (score != other.score) return score < other.score;
+        if (difficulty != other.difficulty) return difficulty > other.difficulty;
+        return time > other.time;
     }
 };
 
@@ -259,7 +263,7 @@ public:
         const auto content = box.adjusted(11,0,-9,0);
         p->setFont(Theme::uiFont(14,QFont::Bold));
         const int margin = p->fontMetrics().horizontalAdvance(row.damage)+10;
-        p->setPen(t.accentInk);
+        p->setPen(row.knockouts ? t.warn : t.accentInk);
         p->drawText(content.adjusted(0,7,0,0),Qt::AlignRight|Qt::AlignTop,row.damage);
         p->setPen(t.ink);
         p->setFont(Theme::uiFont(13,QFont::DemiBold));
@@ -682,7 +686,7 @@ void ComboFinder::add(Route route,std::vector<Execution> execution,bool opener)
     {
         auto* old = static_cast<Item*>(routes->item(i));
         if (old->key != item->key || old->difficulty != item->difficulty || old->opener != opener) continue;
-        if (old->score >= item->score)
+        if (!(*old < *item))
         {
             delete item;
             return;
@@ -793,8 +797,8 @@ void ComboFinder::details()
             const auto word = line.inputs[i].player;
             end = i+1;
             while (end < int(line.inputs.size()) && line.inputs[end].player == word) ++end;
-            const auto range = end==i+1 ? QString("F%1").arg(end)
-                                        : QString("F%1–%2").arg(i+1).arg(end);
+            const auto range = end==i+1 ? QString("Frame %1").arg(end)
+                                        : QString("Frames %1–%2").arg(i+1).arg(end);
             link(range+"     "+controls(word),i+1);
         }
     }
@@ -805,14 +809,14 @@ void ComboFinder::details()
         for (const auto& h : line.hits)
         {
             const auto label = h.frame == 0 ? "Already connected" : QString("+%1%").arg(h.damage-damage);
-            link(QString("F%1    ·    %2     %3").arg(h.frame).arg(name(h.move),label),h.frame);
+            link(name(h.move)+"     "+label,h.frame);
             damage = h.damage;
         }
-        if (line.ko) link(QString("F%1    ·    KO").arg(line.koFrame),line.koFrame);
+        if (line.ko) link("KO",line.koFrame);
     }
     else
     {
-        detail->setText(selection->decision ? QString("COVERAGE   ·   REACT F%1").arg(selection->decision) :
+        detail->setText(selection->decision ? QString("COVERAGE   ·   FRAME %1").arg(selection->decision) :
                                              QString("COVERAGE   ·   SHARED INPUTS"));
         for (size_t i = 0; i < route.size(); ++i)
         {
@@ -894,7 +898,7 @@ void ComboTrack::mouseMoveEvent(QMouseEvent* e)
     if (e->buttons() & Qt::LeftButton) return jump(frameAt(e->pos().x()));
     if (e->pos().y() >= 39) return;
     const auto at = frameAt(e->pos().x());
-    QString text = QString("F%1").arg(at);
+    QString text = QString("Frame %1").arg(at);
     for (const auto& h : lesson->line.hits) if (h.frame == at) text += "   "+name(h.move);
     QToolTip::showText(e->globalPosition().toPoint(),text,this);
 }
@@ -906,11 +910,12 @@ QString ComboTrack::description() const
     const int shared = line.techFrame+lesson->options.reaction;
     if (line.techFrame >= 0 && index >= line.techFrame && index <= shared)
         return techName(line.tech)+(shared >= int(line.inputs.size()) ? QString("   ·   Shared inputs") :
-                                    QString("   ·   React on F%1").arg(shared+1));
+                                    QString("   ·   React on frame %1").arg(shared+1));
     for (const auto& hit : line.hits)
         if (hit.frame >= index)
-            return QString("F%1   ·   %2").arg(hit.frame).arg(name(hit.move));
-    return QString("%1   ·   +%2%").arg(line.ko ? QString("KO") : name(line.hits.back().move)).arg(line.hits.back().damage);
+            return hit.frame == index ? name(hit.move) : "Next   ·   "+name(hit.move);
+    if (line.ko) return index >= line.koFrame ? "KO" : "Next   ·   KO";
+    return QString("%1   ·   +%2%").arg(name(line.hits.back().move)).arg(line.hits.back().damage);
 }
 
 void ComboTrack::paintEvent(QPaintEvent*)

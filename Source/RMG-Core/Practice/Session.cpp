@@ -3,6 +3,7 @@
 #include "Combo.hpp"
 #include "Defense.hpp"
 #include "Menu.hpp"
+#include "TrainingMeter.hpp"
 #include "Emulation.hpp"
 #include "Kaillera.hpp"
 #include "Library.hpp"
@@ -65,6 +66,8 @@ struct Run
     Frame live;
     Defender defender;
     combo::TargetInput response;
+    TrainingMeter meter;
+    std::shared_ptr<const TrainingSprites> sprites;
     bool watching = false, watchRequested = false, matching = true;
     int slowdown = 1, lastDamage = -1, lastDemoFrame = -1;
     combo::Pads pads{};
@@ -283,6 +286,7 @@ CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int recor
         f.air = s->groundedState != 0;
         f.damage = s->damagePercent;
         f.hits = port->comboHitCount;
+        f.comboDamage = uint16_t(std::min(port->comboDamage,999u));
         f.stun = s->hitstunCounter;
         // The sampler has validated both pointers. FTStruct + 0x40 is
         // hitlag_tics, distinct from the hitstun counter in StateFrame.
@@ -343,6 +347,7 @@ void resetAttempt(bool watch = false)
     run.watchRequested = false;
     run.matching = true;
     run.pads = {};
+    run.meter = {};
     run.response = {};
     run.lastDamage = -1;
     run.lastDemoFrame = -1;
@@ -424,8 +429,14 @@ void publish()
             s.slowdown = run.slowdown;
             s.demoLength = int(d.lesson->line.inputs.size());
             s.demoFrame = std::max(0,run.cursor-d.handoff.record);
-            s.playerPad = run.pads.player;
-            s.opponentPad = run.pads.opponent;
+            s.sprites = run.sprites;
+            s.comboHits = run.meter.hits.value;
+            s.comboDamage = run.meter.damage.value;
+            if (run.watching)
+            {
+                s.playerPad = run.pads.player;
+                s.opponentPad = run.pads.opponent;
+            }
         }
     }
 }
@@ -434,9 +445,10 @@ void lessonFrame(const uint32_t* words, size_t bytes)
 {
     const auto& d = *run.drill;
     if (run.elapsed < 0) return;
+    const auto& target = run.live.ports[d.opponent];
+    run.meter.update(target.hits,target.comboDamage);
     if (!run.watching)
     {
-        const auto& target = run.live.ports[d.opponent];
         const auto info = run.sampler.inspect(words,bytes,d.opponent);
         if (info.damageCount != run.lastDamage && info.damagePlayer == d.player &&
             (run.lastDamage >= 0 || (combo::stunned(target.action) && target.stun)))
@@ -650,6 +662,7 @@ void beginFile()
     if (CoreGetCurrentRomSettings(rom)) run.sampler.variant = identify(rom.MD5);
     if (run.sampler.variant == ssb::RomVariant::Unknown)
         return fail("Practice supports Smash Remix 2.0.1, Smash 64 US/JP and 19XX TE 1.6 US.");
+    if (run.drill && run.drill->lesson) run.sprites = trainingSprites(run.sampler.variant);
     run.hook = reinterpret_cast<SetBoundary>(CoreGetLibrarySymbol(
         (CoreLibraryHandle)m64p::Core.GetHandle(), "set_replay_boundary_callback"));
     if (!run.hook) return fail("Update the bundled emulator core to enable replay practice.");
