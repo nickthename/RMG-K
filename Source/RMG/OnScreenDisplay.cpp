@@ -705,7 +705,8 @@ static void renderComboPractice(const practice::Status& state)
         draw->AddText(ImGui::GetFont(),height*unit,pos(x,y),color,label.c_str());
     };
 
-    // Use Training Mode's palette, two rows and fixed-width counters.
+    // Training Mode's 320x240 coordinates include the game's overscan border.
+    constexpr int left = 20, damageY = 20, comboY = 36;
     // Draw IA8 runs directly so this works with both OSD backends and
     // requires no texture upload, device state or on-disk sprite cache.
     if (state.sprites)
@@ -730,47 +731,47 @@ static void renderComboPractice(const practice::Status& state)
             const auto& tile = hud.digits[number%10];
             glyph(cx-(tile.width+1)/2,y,tile);
         };
-        glyph(12,8,hud.damage,true);
-        glyph(12,24,hud.combo,true);
-        for (int i = 0, value = state.comboDamage; i < 3; ++i, value /= 10) digit(87-10*i,8,value);
-        glyph(92,8,hud.percent);
-        digit(61,24,state.comboHits/10);
-        digit(71,24,state.comboHits);
+        glyph(left,damageY,hud.damage,true);
+        glyph(left,comboY,hud.combo,true);
+        for (int i = 0, value = state.comboDamage; i < 3; ++i, value /= 10) digit(95-10*i,damageY,value);
+        glyph(100,damageY,hud.percent);
+        digit(69,comboY,state.comboHits/10);
+        digit(79,comboY,state.comboHits);
     }
     else
     {
-        draw->AddRectFilled(pos(12,8),pos(100,40),IM_COL32(10,17,30,200),3*unit);
-        text(17,11,11,IM_COL32(196,195,241,255),"Damage");
-        text(17,25,11,IM_COL32(196,195,241,255),"Combo");
-        text(64,11,11,IM_COL32(108,255,108,255),std::to_string(state.comboDamage)+"%");
-        text(64,25,11,IM_COL32(108,255,108,255),std::to_string(state.comboHits));
+        draw->AddRectFilled(pos(left,damageY),pos(114,comboY+16),IM_COL32(10,17,30,200),3*unit);
+        text(left+5,damageY+2,11,IM_COL32(196,195,241,255),"Damage");
+        text(left+5,comboY+2,11,IM_COL32(196,195,241,255),"Combo");
+        text(72,damageY+2,11,IM_COL32(108,255,108,255),std::to_string(state.comboDamage)+"%");
+        text(72,comboY+2,11,IM_COL32(108,255,108,255),std::to_string(state.comboHits));
     }
     if (!state.watching) return;
 
     constexpr auto mint = IM_COL32(91,238,199,255), gold = IM_COL32(255,210,94,255);
     constexpr auto muted = IM_COL32(167,184,203,255);
-    draw->AddRectFilled(pos(112,8),pos(308,40),IM_COL32(10,17,30,216),4*unit);
-    text(117,14,8,mint,"WATCH");
-    text(117,25,8,IM_COL32_WHITE,watchSpeed(state));
+    draw->AddRectFilled(pos(120,damageY),pos(320-left,comboY+16),IM_COL32(10,17,30,216),4*unit);
+    text(124,26,7.5f,mint,"WATCH");
+    text(124,37,8,IM_COL32_WHITE,watchSpeed(state));
     auto stickView = [&](float x,uint32_t pad,ImU32 color,const char* name) {
         const int sx = int8_t(pad >> 8), sy = int8_t(pad);
-        draw->AddCircle(pos(x,24),9*unit,muted,24,unit);
-        const auto tip = pos(x+std::clamp(sx,-80,80)*.095f,24-std::clamp(sy,-80,80)*.095f);
-        draw->AddLine(pos(x,24),tip,color,1.5f*unit);
+        draw->AddCircle(pos(x,36),9*unit,muted,24,unit);
+        const auto tip = pos(x+std::clamp(sx,-80,80)*.095f,36-std::clamp(sy,-80,80)*.095f);
+        draw->AddLine(pos(x,36),tip,color,1.5f*unit);
         draw->AddCircleFilled(tip,2.5f*unit,color);
-        text(x+12,14,8,color,name);
-        text(x+12,25,8,IM_COL32_WHITE,std::to_string(sx)+" "+std::to_string(sy));
+        text(x+12,26,7.5f,color,name);
+        text(x+12,37,7.5f,IM_COL32_WHITE,std::to_string(sx)+" "+std::to_string(sy));
     };
-    stickView(153,state.playerPad,mint,"YOU");
-    stickView(266,state.opponentPad,gold,(state.opponentPad & Z) ? "TECH Z" : "TARGET");
+    stickView(160,state.playerPad,mint,"YOU");
+    stickView(258,state.opponentPad,gold,(state.opponentPad & Z) ? "TECH Z" : "TARGET");
     constexpr const char* keys[]{"A","B","C","Z","R"};
     constexpr uint32_t masks[]{A,B,0x000f0000,Z,R};
     for (int i = 0; i < 5; ++i)
     {
         const bool lit = state.playerPad & masks[i];
-        const float x = 200+12*i;
-        draw->AddCircleFilled(pos(x,24),5.5f*unit,lit ? (i==2 ? gold : mint) : IM_COL32(44,61,81,255));
-        text(x-2.4f,19.5f,9,lit ? IM_COL32(5,16,28,255) : muted,keys[i]);
+        const float x = 203+10*i;
+        draw->AddCircleFilled(pos(x,36),4.75f*unit,lit ? (i==2 ? gold : mint) : IM_COL32(44,61,81,255));
+        text(x-2.4f,31.5f,9,lit ? IM_COL32(5,16,28,255) : muted,keys[i]);
     }
 }
 
