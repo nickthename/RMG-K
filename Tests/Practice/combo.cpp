@@ -56,6 +56,27 @@ static void difficultyTests()
     meter.update(1,12);
     assert(meter.hits.value == 1 && meter.damage.value == 12);
 
+    // Drift left into an instant jump cancel, then reverse for a back
+    // air and resume drift. Give the stick time around both commands
+    // without changing the attacks or the saved demonstration.
+    Line original;
+    original.inputs.resize(40,{right,0});
+    for (int i = 0; i < 15; ++i) original.inputs[i].player = left;
+    original.inputs[15].player = C|right;
+    original.inputs[16].player = A|up;
+    original.inputs[29].player = A|left;
+    assert(controls(original).level() == Difficulty::TAS);
+    const auto relaxed = practiceInputs(original,4,3);
+    assert(relaxed.size() == original.inputs.size());
+    assert(relaxed[12] == (C|right) && !(relaxed[15] & C));
+    assert(relaxed[16] == (A|up) && relaxed[29] == (A|left));
+    assert(relaxed[30] == left && relaxed[35] == right);
+    assert(original.inputs[15].player == (C|right) && original.inputs[30].player == right);
+    Line alternative;
+    for (auto pad : relaxed) alternative.inputs.push_back({pad,0});
+    const auto costs = controls(alternative);
+    assert(!costs.times(E::Reversal) && !costs.times(E::Whip) && !costs.times(E::Switchback));
+
     // Actual jump expenditure into an aerial, not the presence of a
     // jump button, distinguishes Yoshi's cancel from a normal aerial.
     auto jumpToAir = [](int character,int interval,bool fall = false) {

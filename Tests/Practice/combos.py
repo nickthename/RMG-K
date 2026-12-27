@@ -2,6 +2,7 @@
 
 Pass --us PATH [--remix PATH] after a release build. The conversion pass
 needs a working OpenGL display, e.g. xvfb-run on a headless Linux machine.
+With --remix PATH --yoshi-ditto PATH, test only the local side-platform replay.
 """
 import argparse
 import base64
@@ -16,7 +17,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "Examples"
-UP_TILT, UP_SMASH, NAIR, FAIR, DAIR, F_THROW = 4, 7, 9, 10, 13, 14
+UP_TILT, UP_SMASH, NAIR, FAIR, BAIR, UAIR, DAIR, F_THROW = 4, 7, 9, 10, 11, 12, 13, 14
 LEFT, RIGHT, IN_PLACE, MISSED = 2, 3, 4, 5
 EASY, MEDIUM, HARD, TAS = range(4)
 
@@ -249,8 +250,8 @@ def check_corner(check):
         print("Yoshi / Falcon", frame, len(sequences), "distinct KO routes verified",
               check.stats["frames"], "emulated frames", flush=True)
 
-        # The practical pass gets its own search budget. A filter on
-        # the unrestricted pass alone would hide every KO in this case.
+        # The practical pass keeps its own budget even when the
+        # unrestricted pass finds easier versions of some routes.
         practice = check.search(archive, frame, practical=True, **options)
         direct = [r[0] for r in practice if len(r) == 1]
         assert check.stats["checks"] > 0 and any(b["difficulty"] == EASY for b in direct)
@@ -397,13 +398,44 @@ def check_us(check):
             print("Continuation from hit two of a drill passed", flush=True)
 
 
+def check_yoshi_ditto(check, replay):
+    # Game 1, frame 1882 in the viewer. Record numbers include menus
+    # and character select. Read the local file, never modify the original.
+    archive = check.convert("side-platform", replay.read_bytes())
+    record = 5466
+    assert frames(archive, 0)[record] == (0xc7, 1, 51)
+    assert frames(archive, 1)[record] == (0x36, -1, 39)
+    routes = check.search(archive, record)
+    sequence = (UP_TILT, UAIR, UAIR, BAIR, FAIR)
+    winners = [r[0] for r in routes if len(r) == 1 and r[0]["returned"] and
+               tuple(m for m, _, _, new in r[0]["hits"] if new) == sequence]
+    assert all(b["ko"] and b["hits"][0] == [UP_TILT, 0, 0, True] for b in winners)
+    # The original recording and the practice alternative must actually
+    # play different inputs. A rating change alone doesn't fix the case.
+    originals = [b for b in winners if b["difficulty"] == TAS]
+    easier = [b for b in winners if b["difficulty"] <= MEDIUM]
+    assert originals and easier
+    assert {b["inputs"] for b in originals}.isdisjoint(b["inputs"] for b in easier)
+    assert any(any(cue[0] == 0 for cue in b["cues"]) for b in originals)
+    assert all(not any(cue[0] in (0, 1) for cue in b["cues"]) for b in easier)
+    print("Yoshi ditto, side platform, five-hit KO and safe return through Medium passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "Bin/Release/RMG-K")
-    parser.add_argument("--us", type=Path, required=True)
+    parser.add_argument("--us", type=Path)
     parser.add_argument("--remix", type=Path)
+    parser.add_argument("--yoshi-ditto", type=Path, metavar="KREC")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="combo-test-") as directory:
+        if args.yoshi_ditto:
+            if not args.remix:
+                parser.error("--yoshi-ditto requires --remix")
+            check_yoshi_ditto(Check(args.exe, args.remix, directory), args.yoshi_ditto)
+            return
+        if not args.us:
+            parser.error("provide --us or use --remix with --yoshi-ditto")
         check_us(Check(args.exe, args.us, directory))
         if args.remix:
             check = Check(args.exe, args.remix, directory)
