@@ -206,6 +206,7 @@ struct Line
     Tech response(size_t i) const { return i < chases.size() ? chases[i].choice : Tech::Recorded; }
     bool ko = false;
     bool returned = false; // attacker on a floor at the end of a verified KO
+    bool won = false; // match ended before a return was necessary
     int koFrame = 0;
 
     // Positive values mean the target must recover. Negative values indicate
@@ -216,7 +217,8 @@ struct Line
     int attempts = 0;
     bool attackerAtRisk = false; // lost the attacking stock during the offstage test
 
-    bool returnUnconfirmed() const { return (ko && !returned) || attackerAtRisk; }
+    bool safeKO() const { return ko && (returned || won); }
+    bool returnUnconfirmed() const { return (ko && !safeKO()) || attackerAtRisk; }
     static constexpr int onstage = 65536;
 
     // Keep the outcome tiers disjoint. A KO takes at most 900 frames,
@@ -228,7 +230,7 @@ struct Line
 
     int placement() const
     {
-        if (ko) return koScore(returned);
+        if (ko) return koScore(safeKO());
         if (distance > 0)
         {
             if (attackerAtRisk) return 130000 + distance;
@@ -239,7 +241,7 @@ struct Line
 
     int score() const
     {
-        return ko ? koScore(returned,koFrame) : placement();
+        return ko ? koScore(safeKO(),koFrame) : placement();
     }
 };
 struct Lesson

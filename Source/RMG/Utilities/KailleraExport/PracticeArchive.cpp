@@ -250,7 +250,7 @@ struct Capture
             fflush(stderr);
         }
         auto frame = sampler.sample(words, bytes, record);
-        if (!sampler.inGame || std::none_of(frame.ports.begin(), frame.ports.end(),
+        if (std::none_of(frame.ports.begin(), frame.ports.end(),
             [](auto& f) { return f.present; })) return;
         if (count >= int(practice::maxFrames)) return fail("Session exceeds 360,000 playable frames.");
         const bool first = game!=frame.game;

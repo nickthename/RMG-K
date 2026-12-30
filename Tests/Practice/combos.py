@@ -213,7 +213,7 @@ class Check:
                         assert branch["distance"] == 0
                         assert hits[-1][1] <= branch["koFrame"] <= len(inputs)
                     else:
-                        assert not branch["returned"] and branch["koFrame"] == 0
+                        assert not branch["returned"] and not branch.get("won") and branch["koFrame"] == 0
                 results.append(route)
                 if len(route) == 1 and route[0]["ko"] and self.first_ko is None:
                     self.first_ko = stats["frames"]
@@ -258,6 +258,11 @@ def verify_branch(archive, record, branch, attacker, opponent):
         assert timeline[record + t][2] == timeline[record][2] + damage, (t, damage)
     if branch["ko"]:
         assert timeline[record + branch["koFrame"]][0] <= 3
+        if branch.get("won"):
+            end = record + len(pads(branch))
+            port = dict(fighter_states(archive, opponent))[end]
+            assert port[3] == -1 and port[4] <= 3
+            assert frames(archive, attacker)[end][0] > 9
         if branch["returned"]:
             action, _, _, air = frames(archive, attacker, True)[record+len(pads(branch))]
             assert action > 9 and not air

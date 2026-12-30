@@ -60,6 +60,9 @@ struct Game
         SeekPifReplay(state.frame);
         if (core.coreDoCommand(M64CMD_ROLLBACK_LOAD_STATE,0,&state) != M64ERR_SUCCESS)
             throw std::runtime_error("Unable to restore the combo checkpoint.");
+        // All checkpoints are in battle. A previous trial may just
+        // have consumed the final stock on the next poll.
+        sampler.inGame = true;
     }
 
     void vi()
@@ -129,7 +132,7 @@ struct Game
     {
         const auto f = sampler.sample(ram,length,GetPifReplayFrameIndex());
         return {f.ports[player],f.ports[opponent],sampler.inspect(ram,length,player),
-                sampler.inspect(ram,length,opponent)};
+                sampler.inspect(ram,length,opponent),f.finalKO};
     }
 
     void restore(const Line& line, int end)
@@ -420,7 +423,8 @@ struct Search
     {
         line.koFrame = int(line.inputs.size());
         line.returned = !end.p.air && end.p.action > 9;
-        if (line.returned || stage.floors.empty()) return;
+        line.won = end.won();
+        if (line.safeKO() || stage.floors.empty()) return;
         if (start > line.koFrame) return;
         if (saved) game.load(lastHit->state);
         else game.restore(line,start);
@@ -442,10 +446,11 @@ struct Search
                 if (!now.d.present || ko != (i+1 == line.koFrame) ||
                     now.d.damage > s.d.damage || now.d.hits > s.d.hits) return;
             }
-            if (i+1 >= line.koFrame && !now.p.air)
+            if (i+1 >= line.koFrame && (!now.p.air || now.won()))
             {
                 line.inputs = std::move(inputs);
-                line.returned = true;
+                line.returned = !now.p.air;
+                line.won = now.won();
                 return;
             }
             s = now;
@@ -832,7 +837,7 @@ struct Search
             // A faster KO can demand impossible inputs. Preserve distinct
             // setups for the same finish so we can relax them independently.
             auto found = examples.find(key);
-            if (checkKO && found != examples.end() && found->second.line.returned &&
+            if (checkKO && found != examples.end() && found->second.line.safeKO() &&
                 found->second.best > Difficulty::Medium && found->second.timings.size() < 4)
             {
                 auto& ex = found->second;
@@ -874,7 +879,7 @@ struct Search
             n.level = prefix.level();
             n.effort = prefix.effort();
         }
-        if (!improves(key,rating.level(),line.score(),line.returned ? last : 0)) return;
+        if (!improves(key,rating.level(),line.score(),line.safeKO() ? last : 0)) return;
         bestPosition = std::max(n.value(),bestPosition);
         relaxStick(line,rating);
         send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
@@ -885,7 +890,7 @@ struct Search
             {
                 auto& example = examples[key];
                 example = {std::move(line),rating,rating.level(),{}};
-                if (example.line.returned)
+                if (example.line.safeKO())
                 {
                     simplify(example,example.line,10500);
                     // Try one release or falling aerial while this KO is
@@ -1124,7 +1129,7 @@ struct Search
             if (!step(n,0) || n.line.hits.size() != model.hits.size()) return false;
         n.line.distance = projectedDistance(n.s,stage);
         if (!verify(n,line,rating,true)) return false;
-        if (model.returned) return line.returned;
+        if (model.safeKO()) return line.safeKO();
         if (model.ko) return line.ko;
         return line.placement() >= model.placement() - 50;
     }

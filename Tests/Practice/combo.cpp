@@ -580,6 +580,22 @@ void comboTests()
     safe.koFrame = 220;
     safe.returned = true;
     safe.hits.front().damage = 56;
+    auto win = safe;
+    win.returned = false;
+    win.won = true;
+    assert(win.score() == safe.score() && win.placement() == safe.placement());
+    assert(!win.returnUnconfirmed() && !RouteRank({win}).defer(true));
+    Position finish{};
+    finish.p.present = finish.d.present = true;
+    finish.p.air = true;
+    finish.p.action = 0x1b;
+    finish.d.stocks = -1;
+    finish.d.action = 1;
+    assert(!finish.won());
+    finish.finalKO = true;
+    assert(finish.won());
+    finish.p.action = 0;
+    assert(!finish.won()); // don't reward a simultaneous death
     auto fast = safe;
     fast.koFrame = 190;
     assert(fast.score() > safe.score() && safe.score() > risky.score() && risky.score() > stranded.score());

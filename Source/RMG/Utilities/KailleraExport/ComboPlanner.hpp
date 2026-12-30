@@ -9,6 +9,13 @@ struct Position
 {
     practice::Fighter p, d;
     Detail body, victim;
+    bool finalKO = false;
+
+    bool won() const
+    {
+        return finalKO && d.present && d.stocks < 0 && d.action <= 3 &&
+               p.present && p.stocks >= 0 && p.action > 9;
+    }
 };
 struct Plan
 {

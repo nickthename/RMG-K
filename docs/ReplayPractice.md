@@ -33,7 +33,7 @@ Use **Difficulty** above the results to filter instantly, even during a search. 
 
 Results are ranked by where the opponent ends up. Damage is still shown for reference.
 
-1. **KO** in amber means the opponent lost a stock before they could escape. A demonstrated return for the attacker comes first, then easier and quicker finishes. Click **KO** under **Jump to hit** to see it.
+1. **KO** in amber means the opponent lost a stock before they could escape. The finder favors a safe return, then easier and quicker finishes. Winning the match while still airborne counts as safe. Click **KO** under **Jump to hit** to see it.
 2. **Likely KO** means the opponent could act but lost the stock in every recovery tested. Other recovery inputs may work.
 3. **Offstage** routes are ordered by distance to the nearest floor when the opponent can first act. A launch below the stage includes the climb back up. Hover over the result to see the distance and whether the opponent reached the stage or grabbed the ledge.
 4. For onstage endings the finder favors landing closer to an edge.

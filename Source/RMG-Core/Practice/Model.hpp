@@ -32,6 +32,7 @@ struct Frame
     int game = 1;
     int number = 0;
     std::array<Fighter, 4> ports{};
+    bool finalKO = false; // live only, match ended on this stock loss
 };
 
 using Timeline = std::vector<Frame>;

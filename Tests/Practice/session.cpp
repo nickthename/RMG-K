@@ -200,6 +200,41 @@ int main()
     word(0x5600c) = 0x00000001;
     Sampler sampler;
     sampler.variant = identify("F7C52568A31AADF26E14DC2B6416B2ED");
+    {
+        Sampler replay = sampler;
+        auto sample = [&](int status) {
+            word(0x20010) = status << 16;
+            return replay.sample(ram.data(),ram.size()*4,10);
+        };
+        assert(sample(1).ports[0].present);
+        assert(!sample(5).ports[0].present); // timeout
+        assert(sample(1).ports[0].present);
+        word(0x40024) = 1; // DeadSide
+        assert(!sample(5).ports[0].present); // no final stock loss
+        word(0x20028) = 0xff;
+        assert(!sample(5).ports[0].present); // already outside the match
+        word(0x20028) = 0;
+        word(0x40024) = 10;
+        const auto before = sample(1);
+        word(0x20028) = 0xff;
+        word(0x40024) = 1;
+        const auto end = sample(5);
+        assert(end.finalKO && end.game == before.game && end.number == before.number+1);
+        assert(end.ports[0].stocks == -1 && end.ports[0].action == 1);
+        assert(end.ports[1].present && end.ports[1].action == 10);
+        assert(!sample(5).ports[0].present && !sample(6).ports[0].present);
+        word(0x20028) = 0;
+        word(0x40024) = 10;
+        const auto next = sample(1);
+        assert(!next.finalKO && next.number == 0 && next.game == end.game+1);
+        word(0xa4ae0) = 0x100; // match reset
+        word(0x20028) = 0xff;
+        word(0x40024) = 1;
+        assert(!sample(5).ports[0].present);
+        word(0xa4ae0) = word(0x20028) = 0;
+        word(0x40024) = 10;
+        word(0x20010) = 0x00010000;
+    }
     word(0x30078) = std::bit_cast<uint32_t>(25.f);
     word(0x40054) = std::bit_cast<uint32_t>(-23.f);
     word(0x40058) = std::bit_cast<uint32_t>(50.f);

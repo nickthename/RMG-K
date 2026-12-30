@@ -254,8 +254,13 @@ CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int recor
     Frame result;
     result.record = record;
     auto match = ssb::ReadMatchInfo(ram, variant);
+    // A side or bottom blast on the last stock can set End on the
+    // very same poll as Dead. Read that transition once, before the
+    // VS screen freezes. A timeout or a reset isn't a knockout.
+    const bool ending = inGame && match && match->gameStatus == 5 && !match->matchWasReset &&
+                        (match->gameType & 2);
     if (!match || ssb::ReadCurrentScreen(ram, variant) != ssb::kVsBattleScreenId ||
-        match->gameStatus != 1)
+        (match->gameStatus != 1 && !ending))
     {
         if (!match || (match->gameStatus != 2 && match->gameStatus != 3)) inGame = false;
         return result;
@@ -294,6 +299,14 @@ CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int recor
         auto obj = ram.ReadU32(match->matchInfoPtr + 0x78 + i * 0x74);
         if (obj)
             if (auto ft = ram.ReadU32(*obj + 0x84)) f.hitlag = ram.ReadU32(*ft + 0x40).value_or(0);
+    }
+    if (ending)
+    {
+        inGame = false;
+        if (std::none_of(result.ports.begin(),result.ports.end(),[](const Fighter& f) {
+            return f.present && f.stocks == -1 && f.action <= 3;
+        })) return Frame{record};
+        result.finalKO = true;
     }
     return result;
 }
@@ -552,8 +565,8 @@ void boundary(const uint32_t* words, size_t bytes)
         if (record == run.lastRecord) return;
         run.lastRecord = record;
         auto frame = run.sampler.sample(words, bytes, record);
-        if (!run.sampler.inGame || !std::any_of(frame.ports.begin(), frame.ports.end(),
-                                        [](const Fighter& f) { return f.present; })) return;
+        if (std::none_of(frame.ports.begin(), frame.ports.end(),
+                         [](const Fighter& f) { return f.present; })) return;
         if (run.scan.size() >= maxFrames) return fail("Recording exceeds the 360,000 frame scan limit.");
         run.scan.push_back(frame);
         return;

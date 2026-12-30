@@ -68,7 +68,7 @@ QJsonObject encode(const Line& line, const Execution& execution)
             {"conditional",first.conditional}, {"ko",line.ko},
             {"distance",line.distance},{"recovery",int(line.recovery)},{"attempts",line.attempts},
             {"attackerAtRisk",line.attackerAtRisk},
-            {"koFrame",line.koFrame}, {"returned",line.returned}};
+            {"koFrame",line.koFrame}, {"returned",line.returned}, {"won",line.won}};
 }
 
 bool decode(const QJsonObject& json, Line& line, Execution& execution)
@@ -84,6 +84,7 @@ bool decode(const QJsonObject& json, Line& line, Execution& execution)
     line.ko = json["ko"].toBool();
     line.koFrame = json["koFrame"].toInt();
     line.returned = json["returned"].toBool();
+    line.won = json["won"].toBool();
     line.distance = json["distance"].toInt();
     const int recovery = json["recovery"].toInt();
     line.attempts = json["attempts"].toInt();
@@ -136,7 +137,7 @@ bool decode(const QJsonObject& json, Line& line, Execution& execution)
     }
     return json["difficulty"].toInt(-1) == int(execution.level()) && line.hits.front().newMove && (line.ko ?
         line.koFrame >= line.hits.back().frame && line.koFrame <= int(line.inputs.size()) :
-        !line.returned && line.koFrame == 0);
+        !line.returned && !line.won && line.koFrame == 0);
 }
 
 QByteArray debugRecording(const QByteArray& source, const QJsonObject& report, const Line* selection)
