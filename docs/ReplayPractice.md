@@ -88,6 +88,8 @@ When extending a route, the search balances the opponent’s projected launch wi
 
 For grounded follow-ups the finder compares when you can act after a normal fall and after a fast fall. Reaching the platform earlier can still cost time because a heavy landing takes four extra frames. The finder checks the aerial’s current landing lag and any recent Z press. It can also test skipping the cancel when the landing itself can hit.
 
+The finder checks standing and dash grabs against low airborne opponents, including after an earlier throw. For aerials with separated hits, it can try landing between hits for a grounded follow-up or drifting with the opponent to catch the later hit. It also tries delaying a spike until the opponent clears the ledge. For Falcon Dive it checks where the moving grab can connect from the ground and in the air. The opponent must stay vulnerable until the catch. The release can happen later.
+
 Before listing a route, the solver replays both input tracks from the original checkpoint. The preview and practice demo use those same inputs. Results and temporary checkpoints stay in memory and leave the recording unchanged.
 
 For offstage launches the finder can fork from the opponent’s first escape and try different jump timings, drift and recovery specials in the emulator. It never counts a stock lost after that escape as a confirmed KO. A timeout, an interrupted test or an unsupported recovery can leave the outcome open. The tests have their own limited budget and don’t change the demonstration.
@@ -151,6 +153,8 @@ For a full check, run `python3 Tests/Practice/combos.py --us "/path/to/US.z64" -
 To check the side-platform Yoshi ditto with a local copy of the recording, run `python3 Tests/Practice/combos.py --remix "/path/to/Remix.z64" --yoshi-ditto "/path/to/replay.krec"`. This separate check uses game 1, frame 1882. It looks for two controller recordings of **Up tilt → Up air → Up air → Back air → Forward air** that KO and return safely, including one rated Medium or easier. The replay stays local.
 
 For the Yoshi versus Falcon recording, use `python3 Tests/Practice/combos.py --remix "/path/to/Remix.z64" --platform-chase "/path/to/replay.rmgr"`. This tests Fair as the second move around game 1 frame 2298 with zero and 18 frames of reaction. It renders the full set of paths at each delay, including the practice search at 18 frames. In game 2 it checks the falling neutral air variant at frame 668 with multihits set to Short and Off.
+
+For the two local Falcon debug exports, run `python3 Tests/Practice/combos.py --remix "/path/to/Remix.z64" --falcon combo-g1-f4103.krec combo-g1-f4535.krec`. Either file can also be checked alone. The first tests a regrab, a light landing and a last-stock Falcon Dive. The second checks that the default search finds both a three-up-air KO and a KO using both hits of forward air. The test replays the resulting controllers through the graphics plugin.
 
 Run `python3 Tests/Practice/combo_debug.py "/path/to/export.krec"` to read a debug export. Add `--json` to see the complete report. With `--rom "/path/to/game.z64"` and a working OpenGL display, the script plays the recording through the renderer, checks the selected path and runs both searches from the saved position. A different build can produce different results.
 

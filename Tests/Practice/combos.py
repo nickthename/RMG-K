@@ -2,8 +2,8 @@
 
 Pass --us PATH [--remix PATH] after a release build. The conversion pass
 needs a working OpenGL display, e.g. xvfb-run on a headless Linux machine.
-With --remix PATH, use --yoshi-ditto KREC or --platform-chase RMGR for the
-corresponding local side-platform replay instead of the full suite.
+With --remix PATH, use --yoshi-ditto KREC, --platform-chase RMGR or
+--falcon KREC [KREC ...] to check local replays instead of the full suite.
 """
 import argparse
 import base64
@@ -19,6 +19,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "Examples"
 DASH, F_TILT, UP_TILT, UP_SMASH, NAIR, FAIR, BAIR, UAIR, DAIR, F_THROW = 2, 3, 4, 7, 9, 10, 11, 12, 13, 14
+UP_B = 16
 LEFT, RIGHT, IN_PLACE, MISSED = 2, 3, 4, 5
 EASY, MEDIUM, HARD, TAS = range(4)
 UNKNOWN, RECOVERED, FAILED = range(3)
@@ -26,6 +27,23 @@ UNKNOWN, RECOVERED, FAILED = range(3)
 
 def pads(branch):
     return list(struct.iter_unpack("<II", base64.b64decode(branch["inputs"], validate=True)))
+
+
+def check_reversals(branch, inputs):
+    # An analog overshoot across center isn't a full reversal. A
+    # sustained turn without a fresh button press can be one gesture.
+    # An isolated opposite tap must still receive the TAS rating.
+    stick = [struct.unpack("bb", struct.pack("<H", p & 0xffff)) for p, _ in inputs]
+
+    def held(i, j):
+        return sum((a-b)**2 for a, b in zip(stick[i], stick[j])) <= 35**2
+
+    for i in range(1, len(inputs)):
+        if not any(a*b < 0 and min(abs(a), abs(b)) >= 55 for a, b in zip(stick[i-1], stick[i])):
+            continue
+        press = inputs[i][0] & ~inputs[i-1][0] & 0xe0180000
+        if press or i < 2 or i+1 == len(inputs) or not held(i-2, i-1) or not held(i, i+1):
+            assert branch["difficulty"] == TAS, (branch["hits"], i+1)
 
 
 def check_coverage(route, reaction):
@@ -191,12 +209,7 @@ class Check:
                     assert all(1 <= f <= len(inputs) and 1 <= count <= len(inputs)
                                for _, f, count in branch["cues"])
                     assert len(set(cue[0] for cue in branch["cues"])) == len(branch["cues"])
-                    # A full one-frame reversal in either axis should
-                    # never be sold as a human-friendly input. Ignore DI.
-                    stick = [struct.unpack("bb", struct.pack("<H", p & 0xffff)) for p, _ in inputs]
-                    if any(abs(a - b) >= 108 and a * b < 0
-                           for prev, now in zip(stick, stick[1:]) for a, b in zip(prev, now)):
-                        assert branch["difficulty"] == TAS
+                    check_reversals(branch, inputs)
                     assert all(a[1] < b[1] for a, b in zip(hits, hits[1:]))
                     assert sum(h[3] for h in hits) <= 9
                     assert branch["recovery"] in (UNKNOWN, RECOVERED, FAILED)
@@ -396,14 +409,20 @@ def check_center(check):
 
 
 def check_delayed_recovery(check, archive, recording):
-    # Several early finishes here cost a full set of failed recovery
-    # attempts. A later forward tilt looks lethal, but Link has a short
-    # window to reach the platform by delaying up-B.
+    # Keep pressure on the open search. It should find more than
+    # variations of a single starter that Link can't get back from.
     routes = check.search(archive, 1008, first=0, practical=True)
     direct = [r[0] for r in routes if len(r) == 1]
-    assert any(b["recovery"] == FAILED for b in direct)
+    assert len({b["hits"][0][0] for b in direct if b["recovery"] == FAILED}) >= 2
+    assert any(b["recovery"] == RECOVERED for b in direct)
+
+    # A recoverable tilt can fall outside the shortlist when the open
+    # search finds stronger finishes. Ask for that finisher explicitly.
+    # Link only reaches the platform on the last, delayed up-B attempt.
+    routes = check.search(archive, 1008, first=0, finish=F_TILT, practical=True)
+    direct = [r[0] for r in routes if len(r) == 1]
     finish = next(b for b in direct if b["hits"][-1] == [F_TILT, 343, 80, True])
-    assert finish["recovery"] == RECOVERED and finish["distance"] > 2900
+    assert finish["recovery"] == RECOVERED and finish["attempts"] == 9 and finish["distance"] > 2900
 
     # Reproduce the return with ordinary replay inputs. Jump on the first
     # actionable tick, drift left, then up-B and jump back toward center.
@@ -634,6 +653,67 @@ def check_platform_chase(check, archive):
     print("Remix falling Nair, five-hit KO and return passed", flush=True)
 
 
+def check_falcon(check, replay):
+    # The two debug recordings start from the same match but have
+    # different controller tracks after the first handoff.
+    from combo_debug import report
+    data = replay.read_bytes()
+    info = report(data)
+    request = info["request"]
+    record = request["record"]
+    assert info["game"] == 1 and info["frame"] in (4103, 4535)
+    assert request["player"] == 1 and request["opponent"] == 0
+    assert request["first"] == 20 and request["second"] == request["finish"] == 0
+    assert data[268] == 2
+    split = 400 + 11*record
+    assert all(data[i:i+3] == b"\x12\x08\0" for i in range(400, split, 11))
+    archive = check.convert("falcon", data)
+    lines = []
+    for practical in (False, True):
+        routes = check.search(archive, record, player=1, practical=practical)
+        lines.extend(r[0] for r in routes if len(r) == 1)
+
+    def render(name, moves, max_level=HARD, spike=False):
+        candidates = [b for b in lines if b["difficulty"] <= max_level and
+                      [h[0] for h in b["hits"]] == moves and
+                      (b["won"] or (spike and b["recovery"] == FAILED and not b["attackerAtRisk"]))]
+        assert candidates, (info["frame"], moves)
+        branch = min(candidates, key=lambda b: (b["difficulty"], b["koFrame"]))
+        # A new combo can outlast the original clip. Rebuild its suffix,
+        # including the final inputs past the old end marker.
+        modified = bytearray(data[:split])
+        for player, target in pads(branch) + [(0, 0)]*30:
+            modified += b"\x12\x08\0" + struct.pack("<II", target, player)
+        modified += b"\x14\0" + data[264:268]
+        path = check.convert(name, modified)
+        verify_branch(path, record, branch, 1, 0)
+        player = frames(path, 1)
+        victim = dict(fighter_states(path, 0))
+        for _, t, _, _ in branch["hits"]:
+            assert victim[record+t][10] == victim[record][10] + sum(
+                0 < h[1] <= t for h in branch["hits"])
+        assert all(not 0xd6 <= player[i][0] <= 0xdb for i in range(record, record+len(pads(branch))))
+        print(f"Falcon {name} verified, {victim[record+branch['hits'][-1][1]][9]}%", flush=True)
+        return branch, player, victim
+
+    if info["frame"] == 4103:
+        assert frames(archive, 1)[record] == (0xa7, 1, 0)
+        dive, player, _ = render("dive", [F_THROW, UAIR, F_TILT, UAIR, UP_SMASH, UAIR, UAIR, UP_B], TAS)
+        start, finish = (record+h[1] for h in dive["hits"][3:5])
+        # This aerial autocancels. A downward tap right at the floor
+        # used to give a slower heavy landing on precisely the same tick.
+        assert next(player[i][0] for i in range(start, finish) if player[i][0] in (0x1f, 0x20)) == 0x1f
+        grab, _, victim = render("regrab", [F_THROW, FAIR, F_THROW, UAIR, DAIR], spike=True)
+        start, finish = (record+h[1] for h in grab["hits"][1:3])
+        caught = next(i for i in range(start, finish) if victim[i][4] == 0xab)
+        assert victim[caught-1][-1] and victim[caught-1][11] > 1
+    else:
+        assert frames(archive, 0)[record][2] == 51
+        render("juggle", [UP_SMASH, UAIR, UAIR, UAIR, DAIR])
+        fair, _, _ = render("two-kicks", [UP_SMASH, FAIR, FAIR, UAIR, DAIR])
+        assert not fair["hits"][2][3]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "Bin/Release/RMG-K")
@@ -641,8 +721,16 @@ def main():
     parser.add_argument("--remix", type=Path)
     parser.add_argument("--yoshi-ditto", type=Path, metavar="KREC")
     parser.add_argument("--platform-chase", type=Path, metavar="RMGR")
+    parser.add_argument("--falcon", type=Path, nargs="+", metavar="KREC",
+                        help="Falcon debug exports for game 1 at frame 4103 or 4535")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="combo-test-") as directory:
+        if args.falcon:
+            if not args.remix:
+                parser.error("--falcon requires --remix")
+            for replay in args.falcon:
+                check_falcon(Check(args.exe, args.remix, directory), replay)
+            return
         if args.platform_chase:
             if not args.remix:
                 parser.error("--platform-chase requires --remix")
@@ -654,7 +742,7 @@ def main():
             check_yoshi_ditto(Check(args.exe, args.remix, directory), args.yoshi_ditto)
             return
         if not args.us:
-            parser.error("provide --us or use --remix with --yoshi-ditto / --platform-chase")
+            parser.error("provide --us or use --remix with --yoshi-ditto / --platform-chase / --falcon")
         check_us(Check(args.exe, args.us, directory))
         if args.remix:
             check = Check(args.exe, args.remix, directory)

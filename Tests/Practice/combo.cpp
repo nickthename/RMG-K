@@ -423,11 +423,96 @@ static void landingTests()
     assert(landingAttack(10,Dair) && !landingAttack(7,Fair) && !landingAttack(7,Uair));
 }
 
+static void followUpTests()
+{
+    using namespace KailleraExport::Combo;
+    Position s{};
+    s.p.action = 0x0a;
+    s.p.character = 7;
+    s.p.facing = 1;
+    s.body.squat = 4;
+    s.body.jumpMul = 1;
+    s.body.jumpBase = 24;
+    s.body.drift = 31;
+    s.body.accel = .04f;
+    s.body.friction = .2f;
+    s.body.gravity = 3.4f;
+    s.body.fall = 66;
+    s.d.air = true;
+    s.d.action = 0x36;
+    s.d.character = 6;
+    s.d.facing = -1;
+    s.d.x = 340;
+    s.d.y = 280;
+    s.d.stun = 10;
+    s.d.damage = 40;
+    Arena arena;
+    arena.floors = {{-2200,2200,0,0}};
+    arena.left = -5000;
+    arena.right = 5000;
+    auto find = [&](Move goal, int ticks) {
+        return propose(s,std::vector<practice::Fighter>(ticks+1,s.d),goal,Any,8,false,arena);
+    };
+    auto reserved = [](const auto& plans,Move move) {
+        return std::any_of(plans.begin(),plans.end(),[&](const Plan& p){
+            return p.kind != Plan::Ordinary && p.move == move;
+        });
+    };
+    // The catch has to fit in hitstun. The throw release can come later.
+    assert(reserved(find(Any,6),FThrow));
+    assert(!reserved(find(Any,5),FThrow));
+    assert(!reserved(find(UTilt,8),FThrow));
+    s.d.y = 1300;
+    assert(!reserved(find(Any,9),FThrow));
+    assert(startup(7,UpB) == 13 && startup(7,NeutralB) == 42 && startup(7,DownB) == 12);
+    s.d.damage = 110;
+    s.victim.gravity = 3;
+    s.victim.fall = 65;
+    for (bool airborne : {false,true})
+    {
+        s.p.air = airborne;
+        s.p.y = airborne ? 700 : 0;
+        s.d.y = s.p.y + 980;
+        for (int sign : {-1,1})
+        {
+            s.d.x = sign*550;
+            assert(!reserved(find(Any,12),UpB));
+            assert(reserved(find(Any,30),UpB));
+            assert(!reserved(find(Uair,30),UpB));
+        }
+    }
+    // Near either ledge a delayed spike can follow an outward launch.
+    // Disallow the extra approach if the ground extends under the target.
+    s.p.air = false;
+    s.p.y = 0;
+    for (int sign : {-1,1})
+    {
+        s.p.x = 1790*sign;
+        s.p.facing = sign;
+        s.d.x = 2100*sign;
+        s.d.y = 970;
+        std::vector<practice::Fighter> path(29,s.d);
+        for (size_t i = 0; i < path.size(); ++i) {
+            path[i].x += sign*float(i)*8;
+            path[i].y -= float(i)*22;
+        }
+        assert(reserved(propose(s,path,Any,Any,6,false,arena),Dair));
+        auto wide = arena;
+        wide.floors = {{-3000,3000,0,0}};
+        assert(!reserved(propose(s,path,Any,Any,6,false,wide),Dair));
+    }
+    s.d.stun = 1;
+    s.d.y = -700;
+    int depth = -1;
+    assert(projectedDistance(s,arena,&depth) == 700 && depth == 700);
+}
+
 void comboTests()
 {
     difficultyTests();
     excerptTests();
     landingTests();
+    followUpTests();
     using namespace KailleraExport::Combo;
     using practice::Direction;
     using practice::Tech;

@@ -89,6 +89,25 @@ def generate(dist):
     for i in range(0, len(windows), 2):
         print("    " + ", ".join(windows[i:i+2]) + ",")
     print("};")
+    # Falcon Dive is a command grab. Summarize its airborne and
+    # grounded reach independently of stick steering. Only the first
+    # active tick has an extra, extended grab box.
+    poses = json.loads((dist / "geometry" / "Falcon.json").read_text())["studio"]
+    dive = next(m for m in moves["Falcon"] if m["name"] == "Up B")
+    active = [i for i, frame in enumerate(poses["dive"]) if frame[1]]
+    assert active == list(range(active[0], active[-1]+1))
+    stats = [dive[k] for k in ("damage", "angle", "bkb", "kbs", "fkb")]
+    print("// Falcon Dive launch and grab centers without stick drift (air, ground).")
+    print("constexpr Window dive = " + row([active[0], active[-1], 0, 0, 0, 0, *stats]) + ";")
+    print("constexpr int diveReach[][4] = {")
+    for i in active:
+        reach = []
+        for motion in ("dive", "diveGround"):
+            frames = poses[motion]
+            box = frames[i][1][0]
+            reach.extend(round((frames[i][5+j]-frames[0][5+j]+box[1+j])/10) for j in (0, 1))
+        print("    " + row(reach) + ",")
+    print("};")
 
 
 if __name__ == "__main__":

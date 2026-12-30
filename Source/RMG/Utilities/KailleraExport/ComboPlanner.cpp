@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <tuple>
 
@@ -19,6 +20,7 @@ struct Window
     int damage, angle, base, scaling, fixed;
 };
 #include "ComboProfiles.inc"
+static_assert(std::size(diveReach) == dive.last-dive.first+1);
 
 const Profile& profile(int character, Move m)
 {
@@ -87,18 +89,24 @@ int stageDistance(const Arena& stage, float x, float y)
     return -int(std::min({65535.f,x-left,right-x}));
 }
 
-int projectedDistance(const Position& s, const Arena& stage)
+int projectedDistance(const Position& s, const Arena& stage, int* depth)
 {
     const auto& d = s.d;
-    if (!d.air || !stunned(d.action) || d.stun <= 1)
-        return stageDistance(stage,d.x,d.y);
-    const auto v = travel(s.victim.launchX,s.victim.launchY,d.vy,d.stun,s.victim);
-    float x = d.x+v.dx, y = d.y+v.dy;
+    if (depth) *depth = 0;
+    if (!d.air) return stageDistance(stage,d.x,d.y);
+    const auto v = stunned(d.action) && d.stun > 1 ?
+        travel(s.victim.launchX,s.victim.launchY,d.vy,d.stun,s.victim) : Launch{};
+    const float x = d.x+v.dx;
+    float y = d.y+v.dy, lowest = 1e9f;
     // Don't prioritize a projected spike through the ground. Only
     // verification determines the real end of hitstun and collisions.
     for (const auto& floor : stage.floors)
+    {
+        lowest = std::min(lowest,floor.height(std::clamp(x,floor.left,floor.right)));
         if (x >= floor.left && x <= floor.right && d.y+v.peak >= floor.height(x))
             y = std::max(y,floor.height(x));
+    }
+    if (depth && !stage.floors.empty()) *depth = int(std::clamp(lowest-y,0.f,65535.f));
     return stageDistance(stage,x,y);
 }
 
@@ -115,9 +123,9 @@ int startup(int character, Move m)
 {
     if ((m >= Jab && m <= Dair) || isThrow(m))
         return windows[profile(character,m).offset].first;
-    if (m == NeutralB) return 16;
-    if (m == DownB) return 3;
-    if (m == UpB && character == 7) return 13;
+    if (m == NeutralB) return character == 7 ? 42 : 16;
+    if (m == DownB) return character == 7 ? 12 : 3;
+    if (m == UpB && character == 7) return dive.first;
     return 4;
 }
 
@@ -327,6 +335,11 @@ struct Planner
     struct Effect { float stun; Launch travel; };
     std::array<Effect,std::size(windows)> effects{};
     std::vector<Trial> pool;
+    std::array<std::optional<Trial>,2> catches;
+    std::array<std::optional<Trial>,2> landEarly;
+    std::optional<Trial> followHit;
+    std::optional<Trial> lateGround;
+    std::array<std::optional<Trial>,2> rise;
     float left = 32767, right = -32768;
     int projected = 0;
 
@@ -355,21 +368,21 @@ struct Planner
                 });
             goals[i] = {d.x+d.facing*x,d.y+(miss(d.action) ? 95 : y),d.air,off};
         }
+        for (const auto& attack : profiles[s.p.character < 12 ? s.p.character : 0])
+            for (int i = attack.offset; i < attack.offset+attack.count; ++i)
+                effects[i] = effectOf(windows[i]);
+    }
+
+    Effect effectOf(const Window& b) const
+    {
         static constexpr float weights[] = {1,1,.83f,.92f,1,.96f,.93f,.96f,1.19f,1.16f,1.3f,1.1f};
         const float weight = s.d.character < 12 ? weights[s.d.character] : 1;
-        for (const auto& attack : profiles[s.p.character < 12 ? s.p.character : 0])
-        {
-            for (int i = attack.offset; i < attack.offset+attack.count; ++i)
-            {
-                const auto& b = windows[i];
-                const float base = (.1f+.05f*(b.fixed ? b.fixed : b.damage)) *
-                                   (b.fixed ? 10 : s.d.damage+b.damage);
-                const float kb = (base*weight*1.4f+18)*b.scaling*.01f+b.base;
-                const float angle = (b.angle == 361 ? 43 : b.angle)*.017453293f;
-                const float stun = kb/1.875f;
-                effects[i] = {stun,travel(kb*std::cos(angle),kb*std::sin(angle),0,int(stun),s.victim)};
-            }
-        }
+        const float base = (.1f+.05f*(b.fixed ? b.fixed : b.damage)) *
+                           (b.fixed ? 10 : s.d.damage+b.damage);
+        const float kb = (base*weight*1.4f+18)*b.scaling*.01f+b.base;
+        const float angle = (b.angle == 361 ? 43 : b.angle)*.017453293f;
+        const float stun = kb/1.875f;
+        return {stun,travel(kb*std::cos(angle),kb*std::sin(angle),0,int(stun),s.victim)};
     }
 
     bool crosses(float x, float before, float y) const
@@ -429,6 +442,8 @@ struct Planner
     void grounded();
     void flight(const Arc&);
     void aerials();
+    std::optional<Trial> lateSpike(bool practical);
+    std::optional<Trial> falconDive();
     Plan make(const Trial&) const;
     std::vector<Plan> select(int count, bool practical);
 };
@@ -451,6 +466,7 @@ void Planner::grounded()
             int look = m == FSmash && dir != face && !input ? dir : face;
             const int start = startup(s.p.character,m);
             if (t+start > last && required == Any && s.p.character < 12) continue;
+            if (!input && t > 5 && !chase && t%4 && t+start != last) continue;
             ++projected;
             const Arc arc{Ground,run,input};
             const int family = !run ? 0 : dash ? 1 : t == run ? 2 : 3;
@@ -473,10 +489,23 @@ void Planner::grounded()
                 for (int j = b.first; j <= b.last && t+j <= last; ++j)
                 {
                     const auto& d = goals[t+j];
-                    if (isThrow(m) && d.air && required == Any) continue;
-                    const float dx = (d.x-at.x-look*b.x)/(b.rx+165.f);
+                    // A grounded grab can catch an airborne hurtbox.
+                    // Include the dash slide when there is no grounded
+                    // opponent in the way to stop or push along with us.
+                    float x = at.x;
+                    if (isThrow(m) && d.air)
+                    {
+                        float vx = at.vx;
+                        for (int f = 0; f < j; ++f)
+                        {
+                            vx = drag(vx,4*s.body.traction);
+                            x += vx;
+                        }
+                    }
+                    const float dx = (d.x-x-look*b.x)/(b.rx+165.f);
                     const float dy = (d.y-at.y-b.y)/(b.ry+145.f);
                     float cost = dx*dx+dy*dy;
+                    if (isThrow(m) && d.air && cost > 2.25f && required == Any) continue;
                     if (cost > 3.2f && t && required == Any) continue;
                     cost += value(m,b,t+j,attack.duration-j,at.x);
                     if (cost < best)
@@ -487,6 +516,22 @@ void Planner::grounded()
                     }
                 }
             }
+            if (required == Any && isThrow(m) && contact && goals[contact].air && !opening && !chase)
+            {
+                // A falling target is often only low enough on the
+                // last tick of stun. Keep a catch even when the
+                // overlapping aerials are much closer to its center.
+                auto& caught = catches[dash];
+                if (!caught || best < caught->cost)
+                    caught = Trial{m,arc,t+1,look,0,contact,best,family};
+                continue;
+            }
+            // Landing sooner gives us the option of waiting for the
+            // opponent to fall into the low part of a grounded attack.
+            if (!input && t >= 3 && !opening && !chase && t+start == last && contact &&
+                s.d.air && goals.front().y-goals[last].y > 300 && best < 1 &&
+                (!lateGround || best < lateGround->cost))
+                lateGround = Trial{m,arc,t+1,look,0,contact,best,family,launch};
             if (!t && !running && required != Any) best = -5;
             else if (!t) best -= .26f;
             else if (!input && !chase) best += .18f;
@@ -503,7 +548,6 @@ void Planner::grounded()
         {
             if (t) physics.ground(p,t,input);
             if (!t && input) continue;
-            if (!input && t > 5 && !chase && t%4) continue;
             attempt(t,t,input,p);
             if (t > 0 && t+2 < last && std::abs(input) == 80)
             {
@@ -605,7 +649,47 @@ void Planner::flight(const Arc& a)
                     const float dist = dx*dx+dy*dy;
                     if (dist > 2.25f) continue;
                     const int lag = std::min(attack.duration-j,land-t+(a.fast ? 7 : 3));
+                    // Landing between distinct hits of an aerial can
+                    // turn the weak first hit into a grounded link.
+                    // A later, stronger hit tends to dominate both
+                    // the ordinary score and the deduplication key.
+                    if (!opening && !chase && !k && !a.jump && !a.fast && j == first &&
+                        attack.count > 1 && windows[attack.offset+1].first > b.last+1 &&
+                        land > t && land-at+1 < windows[attack.offset+1].first &&
+                        effects[attack.offset].stun >= lag+startup(s.p.character,FThrow))
+                    {
+                        auto& bestLink = landEarly[post != 0];
+                        const float cost = dist + .28f*lag;
+                        if (!bestLink || cost < bestLink->cost)
+                            bestLink = Trial{m,a,at,face,post,t,cost,family};
+                    }
                     float cost = dist + value(m,b,t,lag,p.x) + penalty;
+                    // The target forecast ends on the first hit. For a
+                    // delayed second swing, also follow the new launch
+                    // instead of continuing the approach through them.
+                    // Check both contacts in the emulator.
+                    if (!k && !opening && !chase && !a.jump && !a.run && limit != 1 &&
+                        d.air && attack.count > 1 && post)
+                    {
+                        const auto& next = windows[attack.offset+1];
+                        const int toward = direction(d.x-p.x-dv*j);
+                        if (next.first > b.last+1 && next.damage > b.damage &&
+                            land >= at+next.first-1 && post*toward < 0 &&
+                            effects[attack.offset].stun > next.first-j &&
+                            (!followHit || cost < followHit->cost))
+                            followHit = Trial{m,a,at,face,80*toward,t,cost,family};
+                    }
+                    // Keep a simple rising launcher under a high target.
+                    // Stopping horizontal drift at takeoff can leave
+                    // another vertical follow-up in reach.
+                    if (!opening && !chase && s.d.air && s.d.y-s.p.y > 1000 &&
+                        b.angle >= 65 && b.angle <= 115 && !post && p.vy > 0 &&
+                        (a.hop == Full || a.jump) && !cancel && cost < 0)
+                    {
+                        auto& setup = rise[a.jump != 0];
+                        if (!setup || cost < setup->cost)
+                            setup = Trial{m,a,at,face,post,t,cost,family,pressure(b,t,p.x)};
+                    }
                     // Prefer a hit a tick *before* crossing the floor.
                     // A touching landing frame can cancel the attack.
                     if (t == land) cost += .42f;
@@ -683,6 +767,113 @@ void Planner::aerials()
             }
         }
     }
+}
+
+// When the target is drifting over the ledge, meeting them as early
+// as possible can send them into the floor or leave an easy recovery.
+// Try jumping straight up and starting outward drift after the attack.
+// Aim for the near side of the last reachable offstage position.
+std::optional<Trial> Planner::lateSpike(bool practical)
+{
+    if (opening || chase || s.p.air || !matches(required,Dair) || goals[0].off ||
+        !goals[last].off || s.d.y <= s.p.y) return {};
+    const auto& move = profile(s.p.character,Dair);
+    const auto& box = windows[move.offset];
+    if (box.angle >= 0 || last < physics.knee+box.first) return {};
+    std::optional<Trial> best;
+    for (auto hop : {Short,Full})
+    {
+        const Arc arc{hop};
+        const int lift = physics.knee+1;
+        Point p{s.p.x,s.p.y,0,0};
+        for (int t = lift; t <= last; ++t)
+        {
+            const float before = p.y;
+            physics.air(p,arc,lift,t,s.p.facing);
+            if (crosses(p.x,before,p.y)) break;
+            const auto& goal = goals[t];
+            if (!goal.off || std::abs(goal.y-p.y-box.y) > box.ry+150) continue;
+            ++projected;
+            float vx = 0, x = p.x;
+            for (int j = 1; j <= box.last && t-j+1 >= lift; ++j)
+            {
+                if (j > (practical ? 3 : 1)) vx = physics.steer(vx,dir*80);
+                x += vx;
+                if (j < box.first) continue;
+                const float gap = dir*(goal.x-x-s.p.facing*box.x);
+                if (gap < 0 || gap > box.rx+115) continue;
+                const float cost = last-t + std::abs(goal.y-p.y-box.y)/(box.ry+150.f);
+                // If a lingering hit covers the same contact, leave a
+                // poll before stun ends and avoid jumping on the very
+                // first actionable poll. Verify both in the emulator.
+                auto setup = arc;
+                int at = t-j+1;
+                if (practical && j < box.last && at > lift)
+                {
+                    --at;
+                    if (at > lift) setup.run = 1;
+                }
+                if (!best || cost < best->cost)
+                    best = Trial{Dair,setup,at,s.p.facing,dir*80,t,cost,0,pressure(box,t,x)};
+                break;
+            }
+        }
+    }
+    return best;
+}
+
+// Falcon Dive can grab long after startup. Test the moving grab volume
+// against the same defender forecast used for normals. Stun only has
+// to cover the catch. The throw animation keeps the victim captured.
+std::optional<Trial> Planner::falconDive()
+{
+    if (s.p.character != 7 || !matches(required,UpB) || last < dive.first) return {};
+    const auto v = effectOf(dive).travel;
+    std::optional<Trial> best;
+    const bool air = s.p.air;
+    for (int steer : {dir*80,0,-dir*80})
+    {
+        const int face = steer ? direction(steer) : s.p.facing;
+        const Arc arc{air ? Air : Ground,0,0,0,steer};
+        Point at{s.p.x,s.p.y,s.body.vx,s.p.vy};
+        for (int delay = 0; delay <= std::min(18,last-dive.first); ++delay)
+        {
+            if (delay)
+            {
+                const float before = at.y;
+                if (air) physics.air(at,arc,0,delay,s.p.facing);
+                else physics.ground(at,delay,0);
+                if (air && crosses(at.x,before,at.y)) break;
+            }
+            if (delay > 3 && delay%3) continue;
+            ++projected;
+            // The move resets momentum. Stick drift accumulates on
+            // top of the animation, with a turn on the first grab tick.
+            float x = at.x, vx = 0;
+            for (int age = 1; age <= std::min(dive.last,last-delay); ++age)
+            {
+                const float cap = .8f*physics.speed;
+                if (age > 1) vx = drag(std::clamp(vx+1.1f*physics.accel*steer,-cap,cap),physics.friction);
+                x += vx;
+                if (age < dive.first) continue;
+                const auto& box = diveReach[age-dive.first];
+                const auto& d = goals[delay+age];
+                const float dx = (d.x-x)*face-box[air ? 0 : 2];
+                const float dy = d.y-at.y-box[air ? 1 : 3];
+                float miss = dx*dx/(265*265) + dy*dy/(245*245);
+                if (age == dive.first && !d.air)
+                    miss = std::min(miss,((dx-231)*(dx-231)+dy*dy)/(305*305));
+                if (miss > 1.8f) continue;
+                const float end = d.x+face*v.dx;
+                const bool lethal = end < arena.left || end > arena.right || d.y+v.peak > arena.top;
+                const float out = left >= right ? 0 : std::max({0.f,end-right,left-end});
+                const float cost = miss+.045f*delay+.005f*age-(lethal ? 2 : std::min(1.f,out/6000));
+                if (!best || cost < best->cost)
+                    best = Trial{UpB,arc,delay+1,face,steer,delay+age,cost,0,lethal ? 20000.f : out};
+            }
+        }
+    }
+    return best;
 }
 
 Plan Planner::make(const Trial& t) const
@@ -903,6 +1094,18 @@ std::vector<Plan> Planner::select(int count, bool practical)
         }
     }
     if (required != Any) for (auto& plan : falling) append(std::move(plan));
+    const auto ordinary = out.size();
+    if (auto spike = lateSpike(practical)) append(make(*spike));
+    if (auto special = falconDive(); special &&
+        (special->pressure > 0 || required == UpB || finish == UpB)) append(make(*special));
+    if (lateGround) append(make(*lateGround));
+    for (const auto& t : rise) if (t) append(make(*t));
+    const auto links = out.size();
+    for (const auto& t : catches) if (t) append(make(*t));
+    for (const auto& t : landEarly) if (t) append(make(*t));
+    if (followHit) append(make(*followHit));
+    for (auto i = ordinary; i < out.size(); ++i)
+        out[i].kind = i < links ? Plan::Variation : Plan::Link;
 
     // In the second search, favor contact away from the end of stun
     // and simple approaches before similar arcs get deduplicated. The
@@ -987,6 +1190,8 @@ std::vector<Plan> Planner::select(int count, bool practical)
             for (Move move : {UpB,DownB,NeutralB})
             {
                 if (!matches(required,move)) continue;
+                if (s.p.character == 7 && required == Any && finish != move &&
+                    (delay+startup(s.p.character,move) > last || (move == UpB && delay))) continue;
                 for (int x : {dir*80,0,-dir*80})
                     append(make({move,{s.p.air ? Air : Ground,0,0,0,x},delay+1,
                                  s.p.facing,x,0,0,0}));
@@ -1031,7 +1236,8 @@ std::vector<Plan> propose(const Position& s, const std::vector<practice::Fighter
     Planner planner(s,target,required,finish,opening,arena,limit);
     planner.grounded();
     planner.aerials();
+    auto plans = planner.select(count,practical);
     if (projected) *projected += planner.projected;
-    return planner.select(count,practical);
+    return plans;
 }
 }
