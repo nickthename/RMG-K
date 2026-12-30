@@ -258,7 +258,7 @@ struct Search
     Nodes landings;
     Node fallback, origin;
     int stopAt = 0;
-    int practiceFrames = 0, aerialFrames = 0, releaseFrames = 0;
+    int practiceFrames = 0, aerialFrames = 0, releaseFrames = 0, turnFrames = 0;
     struct Example
     {
         Line line;
@@ -876,7 +876,7 @@ struct Search
         }
         if (!improves(key,rating.level(),line.score(),line.returned ? last : 0)) return;
         bestPosition = std::max(n.value(),bestPosition);
-        widenRelease(line,rating);
+        relaxStick(line,rating);
         send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
         if (!practical && n.moves() > 1)
         {
@@ -1129,21 +1129,24 @@ struct Search
         return line.placement() >= model.placement() - 50;
     }
 
-    // Give early releases and delayed returns their own small budget.
-    // This also runs on tech punishments, after the shared inputs. A
-    // failed experiment leaves both the rating and the demo untouched.
-    void widenRelease(Line& model, Execution& original)
+    // Keep difficult turns from consuming every attempt at simplifying
+    // ordinary holds. The same proposals apply on the ground and in
+    // the air, and after a tech decision. Never change a shared prefix.
+    void relaxStick(Line& model, Execution& original)
     {
+        const bool turn = original.times(Execution::Reversal) || original.times(Execution::Whip) ||
+                          original.times(Execution::Turn);
+        auto& used = turn ? turnFrames : releaseFrames;
         constexpr int budget = 5000;
-        if (releaseFrames >= budget || original.level() == Difficulty::TAS) return;
+        if (used >= budget) return;
         const int lockedUntil = model.chases.empty() ? 0 : model.lastLanding()+opt.reaction;
-        for (const auto& pads : neutralAirReleases(model,lockedUntil))
+        for (const auto& pads : stickAlternatives(model,lockedUntil))
         {
             const int start = game.frames, before = spent(), recovery = recoveryFrames;
             Line line;
             Execution rating;
             const bool valid = replayInputs(model,model.hits.back().frame,pads,line,rating,Cancel::Original);
-            releaseFrames += game.frames-start;
+            used += game.frames-start;
             recoveryFrames = recovery;
             checkFrames += spent()-before;
             if (valid && rating.effort() <= original.effort() && rating.level() <= original.level() &&
@@ -1153,7 +1156,7 @@ struct Search
                 original = rating;
                 return;
             }
-            if (releaseFrames >= budget) break;
+            if (used >= budget) break;
         }
     }
 
@@ -1169,7 +1172,7 @@ struct Search
         progress();
         if (valid && rating.level() < example.best)
         {
-            widenRelease(line,rating);
+            relaxStick(line,rating);
             send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
             example.best = rating.level();
         }
@@ -1743,8 +1746,8 @@ void Search::settle(Answer& answer)
     }
     if (practical && !answer.results.empty())
     {
-        if (!answer.best.hits.empty()) widenRelease(answer.best,answer.rating);
-        if (!answer.safe.hits.empty()) widenRelease(answer.safe,answer.safeRating);
+        if (!answer.best.hits.empty()) relaxStick(answer.best,answer.rating);
+        if (!answer.safe.hits.empty()) relaxStick(answer.safe,answer.safeRating);
     }
     answer.results.clear();
 }

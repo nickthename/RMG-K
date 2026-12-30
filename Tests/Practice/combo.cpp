@@ -124,7 +124,18 @@ static void difficultyTests()
         assert(aerialAlternatives(air).empty()); // no changes to ground attacks
     }
 
-    // Same-side Nair: the first candidate lets go for two frames,
+    // Full crossings differ from passing through center or rounding
+    // a corner. A release overshoot isn't another full deflection.
+    assert(!rate({stick(83,1),stick(-30,0)|C}).times(E::Reversal));
+    assert(!rate({stick(-52,61),stick(59,81)|A}).times(E::Reversal));
+    assert(rate({stick(-60,0),stick(60,0)}).times(E::Reversal));
+    assert(rate({stick(0,105),0,stick(0,105)}).times(E::Whip) == 0);
+    assert(rate({left|A,left|A,right|A,right|A}).level() == Difficulty::Hard);
+    assert(rate({left,left,right|A,right}).level() == Difficulty::TAS);
+    assert(rate({left,left,right,left,left}).level() == Difficulty::TAS);
+    assert(rate({left,left,stick(26,39),right,right}).level() == Difficulty::Hard);
+
+    // The first centered candidate lets go for two frames,
     // presses A, then waits six more. Keep jumps and landing cancels.
     for (auto dir : {-1,1})
     {
@@ -135,7 +146,7 @@ static void difficultyTests()
         air.inputs[9].player = A;
         air.inputs[14].player |= Z;
         air.hits = {{Fair,0,0,true},{Nair,14,13,true}};
-        const auto tries = neutralAirReleases(air,0);
+        const auto tries = stickAlternatives(air,0);
         assert(tries.size() == 5);
         const auto& first = tries.front();
         assert(first[6] == drift && first[7] == C && !first[8] && first[9] == A);
@@ -145,22 +156,37 @@ static void difficultyTests()
         assert(tries[2][7] == (C|drift) && !tries[2][8] && tries[2][13] == drift);
         assert(tries[3][8] == drift && tries[4][11] == drift);
         // A later chase response cannot alter the shared controller.
-        const auto later = neutralAirReleases(air,8);
+        const auto later = stickAlternatives(air,8);
         assert(!later.empty() && later[0][7] == (C|drift));
-        assert(neutralAirReleases(air,10).empty());
-        air.inputs[10].player = stick(-80*dir,0);
-        assert(neutralAirReleases(air,0).empty());
-        air.inputs[10].player = down;
-        assert(neutralAirReleases(air,0).empty());
+        assert(stickAlternatives(air,10).empty());
+        air.inputs[10].player = B|stick(-80*dir,0);
+        // A required second command must survive any attempted edit.
+        for (const auto& option : stickAlternatives(air,0))
+            assert(option[10] == air.inputs[10].player);
         air.inputs[10].player = drift;
         air.inputs[15].player = A|up;
-        const auto guarded = neutralAirReleases(air,0);
+        const auto guarded = stickAlternatives(air,0);
         assert(!guarded.empty() && guarded.front()[15] == (A|up) && guarded.front()[16] == drift);
         for (int i = 0; i < int(first.size()); ++i) air.inputs[i].player = first[i];
-        assert(neutralAirReleases(air,0).empty());
+        assert(stickAlternatives(air,0).empty());
         air.hits.back().move = Jab;
         air.inputs[8].player = air.inputs[10].player = drift;
-        assert(neutralAirReleases(air,0).empty());
+        assert(!stickAlternatives(air,0).empty()); // also applies to grounded commands
+    }
+
+    // Unnecessary braking can happen on either axis without any
+    // attack or jump. Buttons at either end are anchors.
+    for (const auto& [hold,brake] : {std::pair{right,left}, {down,up}})
+    {
+        Line correction;
+        correction.inputs = {{hold,0},{hold,0},{brake,0},{brake,0},{hold,0},{hold|B,0}};
+        auto options = stickAlternatives(correction,0);
+        assert(!options.empty() && options[0][2] == hold && options[0][3] == hold);
+        for (const auto& pads : options) assert(pads[5] == (hold|B));
+        correction.inputs[2].player |= A;
+        for (const auto& pads : stickAlternatives(correction,0)) assert(pads[2] == (brake|A));
+        for (const auto& pads : stickAlternatives(correction,3))
+            for (int k=0;k<3;++k) assert(pads[k] == correction.inputs[k].player);
     }
 
     // Actual jump expenditure into an aerial, not the presence of a

@@ -72,9 +72,9 @@ std::vector<uint32_t> practiceInputs(const Line& line, int coast, int earlier);
 // Try coasting instead of countersteering and attacking on the way
 // down instead of spending another jump just before an aerial.
 std::vector<std::vector<uint32_t>> aerialAlternatives(const Line& line);
-// Widen short releases around neutral air. The caller retries the
-// candidates in the emulator, preserving all earlier chase decisions.
-std::vector<std::vector<uint32_t>> neutralAirReleases(const Line& line, int shared);
+// Simplify short excursions, releases and direction changes across any
+// moves. Commands and all earlier tech decisions keep their timing.
+std::vector<std::vector<uint32_t>> stickAlternatives(const Line& line, int shared);
 // Keep the shared reaction window fixed while making room to turn
 // the stick before an aerial that starts during a tech chase.
 std::vector<std::vector<uint32_t>> coastIntoAttack(const std::vector<uint32_t>& lead);

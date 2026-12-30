@@ -157,55 +157,112 @@ std::vector<std::vector<uint32_t>> aerialAlternatives(const Line& line)
     return options;
 }
 
-std::vector<std::vector<uint32_t>> neutralAirReleases(const Line& line, int shared)
+std::vector<std::vector<uint32_t>> stickAlternatives(const Line& line, int shared)
 {
-    std::vector<int> presses;
-    auto pad = [&](int i) { return line.inputs[i].player; };
-    const int length = int(line.inputs.size());
-    for (const auto& hit : line.hits)
+    using Track = std::vector<uint32_t>;
+    std::vector<Track> options;
+    Track base;
+    for (const auto& input : line.inputs) base.push_back(input.player);
+    const int length = int(base.size());
+    const int end = line.hits.empty() ? length : std::min(length,line.hits.back().frame);
+    if (shared < 0 || shared >= end) return options;
+    auto propose = [&](Track& pads) {
+        if (!std::equal(pads.begin(),pads.begin()+end,base.begin()) &&
+            std::find(options.begin(),options.end(),pads) == options.end())
+            options.push_back(pads);
+    };
+    const auto buttons = A|B|R|C|Z;
+    auto press = [&](int i) { return base[i] & ~(i ? base[i-1] : 0u) & buttons; };
+    auto set = [](uint32_t& pad,uint32_t direction) {
+        pad = (pad & 0xffff0000u) | (direction & 0xffffu);
+    };
+
+    // A brief excursion with no new command often only corrects speed.
+    // Try a steady hold or coast. Work on the trajectory, irrespective
+    // of the fighter, the move, or which axis was used to brake.
+    Track steady = base, coast = base;
+    for (int i = shared+1; i < end; ++i)
     {
-        if (!hit.newMove || hit.move != Nair || hit.frame <= shared || hit.frame > length) continue;
-        int at = hit.frame-1;
-        while (at >= shared && !(pad(at) & A)) --at;
-        if (at < shared || (pad(at) & 0xffff)) continue;
-        // A quick dip to center during sustained drift, not a new
-        // direction, a fast fall or a neutral takeoff.
-        int left = at-1, right = at+1;
-        while (left >= shared && !(pad(left) & 0xffff)) --left;
-        while (right < length && !(pad(right) & 0xffff)) ++right;
-        if (left < shared || right == length || right-left-1 >= 8 ||
-            y(pad(left)) || y(pad(right)) || std::abs(x(pad(left))) < 55 ||
-            std::abs(x(pad(right))) < 55 || x(pad(left))*x(pad(right)) < 0) continue;
-        presses.push_back(at);
+        if (travel(base[i-1],base[i]) < 68*68 || press(i)) continue;
+        int j = i+1;
+        while (j < end && j-i <= 4 && !press(j) && !travel(base[i],base[j])) ++j;
+        if (j >= end || j-i > 4 || travel(base[i-1],base[j]) > 32*32) continue;
+        for (int at = i; at < j; ++at)
+        {
+            set(steady[at],base[i-1]);
+            set(coast[at],0);
+        }
+        i = j-1;
     }
-    std::vector<std::vector<uint32_t>> options;
-    if (presses.empty()) return options;
-    // Recorded Nairs generally stay near center longer after A than
-    // before. Try that rhythm first. A tighter link can need an earlier
-    // return to drift or full drift right up to the button press.
-    for (const auto& [before,after] : {std::pair{2,6}, {1,8}, {1,3}, {0,4}, {3,1}})
+    // A command at center between strong deflections can be easier
+    // with time to let go and to resume steering. Do not erase a
+    // different turn, or a second attack that needs its own direction.
+    std::vector<int> centered;
+    for (int i = shared+1; i < end; ++i)
     {
-        std::vector<uint32_t> pads;
-        for (const auto& input : line.inputs) pads.push_back(input.player);
-        bool changed = false;
-        for (int press : presses)
-            for (int step : {-1,1})
-            {
-                const int span = step < 0 ? before : after;
-                int direction = 0;
-                for (int gap = 1; gap <= span; ++gap)
+        if (!press(i) || (base[i] & 0xffff)) continue;
+        int left = i-1, right = i+1;
+        while (left >= shared && !(base[left] & 0xffff)) --left;
+        while (right < length && !(base[right] & 0xffff)) ++right;
+        if (left < shared || right == length || right-left-1 >= 8 ||
+            travel(0,base[left]) < 55*55 || travel(0,base[right]) < 55*55 ||
+            travel(base[left],base[right]) > 45*45) continue;
+        centered.push_back(i);
+    }
+    if (!centered.empty())
+    {
+        for (const auto& [before,after] : {std::pair{2,6}, {1,8}, {1,3}, {0,4}, {3,1}})
+        {
+            Track pads = base;
+            for (int i : centered)
+                for (int step : {-1,1})
                 {
-                    const int at = press + gap*step;
-                    if (at < shared || at >= length || (pads[at] & (A|B|R)) || y(pads[at])) break;
-                    if (!x(pads[at])) continue;
-                    if (x(pads[at])*direction < 0) break;
-                    direction = x(pads[at]);
-                    pads[at] &= ~0xff00u;
-                    changed = true;
+                    uint32_t direction = 0;
+                    for (int k = 1; k <= (step < 0 ? before : after); ++k)
+                    {
+                        const int at = i+k*step;
+                        if (at < shared || at >= length || (base[at] & (A|B|R))) break;
+                        if (!(base[at] & 0xffff)) continue;
+                        if (direction && travel(base[at],direction) > 45*45) break;
+                        direction = base[at];
+                        set(pads[at],0);
+                    }
                 }
+            // First try both edits. If holding through a correction
+            // loses a hit, still try widening the command by itself.
+            // A cosmetic correction must not use up the first valid
+            // replay while leaving a one-frame re-grip in place.
+            auto combined = steady;
+            for (int i = shared; i < length; ++i)
+                if (pads[i] != base[i]) combined[i] = pads[i];
+            propose(combined);
+            propose(pads);
+        }
+    }
+    propose(steady);
+    propose(coast);
+
+    // Split a large turn on either side of the original change.
+    // Give priority to whichever side contains an actual command.
+    // The replay check decides whether lost acceleration matters.
+    for (bool early : {true,false})
+    {
+        Track pads = base;
+        for (int i = shared+1; i < end; ++i)
+        {
+            if (travel(base[i-1],base[i]) <= 90*90) continue;
+            const int span = opposed(base[i-1],base[i]) ? 4 : 2;
+            int left = i-1, right = i;
+            for (int k = 0; k < span; ++k)
+            {
+                const bool canLeft = left >= shared && !press(left) && !travel(base[left],base[i-1]);
+                const bool canRight = right < end && !press(right) && !travel(base[right],base[i]);
+                if (!canLeft && !canRight) break;
+                if (canLeft && (early || !canRight)) set(pads[left--],0);
+                else set(pads[right++],0);
             }
-        if (changed && std::find(options.begin(),options.end(),pads) == options.end())
-            options.push_back(std::move(pads));
+        }
+        propose(pads);
     }
     return options;
 }
@@ -295,9 +352,28 @@ Execution controls(const Line& line, Execution cost)
         // full sweeps in quick succession are hard even with enough
         // time for the stick to pass through center on each sweep.
         const int elapsed = frame-lastDirection;
-        const bool cross = elapsed <= 4 && opposed(direction,pad);
-        if (opposed(prev,pad)) cost.note(E::Reversal,frame);
-        else if (travel(prev,pad) >= 98*98 || (cross && elapsed == 2))
+        // A fast release can overshoot center. Crossing zero on
+        // either axis is common when moving along the rim too. Only
+        // count a reversal between two committed positions on that
+        // axis. A large movement from rest is a tap, not a turn.
+        auto across = [](int a,int b) {
+            return (a <= -55 && b >= 55) || (a >= 55 && b <= -55);
+        };
+        auto reverses = [&](uint32_t a) {
+            return across(x(a),x(pad)) || across(y(a),y(pad));
+        };
+        const bool cross = elapsed <= 4 && reverses(direction);
+        const bool turn = travel(0,prev) >= 55*55 && travel(0,pad) >= 55*55 && travel(prev,pad) >= 98*98;
+        // Players occasionally cross in one poll while a button stays
+        // down. That is one continuous gesture when both directions
+        // are held. A new command on the crossing or an immediate
+        // correction requires the thumb and button to line up exactly.
+        const bool reversal = reverses(prev);
+        const bool heldTurn = reversal && frame > 2 && frame < int(line.inputs.size()) &&
+            !(pad & ~prev & (A|B|C|R|Z)) && travel(prior,prev) <= 35*35 &&
+            travel(pad,line.inputs[frame].player) <= 35*35;
+        if (reversal && !heldTurn) cost.note(E::Reversal,frame);
+        else if (turn || (cross && elapsed == 2))
         {
             if (frame-lastTurn <= 2) cost.note(E::Whip,frame);
             // One neutral sample between two fast sweeps must cost
