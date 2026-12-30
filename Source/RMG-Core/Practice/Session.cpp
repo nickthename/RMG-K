@@ -629,7 +629,14 @@ void boundary(const uint32_t* words, size_t bytes)
     }
     updateMusic(words, bytes);
     if (run.elapsed >= 0 && !run.nativeMeter)
-        run.meter.update(run.live.ports[d.opponent].hits);
+    {
+        // Remix clears the VS counter for the SCORE +/-1 sprites. The
+        // game can keep reporting the last streak through the KO.
+        const auto& target = run.live.ports[d.opponent];
+        if (target.action <= 9 || run.live.ports[d.player].action <= 9)
+            run.meter = {};
+        else run.meter.update(target.hits);
+    }
     if (d.lesson()) lessonFrame(words,bytes);
     publish();
 }

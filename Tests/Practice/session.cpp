@@ -429,6 +429,7 @@ int main()
     frame(3);
     word(0x40024) = 0x33;
     word(0x40040) = 4; // hit on the timer boundary
+    word(0x20074) = 5;
     frame(3);
     assert(status().attempt == 3 && status().elapsed == 2);
     // The opponent crosses the blast zone just as the combo grace runs out.
@@ -437,10 +438,14 @@ int main()
     word(0x40024) = 10;
     word(0x20028) = 1; // opponent's stock count (signed byte at 0x2002b)
     for (int i = 0; i < 29; ++i) frame(3);
+    assert(status().comboHits == 5);
     word(0x40024) = 1; // side KO
     word(0x20028) = 0;
     frame(3);
+    assert(!status().comboHits); // make room for SCORE even with a stale count
+    word(0x20074) = 0;
     for (int i = 0; i < 44; ++i) frame(3);
+    assert(!status().comboHits);
     word(0x40024) = 7; // respawn
     for (int i = 0; i < 15; ++i) frame(3);
     assert(status().attempt == 3);
