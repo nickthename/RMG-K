@@ -1233,7 +1233,7 @@ struct Search
         const bool continuing = plan.pads.empty();
         bool connected = continuing && n.moves();
         bool grabbed = captured(n.s.d.action);
-        bool fast = false, triedLanding = tryLandingHit;
+        bool fast = false, triedLanding = tryLandingHit, triedThrow = false;
         const int press = int(plan.pads.size())-1;
         int until = continuing ? 106 : press + startup(n.s.p.character,plan.move) +
                     (plan.move >= UpB ? 54 : plan.move == Dair || plan.move == Nair ? 21 : 11);
@@ -1247,7 +1247,21 @@ struct Search
             if (canEscape && !before.stun) break;
             uint32_t pad = 0;
             if (p.action == 0xa8)
+            {
+                // Both throws share the same catch. Only spend a second
+                // trial once an airborne grab really holds the opponent.
+                if (!triedThrow && grabbed && plan.kind == Plan::Link && isThrow(plan.move) &&
+                    !outOfTime())
+                {
+                    triedThrow = true;
+                    Checkpoint held;
+                    game.save(held);
+                    const Move other = plan.move == FThrow ? BThrow : FThrow;
+                    trial(n,{other,{},0,false},next,answer,opening);
+                    game.load(held.state);
+                }
                 pad = stick(p.facing*(plan.move == BThrow ? -80 : 80),0);
+            }
             else if (t <= press)
             {
                 pad = plan.pads[t];

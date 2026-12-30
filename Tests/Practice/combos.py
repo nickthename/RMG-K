@@ -19,7 +19,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "Examples"
 DASH, F_TILT, UP_TILT, UP_SMASH, NAIR, FAIR, BAIR, UAIR, DAIR, F_THROW = 2, 3, 4, 7, 9, 10, 11, 12, 13, 14
-UP_B = 16
+B_THROW, UP_B = 15, 16
 LEFT, RIGHT, IN_PLACE, MISSED = 2, 3, 4, 5
 EASY, MEDIUM, HARD, TAS = range(4)
 UNKNOWN, RECOVERED, FAILED = range(3)
@@ -707,11 +707,17 @@ def check_falcon(check, replay):
         start, finish = (record+h[1] for h in grab["hits"][1:3])
         caught = next(i for i in range(start, finish) if victim[i][4] == 0xab)
         assert victim[caught-1][-1] and victim[caught-1][11] > 1
+        # The same grab box can lead to two different throws. An
+        # open search must also be able to turn a falling catch around.
+        assert any(b["difficulty"] <= HARD and len(b["hits"]) >= 3 and
+                   b["hits"][-1][0] == B_THROW and NAIR <= b["hits"][-2][0] <= DAIR
+                   for b in lines)
     else:
         assert frames(archive, 0)[record][2] == 51
-        render("juggle", [UP_SMASH, UAIR, UAIR, UAIR, DAIR])
+        render("juggle", [UP_SMASH, UAIR, UAIR, UAIR, DAIR], MEDIUM)
         fair, _, _ = render("two-kicks", [UP_SMASH, FAIR, FAIR, UAIR, DAIR])
         assert not fair["hits"][2][3]
+        assert any(b["won"] and b["difficulty"] <= HARD and b["hits"][-1][0] == UP_B for b in lines)
 
 
 def main():

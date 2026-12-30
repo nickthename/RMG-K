@@ -88,7 +88,7 @@ When extending a route, the search balances the opponent’s projected launch wi
 
 For grounded follow-ups the finder compares when you can act after a normal fall and after a fast fall. Reaching the platform earlier can still cost time because a heavy landing takes four extra frames. The finder checks the aerial’s current landing lag and any recent Z press. It can also test skipping the cancel when the landing itself can hit.
 
-The finder checks standing and dash grabs against low airborne opponents, including after an earlier throw. For aerials with separated hits, it can try landing between hits for a grounded follow-up or drifting with the opponent to catch the later hit. It also tries delaying a spike until the opponent clears the ledge. For Falcon Dive it checks where the moving grab can connect from the ground and in the air. The opponent must stay vulnerable until the catch. The release can happen later.
+The finder checks standing and dash grabs against low airborne opponents, including after an earlier throw. Once the grab connects, it can try both throw directions from that same catch. For aerials with separated hits, it can try landing between hits for a grounded follow-up or drifting with the opponent to catch the later hit. It also tries delaying a spike until the opponent clears the ledge. For Falcon Dive it checks where the moving grab can connect from the ground and in the air. The opponent must stay vulnerable until the catch. The release can happen later.
 
 Before listing a route, the solver replays both input tracks from the original checkpoint. The preview and practice demo use those same inputs. Results and temporary checkpoints stay in memory and leave the recording unchanged.
 
