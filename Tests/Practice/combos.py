@@ -559,6 +559,15 @@ def check_platform_chase(check, archive):
     longer = max(normal, key=len)
     assert len(longer) > 4
 
+    # The practical pass can use a shared takeoff, coast into the
+    # directional attack and cover a second landing on a later roll.
+    # The hardest of the paths must still be playable through Hard.
+    practice = check.search(archive, impact, second=FAIR, practical=True)
+    readable = max((r for r in practice if all(b["difficulty"] <= HARD for b in r)), key=len)
+    assert len(readable) > 4
+    assert all([m for m, _, _, new in b["hits"] if new][:2] == [UP_TILT, FAIR] for b in readable)
+    assert all(not any(c[0] in (0, 1, 10) for c in b["cues"]) for b in readable)
+
     # The two-port input records in this excerpt precede the first chat.
     data = archive.read_bytes()
     size, = struct.unpack_from("<I", data, 24)

@@ -157,6 +157,40 @@ std::vector<std::vector<uint32_t>> aerialAlternatives(const Line& line)
     return options;
 }
 
+std::vector<std::vector<uint32_t>> coastIntoAttack(const std::vector<uint32_t>& lead)
+{
+    std::vector<std::vector<uint32_t>> options;
+    const int end = int(lead.size());
+    int press = end-1;
+    while (press > 0 && !(lead[press] & (A|B|C|R))) --press;
+    if (press <= 0 || !(lead[press] & A) || !opposed(lead[press-1],lead[press])) return options;
+
+    // When the jump needs all of its drift, releasing early to make
+    // the attack on time can miss a roll. Carry the drift one frame
+    // past jump release and delay the attack instead. Preserve the
+    // jump button even when centering the stick on the way into it.
+    const auto drift = lead[press-1] & 0xffff;
+    for (int gap : {3,2})
+    {
+        const int at = press+1+gap;
+        if (at >= end) continue;
+        auto pads = lead;
+        for (int i = 2; i < press; ++i)
+            if (!(pads[i-1] & 0xffff) && !(pads[i-2] & (A|B|C|R)) && opposed(pads[i-2],pads[i]))
+                pads[i-2] &= 0xffff0000;
+        std::fill(pads.begin()+press,pads.end(),0);
+        pads[press] = drift;
+        pads[at] = lead[press];
+        options.push_back(pads);
+        if (at+3 < end)
+        {
+            std::fill(pads.begin()+at+3,pads.end(),drift);
+            options.push_back(std::move(pads));
+        }
+    }
+    return options;
+}
+
 void Motion::observe(const Position& before, const Position& after, int frame)
 {
     const auto& p = after.p;
@@ -213,6 +247,9 @@ Execution controls(const Line& line, Execution cost)
         else if (travel(prev,pad) >= 98*98 || (cross && elapsed == 2))
         {
             if (frame-lastTurn <= 2) cost.note(E::Whip,frame);
+            // One neutral sample between two fast sweeps must cost
+            // at least as much as allowing two samples to cross.
+            else if (cross && frame-lastCross <= 7) cost.note(E::Switchback,frame);
             else cost.note(E::Turn,frame);
             lastTurn = frame;
         }

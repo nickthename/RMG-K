@@ -1835,10 +1835,14 @@ bool Search::cover(const Node& landing, Answers& answers, int end)
     // attack before the read, then test that exact prefix on every roll.
     // A shorter probe can suggest inputs but can never be published.
     const int required = std::max(delay,opt.reaction);
-    auto copyApproach = [&](const Node& n) {
+    auto prefix = [&](const Node& n) {
         std::vector<uint32_t> pads(required);
         for (int i = 0; i < required && landing.time()+i < n.time(); ++i)
             pads[i] = n.line.inputs[landing.time()+i].player;
+        return pads;
+    };
+    auto copyApproach = [&](const Node& n) {
+        auto pads = prefix(n);
         add(pads);
         // A swing that already covers in-place may need to float toward
         // a roll before we can see the choice. Try holding that drift on
@@ -1860,6 +1864,12 @@ bool Search::cover(const Node& landing, Answers& answers, int end)
             triedCommit = true;
             Answer probe;
             punish(roots[0],saved[0],{},probe,14);
+            // An instant stick reversal can disqualify the in-place
+            // hit before it reaches results. Its jump can still work
+            // with a later aerial. Retest the whole approach on all four.
+            if (practical)
+                for (const auto& hit : probe.contacts)
+                    for (auto& pads : coastIntoAttack(prefix(hit))) add(std::move(pads));
             for (const auto& option : probe.results) copyApproach(option);
             for (const auto& option : probe.links) copyApproach(option);
             for (const auto& option : probe.landings) copyApproach(option);

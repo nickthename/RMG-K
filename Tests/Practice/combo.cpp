@@ -34,6 +34,26 @@ static void difficultyTests()
         assert(rate({drift,A,drift}).level() == Difficulty::Medium);
         assert(rate({drift,0,0,bair,0,0,drift}).level() == Difficulty::Hard);
         assert(rate({drift,0,0,bair,0,0,0,0,0,0,0,drift}).level() < Difficulty::Hard);
+        assert(rate({drift,0,0,bair,0,drift}).effort() >= rate({drift,0,0,bair,0,0,drift}).effort());
+
+        // A natural turn during jump squat, then a shared aerial
+        // before reacting to a roll. Preserve the attack direction,
+        // jump hold and the time at which the paths can diverge.
+        const std::vector<uint32_t> lead{stick(-80*sign,0),stick(-80*sign,0),C,C|drift,C|drift,bair,0,0,0,0,0,0,0};
+        const auto options = coastIntoAttack(lead);
+        assert(!options.empty());
+        for (const auto& pads : options)
+        {
+            assert(pads.size() == lead.size() && !pads[1] && pads[2] == C && pads[4] == (C|drift));
+            assert(pads[5] == drift && !pads[6] && !pads[7]);
+            assert(std::count(pads.begin(),pads.end(),bair) == 1);
+            Line attack;
+            for (auto pad : pads) attack.inputs.push_back({pad,0});
+            assert(controls(attack).level() < Difficulty::TAS);
+        }
+        assert(coastIntoAttack({drift,bair,0,0}).empty()); // no room in the shared window
+        assert(coastIntoAttack({drift,A,0,0,0,0}).empty()); // Nair has no reversal
+        assert(coastIntoAttack({drift,bair,C,0,0,0}).empty()); // don't erase later commands
     }
     std::vector<uint32_t> plan{right,right|Z,left|A};
     prepareStick(plan);
