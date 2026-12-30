@@ -563,7 +563,10 @@ def check_platform_chase(check, archive):
     # directional attack and cover a second landing on a later roll.
     # The hardest of the paths must still be playable through Hard.
     practice = check.search(archive, impact, second=FAIR, practical=True)
-    readable = max((r for r in practice if all(b["difficulty"] <= HARD for b in r)), key=len)
+    # The first finishing attempts on one roll may all strand the
+    # attacker. Look for a covered version that avoids that risk.
+    readable = max((r for r in practice if all(b["difficulty"] <= HARD and not b["attackerAtRisk"]
+                    and (not b["ko"] or b["returned"]) for b in r)), key=len)
     assert len(readable) > 4
     assert all([m for m, _, _, new in b["hits"] if new][:2] == [UP_TILT, FAIR] for b in readable)
     assert all(not any(c[0] in (0, 1, 10) for c in b["cues"]) for b in readable)

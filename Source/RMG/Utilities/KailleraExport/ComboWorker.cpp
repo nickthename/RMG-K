@@ -1660,20 +1660,33 @@ void Search::settle(Answer& answer)
     const auto& best = answer.best;
     if (best.returnUnconfirmed())
     {
-        int tries = 0;
+        // A few timing variants of the same suicide can exhaust all
+        // the retries. Sample distinct finishes first, then use any
+        // remaining attempts for alternate timings of those moves.
+        std::set<std::string> seen;
+        std::vector<const Node*> choices, repeats;
         for (const auto& option : answer.results)
         {
-            if (option.value() < 200000 || tries >= 3) break;
+            if (option.value() < 200000 || choices.size() >= 3) break;
             if (option.s.p.air && !option.s.body.jumps) continue;
             if (option.line.hits.back().frame == best.hits.back().frame &&
                 option.line.hits.back().move == best.hits.back().move) continue;
-            ++tries;
+            if (seen.insert(sequence(option)).second) choices.push_back(&option);
+            else if (repeats.size() < 2) repeats.push_back(&option);
+        }
+        for (const auto* alt : repeats)
+            if (choices.size() < 3) choices.push_back(alt);
+        for (const auto* alt : choices)
+        {
             Line line;
             Execution rating;
             const int before = spent();
-            const bool ok = verify(option,line,rating);
+            const bool ok = verify(*alt,line,rating);
             checkFrames += spent()-before;
             if (!ok || line.returnUnconfirmed() || (!line.ko && line.distance <= 0)) continue;
+            // Leave the practice route visible through Hard even if
+            // only the unrestricted pass can afford this finisher.
+            if (practical && rating.level() == Difficulty::TAS && answer.rating.level() != Difficulty::TAS) continue;
             if (line.ko)
             {
                 answer.best = std::move(line);
