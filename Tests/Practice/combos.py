@@ -113,7 +113,7 @@ def yoshi_falcon():
     return krec
 
 
-def fighter_states(archive, opponent):
+def indexed_fighters(archive, ports):
     # Independent read of the practice RMGR's trailing frame index.
     raw = archive.read_bytes()
     length, count = struct.unpack_from("<ii", raw, len(raw) - 8)
@@ -121,8 +121,14 @@ def fighter_states(archive, opponent):
     fighter = struct.Struct("<BBbbHifffIIHIB")
     stride = 24 + 4 * fighter.size
     for i in range(count):
-        record, = struct.unpack_from("<i", index, i * stride + 8)
-        yield record, fighter.unpack_from(index, i * stride + 24 + opponent * fighter.size)
+        record, game = struct.unpack_from("<ii", index, i * stride + 8)
+        yield record, game, tuple(fighter.unpack_from(index, i * stride + 24 + port * fighter.size)
+                                  for port in ports)
+
+
+def fighter_states(archive, opponent):
+    for record, _, (fighter,) in indexed_fighters(archive, (opponent,)):
+        yield record, fighter
 
 
 def frames(archive, opponent, include_air=False):
