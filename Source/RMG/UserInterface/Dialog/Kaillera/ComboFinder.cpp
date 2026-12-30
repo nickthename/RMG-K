@@ -70,14 +70,17 @@ QString controls(uint32_t pad)
     return keys.isEmpty() ? "Neutral" : keys.join(" + ");
 }
 
-QString moves(const Line& line, bool suffix = false, bool compact = false)
+// Leg zero is the common opener. Each subsequent leg runs from one
+// tech decision up to the next landing or the end of this movie.
+QString moves(const Line& line, size_t leg = 0, bool compact = false)
 {
     QStringList list;
     int count = 0;
     for (const auto& h : line.hits)
     {
-        if (line.techFrame >= 0 && ((h.frame > line.techFrame) != suffix)) continue;
-        const auto label = suffix || compact ? shortName(h.move) : name(h.move);
+        if (leg && h.frame <= line.chases[leg-1].frame) continue;
+        if (leg < line.chases.size() && h.frame > line.chases[leg].frame) continue;
+        const auto label = leg || compact ? shortName(h.move) : name(h.move);
         if (h.newMove || list.isEmpty())
         {
             list << label;
@@ -85,7 +88,14 @@ QString moves(const Line& line, bool suffix = false, bool compact = false)
         }
         else list.back() = label + QString(" ×%1").arg(++count);
     }
-    return list.join(suffix || compact ? " → " : "  →  ");
+    return list.join(leg || compact ? " → " : "  →  ");
+}
+
+QString pathName(const Line& line)
+{
+    QStringList names;
+    for (const auto& chase : line.chases) names << techName(chase.choice);
+    return names.join(" → ");
 }
 
 QLabel* heading(const QString& text)
@@ -169,11 +179,6 @@ QString outcome(const Line& line)
     return QString("+%1%").arg(line.hits.back().damage);
 }
 
-bool returnUnconfirmed(const Line& line)
-{
-    return (line.ko && !line.returned) || line.attackerAtRisk;
-}
-
 QString finishInfo(const Line& line)
 {
     if (line.distance <= 0) return {};
@@ -196,12 +201,13 @@ struct Item final : QListWidgetItem
     Route route;
     std::vector<Execution> execution;
     Difficulty difficulty = Difficulty::Easy;
-    bool opener;
-    int score, time, decision = 0, knockouts = 0, coverage = 0;
+    KailleraExport::Combo::RouteRank rank;
+    bool opener, deferred = false;
+    int time, knockouts = 0;
     QString key, stats, damage;
     QStringList title;
     Item(Route lines,std::vector<Execution> ratings,bool single)
-        : route(std::move(lines)), execution(std::move(ratings)), opener(single)
+        : route(std::move(lines)), execution(std::move(ratings)), rank(route), opener(single)
     {
         size_t hardest = 0;
         for (size_t i = 0; i < execution.size(); ++i)
@@ -211,42 +217,47 @@ struct Item final : QListWidgetItem
         difficulty = execution[hardest].level();
         const auto& l = route.front();
         const auto text = moves(l);
-        score = l.placement();
+        bool conditional = false;
         if (route.size() == 1)
         {
             stats = QString("%1 hit%2").arg(l.hits.size()).arg(l.hits.size()==1 ? "" : "s");
             if (opener) stats.prepend("Opener only   ·   ");
-            if (returnUnconfirmed(l)) stats += "   ·   Return unconfirmed";
+            if (rank.unconfirmed) stats += "   ·   Return unconfirmed";
             knockouts = l.ko;
-            coverage = score*4;
             damage = outcome(l);
             if (!l.ko && !l.attackerAtRisk && l.distance > 0) stats += QString("   ·   +%1%").arg(l.hits.back().damage);
             time = l.ko ? l.koFrame : l.hits.back().frame;
         }
         else
         {
-            decision = KailleraExport::Combo::decisionFrame({&route[0],&route[1],&route[2],&route[3]});
             int low = 999, high = 0, offstage = 0, failed = 0;
+            size_t depth = 0;
             for (const auto& branch : route)
             {
-                // Rank coverage by its weakest response. A great punish
-                // on a missed tech can't compensate for a poor roll read.
-                score = std::min(score,branch.placement());
-                coverage += branch.placement();
+                depth = std::max(depth,branch.chases.size());
+                for (const auto& chase : branch.chases) conditional |= chase.conditional;
                 knockouts += branch.ko;
                 offstage += branch.distance > 0;
                 failed += branch.recovery == Recovery::Failed;
                 low = std::min(low,branch.hits.back().damage);
                 high = std::max(high,branch.hits.back().damage);
             }
-            stats = l.conditional ? "Tech chase   ·   4 options if they land" : "Tech chase   ·   All 4 options";
-            if (knockouts) damage = knockouts == 4 ? "KO" : QString("%1/4 KO").arg(knockouts);
-            else if (failed == 4) damage = "Likely KO";
-            else if (offstage) damage = offstage == 4 ? "Offstage" : QString("%1/4 offstage").arg(offstage);
+            const int paths = int(route.size());
+            stats = depth == 1 ? "Tech chase   ·   All 4 options" :
+                    QString("%1 chases   ·   %2 paths").arg(depth).arg(paths);
+            if (conditional) stats = depth == 1 ? "Tech chase   ·   4 options if they land" : stats+" if they land";
+            if (rank.unconfirmed) stats = (depth == 1 ? QString("Tech chase") : QString("%1 chases").arg(depth))
+                                          + "   ·   Return unconfirmed";
+            auto count = [paths](int n,const QString& label) {
+                return n == paths ? label : QString("%1/%2 %3").arg(n).arg(paths).arg(label);
+            };
+            if (knockouts) damage = count(knockouts,"KO");
+            else if (failed == paths) damage = "Likely KO";
+            else if (offstage) damage = count(offstage,"offstage");
             else damage = low == high ? QString("+%1%").arg(low) : QString("+%1–%2%").arg(low).arg(high);
-            time = l.techFrame;
+            time = l.chases.front().frame;
         }
-        key = QString::number(route.size())+text;
+        key = (route.size() == 1 ? "D" : route.size() == 4 ? "T" : "M")+text;
         // Keep the finisher visible even when many rows share an opener.
         // Break only between moves, leaving room for the damage column.
         const QFontMetrics font(Theme::uiFont(13,QFont::DemiBold));
@@ -254,7 +265,7 @@ struct Item final : QListWidgetItem
         if (text.count("→") < 2 && font.horizontalAdvance(text) <= space) title << text;
         else
         {
-            for (const auto& move : moves(l,false,true).split(" → "))
+            for (const auto& move : moves(l,0,true).split(" → "))
             {
                 if (title.isEmpty()) title << move;
                 else if (font.horizontalAdvance(title.back()+" → "+move) <= space) title.back() += " → "+move;
@@ -263,11 +274,11 @@ struct Item final : QListWidgetItem
         }
         setSizeHint(QSize(0,56+17*int(title.size()-1)));
         QString tip = text+"   "+damage+"\n"+stats+"\n"+level(difficulty);
-        if (route.size() > 1) tip += "   ·   "+techName(route[hardest].tech);
+        if (route.size() > 1) tip += "   ·   "+pathName(route[hardest]);
         else tip += finishInfo(l);
         tip += "\n"+explain(execution[hardest]);
-        if (l.conditional)
-            tip += "\nThey can act just before landing. Coverage assumes they land.";
+        if (conditional)
+            tip += "\nThey can act just before a landing. Coverage assumes they land.";
         setToolTip(tip);
         setData(Qt::AccessibleTextRole,text+"   "+damage+"   "+stats+"   "+level(difficulty));
         setData(Qt::AccessibleDescriptionRole,tip);
@@ -275,22 +286,24 @@ struct Item final : QListWidgetItem
     Lesson lesson(int index, Options playback, int slowdown) const
     {
         const auto& line = route[index];
-        auto label = moves(line,false,true);
-        if (route.size() > 1)
-        {
-            playback.reaction = (decision ? decision-1 : int(line.inputs.size())) - line.techFrame;
-            label += "  [" + techName(line.tech) + "]  " + moves(line,true);
-        }
+        auto label = moves(line,0,true);
+        for (size_t i = 0; i < line.chases.size(); ++i)
+            label += "  [" + techName(line.chases[i].choice) + "]  " + moves(line,i+1);
         label += "\n" + outcome(line) + " / " + level(execution[index].level());
-        if (returnUnconfirmed(line)) label += " / Return unconfirmed";
+        if (line.returnUnconfirmed()) label += " / Return unconfirmed";
         return {line,playback,slowdown,label.replace(" → "," > ").replace("×","x").toStdString()};
     }
     bool operator<(const QListWidgetItem& b) const override
     {
         const auto& other = static_cast<const Item&>(b);
         if (opener != other.opener) return opener;
-        if (score != other.score) return score < other.score;
-        if (coverage != other.coverage) return coverage < other.coverage;
+        if (deferred != other.deferred) return deferred;
+        return weakerThan(other);
+    }
+    bool weakerThan(const Item& other) const
+    {
+        if (rank.worst != other.rank.worst) return rank.worst < other.rank.worst;
+        if (rank.average != other.rank.average) return rank.average < other.rank.average;
         if (difficulty != other.difficulty) return difficulty > other.difficulty;
         return time > other.time;
     }
@@ -514,7 +527,10 @@ ComboFinder::ComboFinder()
     steps = button("Inputs");
     steps->setCheckable(true);
     steps->setToolTip("Jump to the frame of each stick or button change.");
+    previousChase = button("‹ Back");
+    previousChase->setToolTip("Return to the previous tech choice.");
     auto* subhead = new QHBoxLayout;
+    subhead->addWidget(previousChase);
     subhead->addWidget(detail);
     subhead->addStretch();
     subhead->addWidget(steps);
@@ -530,7 +546,16 @@ ComboFinder::ComboFinder()
     connect(cancel,&QPushButton::clicked,this,&ComboFinder::stop);
     connect(settings,&QPushButton::clicked,this,[this]{ reset(); edit(); });
     connect(routes,&QListWidget::currentItemChanged,this,[this](QListWidgetItem* item) {
-        if (item) { used = true; select(false); }
+        if (!item) return;
+        used = true;
+        // Leave the current movie alone while it's in use. Once the
+        // user moves on, let a better or easier recording take its row.
+        filter();
+        select(false);
+    });
+    connect(previousChase,&QPushButton::clicked,this,[this] {
+        if (depth) --depth;
+        details();
     });
     connect(steps,&QPushButton::clicked,this,[this] {
         used = true;
@@ -545,7 +570,16 @@ ComboFinder::ComboFinder()
         const auto* selection = static_cast<Item*>(routes->currentItem());
         if (!selection) return;
         if (selection->route.size()==1 || steps->isChecked()) jump(item->data(Qt::UserRole).toInt());
-        else showBranch(links->row(item),true);
+        else
+        {
+            branch = item->data(Qt::UserRole).toInt();
+            if (depth+1 < selection->route[branch].chases.size())
+            {
+                ++depth;
+                details();
+            }
+            showBranch(branch,true);
+        }
     });
     connect(difficulty,&QComboBox::currentIndexChanged,this,[this] {
         if (!results->isHidden()) filter();
@@ -616,6 +650,7 @@ void ComboFinder::start(const QString& path, const QString& rom, int published, 
     difficulty->show();
     results->show();
     detail->hide();
+    previousChase->hide();
     steps->hide();
     steps->setChecked(false);
     links->hide();
@@ -676,13 +711,14 @@ void ComboFinder::read(Search& search)
         else if (row.startsWith("COMBO ") || row.startsWith("OPENER "))
         {
             const auto lines = json["branches"].toArray();
-            if (lines.size() != 1 && lines.size() != 4) continue;
+            if (lines.isEmpty() || lines.size() > maxLength) continue;
             Route route(lines.size());
             std::vector<Execution> ratings(lines.size());
             bool valid = true;
             for (int i = 0; i < lines.size(); ++i)
                 valid &= KailleraExport::Combo::decode(lines[i].toObject(),route[i],ratings[i]);
-            if (valid) add(std::move(route),std::move(ratings),row.startsWith("OPENER "));
+            if (valid && KailleraExport::Combo::coverage(route,options.reaction))
+                add(std::move(route),std::move(ratings),row.startsWith("OPENER "));
         }
     }
 }
@@ -737,7 +773,10 @@ void ComboFinder::add(Route route,std::vector<Execution> execution,bool opener)
     {
         auto* old = static_cast<Item*>(routes->item(i));
         if (old->key != item->key || old->difficulty != item->difficulty || old->opener != opener) continue;
-        if (!(*old < *item))
+        // A risky KO and a safe launch with the same moves can trade
+        // places when a different KO enters or leaves the filter.
+        if (old->rank.unconfirmed != item->rank.unconfirmed || old->rank.allKO() != item->rank.allKO()) continue;
+        if (!old->weakerThan(*item))
         {
             delete item;
             return;
@@ -748,7 +787,6 @@ void ComboFinder::add(Route route,std::vector<Execution> execution,bool opener)
         break;
     }
     routes->addItem(item);
-    routes->sortItems(Qt::DescendingOrder);
     filter();
 }
 
@@ -756,7 +794,9 @@ void ComboFinder::filter()
 {
     const QSignalBlocker block(routes);
     const int mode = difficulty->currentIndex();
-    const bool onlyOpeners = routes->count() && static_cast<Item*>(routes->item(0))->opener;
+    bool onlyOpeners = true;
+    for (int i = 0; i < routes->count(); ++i)
+        if (!static_cast<Item*>(routes->item(i))->opener) onlyOpeners = false;
     const auto eligible = [&](const Item& item) {
         if (item.opener && !onlyOpeners) return false;
         return !mode || (mode == 4 ? item.difficulty == Difficulty::TAS : int(item.difficulty) < mode);
@@ -765,6 +805,23 @@ void ComboFinder::filter()
     // version per move string, keeping a lesson in use under the cursor.
     auto* current = static_cast<Item*>(routes->currentItem());
     auto* pinned = used && current && eligible(*current) ? current : nullptr;
+    const auto visibleCandidate = [&](const Item* row) {
+        return eligible(*row) && (!pinned || pinned == row || pinned->key != row->key);
+    };
+    // Keep an unconfirmed KO at the top only if the current view
+    // offers no KO with a demonstrated return on every response.
+    bool safeKO = false;
+    for (int i = 0; i < routes->count() && !safeKO; ++i)
+    {
+        const auto* row = static_cast<Item*>(routes->item(i));
+        safeKO = row->rank.allKO() && !row->rank.unconfirmed && visibleCandidate(row);
+    }
+    for (int i = 0; i < routes->count(); ++i)
+    {
+        auto* row = static_cast<Item*>(routes->item(i));
+        row->deferred = row->rank.defer(safeKO);
+    }
+    routes->sortItems(Qt::DescendingOrder);
     Item* best = nullptr;
     Item* alternative = nullptr;
     std::set<QString> seen;
@@ -772,8 +829,7 @@ void ComboFinder::filter()
     for (int i = 0; i < routes->count(); ++i)
     {
         auto* row = static_cast<Item*>(routes->item(i));
-        const bool show = eligible(*row) && (!pinned || pinned == row || pinned->key != row->key) &&
-                          seen.insert(row->key).second;
+        const bool show = visibleCandidate(row) && seen.insert(row->key).second;
         if (row->isHidden() == show)
         {
             row->setFlags(show ? Qt::ItemIsSelectable|Qt::ItemIsEnabled : Qt::NoItemFlags);
@@ -802,6 +858,7 @@ void ComboFinder::filter()
         else
         {
             steps->hide();
+            previousChase->hide();
             detail->hide();
             links->hide();
             links->clear();
@@ -814,6 +871,7 @@ void ComboFinder::filter()
 void ComboFinder::select(bool play)
 {
     branch = 0;
+    depth = 0;
     steps->setChecked(false);
     details();
     showBranch(0,play);
@@ -826,6 +884,7 @@ void ComboFinder::details()
     const auto& route = selection->route;
     const auto& line = route.at(branch);
     const bool chase = route.size() > 1;
+    previousChase->setVisible(depth && !steps->isChecked());
     links->clear();
     steps->setText(!steps->isChecked() ? "Inputs" : chase ? "Coverage" : "Hits");
     int height = 4;
@@ -840,7 +899,8 @@ void ComboFinder::details()
     };
     if (steps->isChecked())
     {
-        detail->setText(chase ? "INPUTS   ·   "+techName(line.tech).toUpper() : "YOUR INPUTS");
+        detail->setText(chase ? "INPUTS   ·   "+techName(line.chases.back().choice).toUpper() : "YOUR INPUTS");
+        detail->setToolTip(pathName(line));
         // The word at index i drives the transition from frame i to i+1.
         // Consecutive identical inputs form a hold, including releases.
         for (int i = 0, end; i < int(line.inputs.size()); i = end)
@@ -856,6 +916,7 @@ void ComboFinder::details()
     else if (!chase)
     {
         detail->setText("JUMP TO HIT");
+        detail->setToolTip({});
         int damage = 0;
         for (const auto& h : line.hits)
         {
@@ -867,19 +928,41 @@ void ComboFinder::details()
     }
     else
     {
-        detail->setText(selection->decision ? QString("COVERAGE   ·   FRAME %1").arg(selection->decision) :
-                                             QString("COVERAGE   ·   SHARED INPUTS"));
-        for (size_t i = 0; i < route.size(); ++i)
+        // Show just the four responses at the current fork. Selecting a
+        // response with another landing opens its next set of choices.
+        const auto& event = line.chases[depth];
+        if (depth) previousChase->setText("‹ "+techName(line.chases[depth-1].choice));
+        const auto title = depth ? QString("CHASE %1").arg(depth+1) : QString("COVERAGE");
+        detail->setText(event.decision ? title+QString("   ·   FRAME %1").arg(event.decision) :
+                        title+(depth ? "   ·   SHARED" : "   ·   SHARED INPUTS"));
+        detail->setToolTip(pathName(line));
+        auto sameFork = [&](const Line& other) {
+            for (size_t i = 0; i < depth; ++i)
+                if (line.response(i) != other.response(i)) return false;
+            return true;
+        };
+        int first = branch;
+        while (first > 0 && sameFork(route[first-1])) --first;
+        for (int i = first; i < int(route.size()) && sameFork(route[i]);)
         {
             const auto& response = route[i];
             const auto& rating = selection->execution[i];
-            link(QString("%1  %2   ·   %3   ·   %4").arg(techName(response.tech),
-                outcome(response) + (returnUnconfirmed(response) ? ", return unconfirmed" : ""),
-                level(rating.level()),moves(response,true)),response.techFrame);
-            auto* item = links->item(int(i));
-            item->setToolTip(item->toolTip()+finishInfo(response)+"\n"+explain(rating));
+            const auto choice = response.response(depth);
+            const bool more = depth+1 < response.chases.size();
+            const auto punish = moves(response,depth+1);
+            const auto result = outcome(response) + (response.returnUnconfirmed() ? ", return unconfirmed" : "");
+            const auto text = more ? QString("%1   ·   %2 → %3   ›").arg(techName(choice),punish,
+                response.chases[depth+1].conditional ? "Chase if they land" : "Tech chase") :
+                QString("%1  %2   ·   %3   ·   %4").arg(techName(choice),result,level(rating.level()),punish);
+            link(text,i);
+            auto* item = links->item(links->count()-1);
+            if (!more) item->setToolTip(text+finishInfo(response)+"\n"+explain(rating));
+            else item->setToolTip(text+"\nSelect to see all four responses to the next landing.");
+            int end = i+1;
+            while (end < int(route.size()) && sameFork(route[end]) && route[end].response(depth) == choice) ++end;
+            if (i <= branch && branch < end) links->setCurrentItem(item);
+            i = end;
         }
-        links->setCurrentRow(branch);
     }
     detail->show();
     steps->show();
@@ -930,11 +1013,14 @@ void ComboFinder::restoreLesson(const Lesson& clip)
         if (item->isHidden()) continue;
         for (int i = 0; i < int(item->route.size()); ++i)
         {
-            if (item->route[i].tech != clip.line.tech || item->route[i].inputs != clip.line.inputs) continue;
+            if (item->route[i].inputs != clip.line.inputs) continue;
             if (item == routes->currentItem() && branch == i) return;
             routes->setCurrentRow(row);
-            routes->scrollToItem(routes->item(row));
+            used = true;
+            filter();
+            routes->scrollToItem(item);
             branch = i;
+            depth = clip.line.chases.empty() ? 0 : clip.line.chases.size()-1;
             steps->setChecked(false);
             details();
             showBranch(i,false);
@@ -948,7 +1034,6 @@ void ComboFinder::showBranch(int i, bool play)
     const auto* selection = static_cast<Item*>(routes->currentItem());
     if (!selection || i<0 || i>=int(selection->route.size())) return;
     branch = i;
-    if (selection->route.size()>1 && !steps->isChecked()) links->setCurrentRow(i);
     showRoute(selection->lesson(i,options,1),play);
 }
 
@@ -992,10 +1077,13 @@ QString ComboTrack::description() const
 {
     if (!lesson) return {};
     const auto& line = lesson->line;
-    const int shared = line.techFrame+lesson->options.reaction;
-    if (line.techFrame >= 0 && index >= line.techFrame && index <= shared)
-        return techName(line.tech)+(shared >= int(line.inputs.size()) ? QString("   ·   Shared inputs") :
-                                    QString("   ·   React on frame %1").arg(shared+1));
+    for (const auto& chase : line.chases)
+    {
+        if (index < chase.frame || (chase.decision && index >= chase.decision)) continue;
+        if (!chase.decision && index > chase.frame) continue;
+        return techName(chase.choice) + (chase.decision ? QString("   ·   React on frame %1").arg(chase.decision)
+                                                       : QString("   ·   Shared inputs"));
+    }
     for (const auto& hit : line.hits)
         if (hit.frame >= index)
             return hit.frame == index ? name(hit.move) : "Next   ·   "+name(hit.move);
@@ -1017,9 +1105,9 @@ void ComboTrack::paintEvent(QPaintEvent*)
     paint.drawRoundedRect(QRect(7,15,width()-14,5),2,2);
     paint.setBrush(t.accentInk);
     paint.drawRoundedRect(QRect(7,15,x(index)-7,5),2,2);
-    if (line.techFrame >= 0)
+    for (const auto& chase : line.chases)
     {
-        const int a = x(line.techFrame), b = x(std::min(length,line.techFrame+lesson->options.reaction));
+        const int a = x(chase.frame), b = x(chase.decision ? std::min(length,chase.decision-1) : chase.frame);
         paint.fillRect(QRect(a,10,std::max(3,b-a),15),t.warnTint);
         paint.fillRect(QRect(a,16,std::max(3,b-a),3),t.warn);
     }

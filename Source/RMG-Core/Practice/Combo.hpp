@@ -113,6 +113,7 @@ struct TargetInput
     std::array<Use,maxMoves> uses{};
     int moves = 0, index = 0, tick = 0, x = 0, y = 0;
     int techTicks = 0;
+    size_t responses = 0;
     bool chased = false;
 
     bool hit(const Options& opt, const Fighter& p, const Fighter& d, const Detail& info)
@@ -127,6 +128,7 @@ struct TargetInput
         }
         ++uses[index].count;
         x = y = tick = techTicks = 0;
+        chased = false;
         if (opt.direction >= 0 && index >= opt.after && !isThrow(m))
         {
             const int away = d.x == p.x ? p.facing : (d.x > p.x ? 1 : -1);
@@ -149,7 +151,13 @@ struct TargetInput
 
     uint32_t input(const Options& opt, const Fighter& d, Tech choice)
     {
-        if (tech(d.action) || miss(d.action)) chased = true;
+        // Consume one response on the actual landing, even if the
+        // player was early or late. Stay on it for the entire roll.
+        if (moves && !chased && landed(d) != Tech::Recorded)
+        {
+            ++responses;
+            chased = true;
+        }
         if (stunned(d.action) && d.hitlag > 1)
         {
             const int n = tick++;
@@ -180,13 +188,22 @@ struct Hit
 
 enum class Recovery { Unknown, Recovered, Failed };
 
+constexpr std::array<Tech,4> techChoices{Tech::InPlace,Tech::Left,Tech::Right,Tech::Miss};
+struct Chase
+{
+    Tech choice;
+    int frame;
+    bool conditional = false; // The target can interrupt before touching down.
+    int decision = 0; // first different attacker input, zero if shared
+};
+
 struct Line
 {
     std::vector<Pads> inputs;
     std::vector<Hit> hits;
-    Tech tech = Tech::Recorded;
-    int techFrame = -1;
-    bool conditional = false; // The target can interrupt before touching down.
+    std::vector<Chase> chases;
+    int lastLanding() const { return chases.empty() ? -1 : chases.back().frame; }
+    Tech response(size_t i) const { return i < chases.size() ? chases[i].choice : Tech::Recorded; }
     bool ko = false;
     bool returned = false; // attacker on a floor at the end of a verified KO
     int koFrame = 0;
@@ -198,6 +215,9 @@ struct Line
     Recovery recovery = Recovery::Unknown;
     int attempts = 0;
     bool attackerAtRisk = false; // lost the attacking stock during the offstage test
+
+    bool returnUnconfirmed() const { return (ko && !returned) || attackerAtRisk; }
+    static constexpr int onstage = 65536;
 
     // Keep the outcome tiers disjoint. A KO takes at most 900 frames,
     // and measured stage distances are bounded to 65535 game units.
@@ -214,7 +234,7 @@ struct Line
             if (attackerAtRisk) return 130000 + distance;
             return (recovery == Recovery::Failed ? 400000 : 200000) + distance;
         }
-        return 65536 + distance;
+        return onstage + distance;
     }
 
     int score() const
@@ -231,5 +251,6 @@ struct Lesson
 };
 
 constexpr int maxLength = 900;
+constexpr int recoveryLength = 210; // extra polls allowed for a defender recovery test
 using Route = std::vector<Line>;
 }

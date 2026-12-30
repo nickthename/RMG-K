@@ -51,11 +51,12 @@ private:
     QWidget *form, *results, *goals, *di;
     QComboBox *first, *second, *finish, *multi, *direction, *after, *taps, *difficulty;
     QSpinBox *strength, *reaction;
-    QPushButton *cancel, *goalsToggle, *steps;
+    QPushButton *cancel, *goalsToggle, *steps, *previousChase;
     QLabel *summary, *progress, *detail, *empty, *title, *filterLabel;
     QListWidget *routes, *links;
     bool stopped = false, used = false, autoOpener = true;
     int visible = 0, branch = 0, playhead = 0;
+    size_t depth = 0;
 };
 
 // A frame scrubber and two controller displays occupy the space normally

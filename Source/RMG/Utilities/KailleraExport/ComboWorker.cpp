@@ -560,7 +560,7 @@ struct Search
             int sinceJump = 999, special = -1;
             std::vector<uint32_t> inputs;
             ++checks;
-            for (int t = 0; t < 210; ++t)
+            for (int t = 0; t < recoveryLength; ++t)
             {
                 const auto& d = s.d;
                 const auto& v = s.victim;
@@ -649,9 +649,10 @@ struct Search
         game.load(game.root.state);
         auto prev = game.read();
         size_t next = line.hits.front().frame == 0 ? 1 : 0;
-        bool sawTech = false, conditional = false, ko = false;
+        size_t chase = 0;
+        bool ko = false;
         const int start = std::max(line.hits.back().frame,
-            line.techFrame < 0 ? 0 : line.techFrame+opt.reaction);
+            line.chases.empty() ? 0 : line.lastLanding()+opt.reaction);
         bool saved = false;
         bool measured = false, probe = false;
         Arena finishStage;
@@ -696,9 +697,9 @@ struct Search
             // Don't retime a recorded opener or an extra hit of a drill.
             if (next > 0 && next < line.hits.size() && line.hits[next].newMove &&
                 i+1 < line.hits[next].frame && strictest != Window::Exact && locked(d) &&
-                (line.techFrame < 0 || i >= line.techFrame || line.hits[next].frame < line.techFrame))
+                (chase == line.chases.size() || line.hits[next].frame < line.chases[chase].frame))
             {
-                const int from = std::max(line.hits[next-1].frame, i >= line.techFrame ? line.techFrame : -1);
+                const int from = std::max(line.hits[next-1].frame,chase ? line.chases[chase-1].frame : 0);
                 for (int k = i == from ? i+1 : i+2; k <= i+2 && k < line.hits[next].frame; ++k)
                 {
                     const auto press = line.inputs[k].player, held = line.inputs[k-1].player;
@@ -725,9 +726,10 @@ struct Search
                 if (!locked(d) && !(d.stun == 1 && landedNow && !hit)) return false;
                 if (landedNow)
                 {
-                    if (sawTech || i+1 != line.techFrame || landed(now.d) != line.tech) return false;
-                    sawTech = true;
-                    conditional = !locked(d);
+                    if (chase == line.chases.size()) return false;
+                    auto& event = result.chases[chase++];
+                    if (i+1 != event.frame || landed(now.d) != event.choice) return false;
+                    event.conditional = !locked(d);
                 }
             }
             if (hit)
@@ -749,8 +751,7 @@ struct Search
             }
             prev = now;
         }
-        if (next != line.hits.size() || ko != line.ko || sawTech != (line.tech != Tech::Recorded)) return false;
-        result.conditional = conditional;
+        if (next != line.hits.size() || ko != line.ko || chase != line.chases.size()) return false;
         // See the last launch in the viewer. The result stops counting at
         // the first escape. Don't turn a later fall or missed tech into a KO.
         bool free = false;
@@ -953,16 +954,37 @@ struct Search
         }
     }
 
-    void rememberLanding(const Node& n)
+    // A response can end, continue with ordinary links, or force another
+    // landing. Keep those frontiers separate for each actual roll.
+    struct Answer
     {
-        if (chasing || n.moves() == 0 || n.moves() == maxMoves ||
-            n.time() >= maxLength-10 || landed(n.s.d) == Tech::Recorded) return;
+        Nodes links, results, landings, contacts;
+        Line best, safe;
+        Execution rating, safeRating;
+        int bestCandidate = -1;
+        std::vector<Answer> children;
+        int score() const
+        {
+            if (children.empty()) return best.hits.empty() ? -1 : best.score();
+            int worst = std::numeric_limits<int>::max();
+            for (const auto& a : children) worst = std::min(worst,a.score());
+            return worst;
+        }
+        bool empty() const { return links.empty() && results.empty() && landings.empty(); }
+    };
+    using Answers = std::vector<Answer>;
+
+    void rememberLanding(const Node& n, Answer* answer)
+    {
+        if (!n.moves() || n.moves() == maxMoves || n.time() >= maxLength-10 ||
+            landed(n.s.d) == Tech::Recorded || n.line.hits.back().frame <= n.line.lastLanding()) return;
+        auto& candidates = answer ? answer->landings : landings;
         const auto key = sequence(n);
         const auto& p = n.s.p;
         const int distance = int(std::abs(n.s.d.x-p.x));
         // Waiting at the start of a string often just shifts every event
         // by a few frames. Deduplicate on actual recovery and position.
-        for (const auto& c : landings)
+        for (const auto& c : candidates)
         {
             if (sequence(c) == key && c.damage() == n.damage() &&
                 c.time()-c.line.hits.back().frame == n.time()-n.line.hits.back().frame &&
@@ -970,13 +992,13 @@ struct Search
                 std::abs(p.vy-c.s.p.vy) < 5 && std::abs(p.x-c.s.p.x) < 65 && std::abs(p.y-c.s.p.y) < 60 &&
                 std::abs(n.s.d.x-c.s.d.x) < 65 && std::abs(n.s.d.y-c.s.d.y) < 60) return;
         }
-        if (distance < 3200 && landings.size() < 100) landings.push_back(n);
+        if (distance < 3200 && candidates.size() < 100) candidates.push_back(n);
     }
 
     // Roll out the actual defender until the last frame on which a new
     // attack could connect. This includes moving platforms, walls, slopes
     // and the vulnerability window of the particular roll or bounce.
-    std::vector<Fighter> forecast(const Node& root, bool opening)
+    std::vector<Fighter> forecast(const Node& root, bool opening, Answer* answer)
     {
         std::vector<Fighter> path{root.s.d};
         Node n = root;
@@ -988,7 +1010,7 @@ struct Search
             if (!step(n,0) || n.line.ko) break;
             if (landed(before) == Tech::Recorded && landed(n.s.d) != Tech::Recorded)
             {
-                rememberLanding(n);
+                rememberLanding(n,answer);
                 break;
             }
             // A hit may land on the step that leaves one tick of stun.
@@ -1001,7 +1023,7 @@ struct Search
         return path;
     }
 
-    void collect(Node& n, Nodes& next, Nodes* results)
+    void collect(Node& n, Nodes& next, Answer* answer)
     {
         if (practical)
         {
@@ -1025,9 +1047,8 @@ struct Search
         }
         if (goals(n))
         {
-            if (!results) publish(n);
-            else if (n.time() > n.line.techFrame && n.line.hits.back().frame > n.line.techFrame)
-                results->push_back(n);
+            if (!answer) publish(n);
+            else if (n.line.hits.back().frame > n.line.lastLanding()) answer->results.push_back(n);
         }
         if (extend && n.level != Difficulty::TAS) next.push_back(n);
     }
@@ -1150,7 +1171,7 @@ struct Search
     // One trial starts at a saved actionable frame or in a move already
     // under way. Keep playing it through recovery, including all later hits
     // of a drill. The next node can itself lead to another complete search.
-    void trial(const Node& root, const Plan& plan, Nodes& next, Nodes* results, bool opening, int window = maxLength)
+    void trial(const Node& root, const Plan& plan, Nodes& next, Answer* answer, bool opening, int window = maxLength)
     {
         ++trials;
         Node n = root;
@@ -1204,9 +1225,13 @@ struct Search
             if (!step(n,pad)) return;
             const auto& d = n.s.d;
             const bool impact = n.line.hits.size() > previousHits;
+            if (answer && impact && n.s.p.air && !n.line.ko && root.line.hits.size() == previousHits &&
+                root.line.hits.back().frame <= n.line.lastLanding() &&
+                n.time() >= n.line.lastLanding()+opt.reaction)
+                answer->contacts.push_back(n);
             if (landed(before) == Tech::Recorded && landed(d) != Tech::Recorded)
             {
-                if (!impact) rememberLanding(n);
+                if (!impact) rememberLanding(n,answer);
                 break;
             }
             if (canEscape)
@@ -1225,7 +1250,7 @@ struct Search
                     if (d.stun == 1 && !d.hitlag)
                     {
                         Node landing = n;
-                        if (step(landing,0)) rememberLanding(landing);
+                        if (step(landing,0)) rememberLanding(landing,answer);
                     }
                     break;
                 }
@@ -1238,8 +1263,9 @@ struct Search
             }
             if (!connected && !grabbed && t >= until) return;
         }
-        if (connected && (continuing || n.line.hits.size() > root.line.hits.size()))
-            collect(n,next,results);
+        if (connected && (continuing || n.line.hits.size() > root.line.hits.size()) &&
+            (!answer || n.line.hits.back().frame > n.line.lastLanding()))
+            collect(n,next,answer);
     }
 
     struct Batch
@@ -1252,20 +1278,20 @@ struct Search
     std::vector<Batch> closers;
 
     void attempt(const Node& start, const Checkpoint& checkpoint, const std::vector<Plan>& plans,
-                 int window, Nodes& next, Nodes* results)
+                 int window, Nodes& next, Answer* answer)
     {
         const bool opening = !start.moves() && !locked(start.s.d);
         for (const auto& plan : plans)
         {
             if (outOfTime()) break;
             game.load(checkpoint.state);
-            trial(start,plan,next,results,opening,window);
+            trial(start,plan,next,answer,opening,window);
             progress();
         }
     }
 
     enum class Pass { Follow, Finisher, Punish };
-    void expand(const Node& root, Nodes& next, Nodes* results, int count, Pass pass,
+    void expand(const Node& root, Nodes& next, Answer* answer, int count, Pass pass,
                 std::vector<Batch>* reserve = nullptr)
     {
         const bool opening = !root.moves() && !locked(root.s.d);
@@ -1275,7 +1301,7 @@ struct Search
         Checkpoint here;
         game.save(here);
         stage = game.sampler.arena(ram,length);
-        const auto path = forecast(root,opening);
+        const auto path = forecast(root,opening,answer);
         Move required = root.moves() == 0 ? opt.first : root.moves() == 1 ? opt.second : Any;
         if (required == Continue) required = Any;
         if (root.moves() == maxMoves-1 && opt.finish != Any) required = opt.finish;
@@ -1309,7 +1335,7 @@ struct Search
             reserve->push_back({root,{plans.begin()+count,plans.end()},window});
             plans.resize(count);
         }
-        attempt(root,here,plans,window,next,results);
+        attempt(root,here,plans,window,next,answer);
 
         // The first actionable frame after an aerial can still be above
         // the stage. Search grounded attacks from an actual landing, with
@@ -1339,7 +1365,7 @@ struct Search
                                              width,opening,stage,&projected,opt.limit,practical);
                 if (practical)
                     for (auto& plan : attacks) prepareStick(plan.pads);
-                attempt(ground,landed,attacks,window-int(wait),next,results);
+                attempt(ground,landed,attacks,window-int(wait),next,answer);
                 break;
             }
             if (!tapped || !specific) break;
@@ -1393,7 +1419,7 @@ struct Search
         }
     }
 
-    void follow(Nodes roots, Nodes* results)
+    void follow(Nodes roots, Answer* answer)
     {
         // Launch Lab's deep beam has room for 28 positions per depth.
         // Visit one position per depth on each pass. This gives a good
@@ -1429,7 +1455,7 @@ struct Search
                     Checkpoint here;
                     game.save(here);
                     stage = game.sampler.arena(ram,length);
-                    attempt(batch.root,here,batch.plans,batch.window,next,results);
+                    attempt(batch.root,here,batch.plans,batch.window,next,answer);
                     retry.erase(retry.begin());
                 }
                 else
@@ -1444,7 +1470,7 @@ struct Search
                     if (depth == 1 && opt.second != Any) count = 14;
                     else if (depth == 1 && !chasing && opt.first != Any) count = 15;
                     const bool save = !chasing && tried[depth].size() <= 3 && (!depth || n.s.d.stun >= 7);
-                    expand(n,next,results,count,Pass::Follow,save ? &retry : nullptr);
+                    expand(n,next,answer,count,Pass::Follow,save ? &retry : nullptr);
                 }
                 worked = true;
                 for (auto& child : next)
@@ -1458,7 +1484,7 @@ struct Search
             }
             if (!worked) break;
         }
-        if (results) return;
+        if (answer) return;
         // Multihits and long juggles can exhaust the beam while a
         // launch is one attack away from a KO. Reserve a few attempts
         // for grounded takeoffs against opponents already offstage.
@@ -1471,18 +1497,15 @@ struct Search
         tryOffstage(launches);
     }
 
-    struct Answer
-    {
-        Nodes links, results;
-        Line best;
-        Execution rating;
-        int bestCandidate = -1;
-        bool empty() const { return links.empty() && results.empty(); }
-    };
-
     bool prepare(const Node& landing, std::array<Node,4>& roots, std::array<Checkpoint,4>& saved);
-    void punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>& shared, Answer& answer);
-    bool bundle(std::array<Answer,4>& answers);
+    void punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>& shared, Answer& answer,
+                int count = 0);
+    void settle(Answer& a);
+    void reposition(Answer& answer);
+    bool bundle(const Answers& answers, bool preferSafe = false);
+    void rankLandings(Nodes& candidates);
+    bool cover(const Node& landing, Answers& answers, int end);
+    bool solve(const Node& landing, Answers& answers, int end);
     void chase();
 
     void run()
@@ -1537,7 +1560,6 @@ struct Search
 // direction, decides which branch this is.
 bool Search::prepare(const Node& landing, std::array<Node,4>& roots, std::array<Checkpoint,4>& saved)
 {
-    static constexpr Tech choices[]{Tech::InPlace,Tech::Left,Tech::Right,Tech::Miss};
     const int t = landing.time();
     const int from = std::max(landing.line.hits.back().frame,t-4);
     // Only the last few defender inputs differ. Replay the shared
@@ -1550,15 +1572,15 @@ bool Search::prepare(const Node& landing, std::array<Node,4>& roots, std::array<
         if (k) game.load(fork.state);
         auto& n = roots[k];
         n = landing;
-        const auto choice = choices[k];
-        n.line.tech = choice;
-        n.line.techFrame = t;
-        n.guard.chased = true;
+        const auto choice = techChoices[k];
+        n.line.chases.push_back({choice,t});
         const int x = choice == Tech::Left ? -80 : choice == Tech::Right ? 80 : 0;
         for (int i = from; i < t; ++i)
         {
             auto& pads = n.line.inputs[i];
-            if (choice != Tech::Miss && !pads.opponent)
+            // A neutral frame between DI taps is part of the requested
+            // input too, particularly on a close spike into a platform.
+            if (choice != Tech::Miss && !pads.opponent && game.read().d.hitlag <= 1)
                 pads.opponent = stick(x,0) | ((t-i)%2 ? Z : 0);
             game.step(pads);
         }
@@ -1569,7 +1591,7 @@ bool Search::prepare(const Node& landing, std::array<Node,4>& roots, std::array<
     return true;
 }
 
-void Search::punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>& shared, Answer& answer)
+void Search::punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>& shared, Answer& answer, int count)
 {
     bestInBatch = nullptr;
     game.load(saved.state);
@@ -1581,61 +1603,374 @@ void Search::punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>
         if (!locked(n.s.d)) break;
         const auto hits = n.line.hits.size();
         const auto& p = n.s.p;
+        // The shared approach can already be mid-swing. The roll can
+        // still change the drift and landing cancel after the delay.
+        if (!common && p.air && p.action >= 0xd1 && p.action <= 0xd5)
+        {
+            Checkpoint at;
+            game.save(at);
+            std::vector<Plan> drift;
+            for (int x : {0,-80,80})
+                for (bool fast : {false,true}) drift.push_back({Continue,{},x,fast});
+            attempt(n,at,drift,maxLength,answer.links,&answer);
+            return;
+        }
         const auto pad = common ? shared[i] : p.action == 0xa8 ? stick(80*p.facing,0) : 0;
+        const auto before = landed(n.s.d);
         if (!step(n,pad)) return;
         if (hits != n.line.hits.size()) caught = true;
+        else if (caught && before == Tech::Recorded && landed(n.s.d) != Tech::Recorded)
+        {
+            rememberLanding(n,&answer);
+            break;
+        }
         if (n.line.ko) break;
     }
     if (caught)
-        collect(n,answer.links,&answer.results);
+        collect(n,answer.links,&answer);
     else if (landed(n.s.d) != Tech::Recorded && canStart(n.s))
-        expand(n,answer.links,&answer.results,opt.reaction < 10 ? 40 : 24,Pass::Punish);
+        expand(n,answer.links,&answer,count ? count : opt.reaction < 10 ? 40 : 24,Pass::Punish);
 }
 
-bool Search::bundle(std::array<Answer,4>& answers)
+// Compare projected positions with each other, then replay the best
+// candidate from the original handoff. A verified KO may have appeared
+// during the launch even when the projection only promised an edgeguard.
+void Search::settle(Answer& answer)
 {
-    for (auto& a : answers)
+    std::stable_sort(answer.results.begin(),answer.results.end(),[](const auto& x,const auto& y){
+        return x.value() > y.value();
+    });
+    for (const auto& option : answer.results)
     {
-        std::stable_sort(a.results.begin(),a.results.end(),[](const auto& x,const auto& y){ return x.value() > y.value(); });
-        for (const auto& option : a.results)
+        if (option.value() <= answer.bestCandidate) break;
+        Line line;
+        Execution rating;
+        if (!verify(option,line,rating)) continue;
+        answer.bestCandidate = option.value();
+        if (answer.best.hits.empty() || line.score() > answer.best.score())
         {
-            if (option.value() <= a.bestCandidate) break;
+            answer.best = std::move(line);
+            answer.rating = rating;
+        }
+        break;
+    }
+    // If the biggest launch strands the attacker, also look for a
+    // grounded or recoverable alternative. Keep the KO available even
+    // if we find a safer option that only sets up an edgeguard.
+    const auto& best = answer.best;
+    if (best.returnUnconfirmed())
+    {
+        int tries = 0;
+        for (const auto& option : answer.results)
+        {
+            if (option.value() < 200000 || tries >= 3) break;
+            if (option.s.p.air && !option.s.body.jumps) continue;
+            if (option.line.hits.back().frame == best.hits.back().frame &&
+                option.line.hits.back().move == best.hits.back().move) continue;
+            ++tries;
             Line line;
             Execution rating;
-            if (!verify(option,line,rating)) continue;
-            // Verification may find a KO during the launch. Compare
-            // candidates and verified finishes on their own scales.
-            a.bestCandidate = option.value();
-            if (a.best.hits.empty() || line.score() > a.best.score())
+            const int before = spent();
+            const bool ok = verify(option,line,rating);
+            checkFrames += spent()-before;
+            if (!ok || line.returnUnconfirmed() || (!line.ko && line.distance <= 0)) continue;
+            if (line.ko)
             {
-                a.best = std::move(line);
-                a.rating = rating;
+                answer.best = std::move(line);
+                answer.rating = rating;
+                answer.safe = {};
+                break;
             }
-            break;
+            if (answer.safe.hits.empty() || line.score() > answer.safe.score())
+            {
+                answer.safe = std::move(line);
+                answer.safeRating = rating;
+            }
         }
-        if (a.best.hits.empty()) return false;
     }
+    answer.results.clear();
+}
+
+// Drifting through a roll can secure the hit but carry the attacker
+// away from the next platform. Retry the recovery from contact, keeping
+// the entire approach (including all shared inputs) exactly the same.
+void Search::reposition(Answer& a)
+{
+    Nodes next;
+    for (const auto& hit : beam(a.contacts,2))
+    {
+        if (outOfTime()) break;
+        restore(hit);
+        Checkpoint here;
+        game.save(here);
+        stage = game.sampler.arena(ram,length);
+        const int toward = sign(hit.s.d.x-hit.s.p.x-8*hit.s.body.vx)*80;
+        std::vector<Plan> plans;
+        for (int x : {toward,0,-toward})
+            for (bool fast : {true,false}) plans.push_back({Continue,{},x,fast});
+        bestInBatch = nullptr;
+        attempt(hit,here,plans,maxLength,next,&a);
+    }
+    if (!next.empty()) follow(beam(next,2),&a);
+    settle(a);
+}
+
+// Flatten only complete subtrees. Every leaf is a standalone movie with
+// its own hit list and both controllers, including the common approaches.
+bool Search::bundle(const Answers& answers, bool preferSafe)
+{
+    bool alternative = false;
+    Route route;
+    std::vector<Execution> ratings;
+    auto append = [&](auto&& self, const Answers& group) -> bool {
+        for (const auto& answer : group)
+        {
+            if (!answer.children.empty())
+            {
+                if (!self(self,answer.children)) return false;
+                continue;
+            }
+            if (answer.best.hits.empty()) return false;
+            const bool safer = !answer.safe.hits.empty() && answer.best.returnUnconfirmed();
+            alternative |= safer;
+            route.push_back(preferSafe && safer ? answer.safe : answer.best);
+            ratings.push_back(preferSafe && safer ? answer.safeRating : answer.rating);
+        }
+        return true;
+    };
+    if (!append(append,answers) || !coverage(route,opt.reaction)) return false;
+
     QJsonArray branches;
-    std::string key = "T";
+    std::string key = preferSafe ? "S" : "T";
     int value = 0;
     Difficulty hardest = Difficulty::Easy;
-    const int decision = decisionFrame({&answers[0].best,&answers[1].best,&answers[2].best,&answers[3].best});
-    if (decision && decision <= answers[0].best.techFrame+opt.reaction) return false;
-    for (const auto& a : answers)
+    for (size_t i = 0; i < route.size(); ++i)
     {
-        const auto& line = a.best;
+        const auto& line = route[i];
+        auto& rating = ratings[i];
+        for (const auto& event : line.chases)
+        {
+            key += char(event.choice);
+            if (event.decision && event.decision <= int(line.inputs.size()))
+                reaction(rating,event.decision-1-event.frame,event.frame);
+        }
+        key += ':';
         for (const auto& h : line.hits) if (h.newMove) key += char(h.move);
         key += '/';
         value += line.score();
-        auto rating = a.rating;
-        if (decision && decision <= int(line.inputs.size()))
-            reaction(rating,decision-1-line.techFrame,line.techFrame);
         hardest = std::max(hardest,rating.level());
         branches.append(encode(line,rating));
     }
     if (improves(key,hardest,value))
         send("COMBO",{{"branches",branches}});
+    if (alternative && !preferSafe) bundle(answers,true);
     return true;
+}
+
+void Search::rankLandings(Nodes& candidates)
+{
+    auto rank = [&](const Node& n) {
+        const int gap = int(std::abs(n.s.d.x-n.s.p.x)+std::abs(n.s.d.y-n.s.p.y));
+        const int edge = stageDistance(stage,n.s.d.x,n.s.d.y);
+        return std::min(n.moves(),maxMoves-2)*60 + edge/5 - gap/2;
+    };
+    std::stable_sort(candidates.begin(),candidates.end(),[&](const auto& a,const auto& b){ return rank(a)>rank(b); });
+}
+
+// Find one approach with a verified punish or a new landing on every
+// branch. The four rollback states live only for this one decision.
+bool Search::cover(const Node& landing, Answers& answers, int end)
+{
+    const bool nested = !landing.line.chases.empty();
+    stopAt = end;
+    std::array<Checkpoint,4> saved;
+    std::array<Node,4> roots;
+    if (!prepare(landing,roots,saved)) return false;
+
+    // Even if the user allows a read, try to give them time to see
+    // the tech in the practice-oriented pass.
+    const int delay = std::clamp(opt.reaction,practical ? 15 : 0,18);
+    const int dir = sign(landing.s.d.x-landing.s.p.x);
+    const int distance = int(std::abs(landing.s.d.x-landing.s.p.x));
+    const int run = std::clamp(int(landing.s.body.runSpeed),20,100);
+    game.load(saved[0].state);
+    Node neutral = roots[0];
+    int busy = 0;
+    while (busy < delay && neutral.s.p.action >= 0xbe && neutral.s.p.action <= 0xd0 &&
+           !neutral.s.p.air && step(neutral,0)) ++busy;
+    const int dash = std::clamp(distance/run-5,0,delay-busy);
+    std::vector<std::vector<uint32_t>> ideas;
+    auto add = [&](std::vector<uint32_t> pads){
+        if (std::find(ideas.begin(),ideas.end(),pads) == ideas.end()) ideas.push_back(std::move(pads));
+    };
+    auto approach = [&](int frames, int x, int wait = 0){
+        std::vector<uint32_t> pads(delay);
+        for (int i = busy+wait; i < std::min(delay,busy+wait+frames); ++i) pads[i] = stick(x,0);
+        add(std::move(pads));
+    };
+    approach(dash,80*dir);
+    approach(0,0);
+    // A roll on the platform above us needs height during the shared
+    // window. The jump itself doesn't have to be a reaction to the roll.
+    if (!neutral.s.p.air && neutral.s.d.y-neutral.s.p.y > 280 && busy < delay)
+    {
+        for (int x : {0,80*dir,-80*dir})
+        {
+            std::vector<uint32_t> pads(delay);
+            const int jump = busy+std::min(dash,std::max(0,delay-busy-10));
+            for (int i = busy; i < jump; ++i) pads[i] = stick(80*dir,0);
+            for (int i = jump; i < delay; ++i) pads[i] = stick(x,0) | (i == jump ? C : 0);
+            add(std::move(pads));
+        }
+    }
+    approach(delay,80*dir);
+    approach(dash-3,80*dir);
+    approach(dash+3,80*dir);
+    approach(delay,45*dir);
+    approach(delay,80*dir,std::max(0,delay-busy-distance/run));
+    approach(4,-80*dir);
+    approach(5,80*dir);
+    // When a move is too slow to start on reaction, derive a few
+    // common prefixes from real in-place hits. Commit to the jump or
+    // attack before the read, then test that exact prefix on every roll.
+    // A shorter probe can suggest inputs but can never be published.
+    const int required = std::max(delay,opt.reaction);
+    auto copyApproach = [&](const Node& n) {
+        std::vector<uint32_t> pads(required);
+        for (int i = 0; i < required && landing.time()+i < n.time(); ++i)
+            pads[i] = n.line.inputs[landing.time()+i].player;
+        add(pads);
+        // A swing that already covers in-place may need to float toward
+        // a roll before we can see the choice. Try holding that drift on
+        // every branch until the player is allowed to change course.
+        const auto press = std::find_if(pads.rbegin(),pads.rend(),[](uint32_t p){ return p & (A|B); });
+        if (press == pads.rend() || press.base() == pads.end()) return;
+        for (int x : {0,80,-80})
+        {
+            std::fill(press.base(),pads.end(),stick(x,0));
+            add(pads);
+        }
+    };
+    bool triedCommit = delay < 10;
+    for (size_t idea = 0; !outOfTime(); ++idea)
+    {
+        if (idea == ideas.size())
+        {
+            if (triedCommit) break;
+            triedCommit = true;
+            Answer probe;
+            punish(roots[0],saved[0],{},probe,14);
+            for (const auto& option : probe.results) copyApproach(option);
+            for (const auto& option : probe.links) copyApproach(option);
+            for (const auto& option : probe.landings) copyApproach(option);
+            if (idea == ideas.size()) break;
+        }
+        const auto shared = ideas[idea];
+        Answers trial(4);
+        // Prove a common approach against the short in-place window and
+        // the more distant roll before spending frames on the other two.
+        punish(roots[0],saved[0],shared,trial[0]);
+        if (trial[0].empty()) continue;
+        if (int(shared.size()) < required)
+        {
+            const auto& a = trial[0];
+            const auto& first = !a.results.empty() ? a.results : !a.links.empty() ? a.links : a.landings;
+            for (size_t k = 0; k < std::min<size_t>(first.size(),3); ++k) copyApproach(first[k]);
+            continue;
+        }
+        for (int i : {dir > 0 ? 2 : 1,dir > 0 ? 1 : 2,3})
+        {
+            punish(roots[i],saved[i],shared,trial[i]);
+            if (trial[i].empty() || outOfTime()) break;
+        }
+        if (std::any_of(trial.begin(),trial.end(),[](const auto& a){ return a.empty(); })) continue;
+        for (auto& a : trial) settle(a);
+        if (!nested) bundle(trial);
+
+        // Give every viable response a turn. Spending the entire budget
+        // on the first roll makes other branches appear to end on contact.
+        int active = int(std::count_if(trial.begin(),trial.end(),[](const auto& a){ return !a.links.empty(); }));
+        for (auto& a : trial)
+        {
+            if (a.links.empty()) continue;
+            const int share = (end-spent())/active--;
+            stopAt = std::min(end,spent()+std::min(share,nested ? 1600 : 3200));
+            if (!outOfTime()) follow(beam(a.links,3),&a);
+            stopAt = end;
+            a.links.clear();
+        }
+        for (auto& a : trial) settle(a);
+        if (std::any_of(trial.begin(),trial.end(),[](const auto& a){
+            return a.best.hits.empty() && a.landings.empty();
+        })) continue;
+        answers = std::move(trial);
+        return true;
+    }
+    return false;
+}
+
+bool Search::solve(const Node& landing, Answers& answers, int end)
+{
+    if (!cover(landing,answers,end)) return false;
+    const bool nested = !landing.line.chases.empty();
+    if (!nested) bundle(answers);
+    for (auto& a : answers)
+    {
+        if (a.best.ko || a.best.distance > 0 || a.contacts.empty() || spent()+400 >= end) continue;
+        // If we can already reach the next landing, save the budget
+        // for covering it rather than retrying the same aerial.
+        if (std::any_of(a.landings.begin(),a.landings.end(),[](const Node& n){
+                return canStart(n.s) && std::abs(n.s.p.x-n.s.d.x) < 500;
+            })) continue;
+        stopAt = std::min(end,spent()+1600);
+        reposition(a);
+    }
+    stopAt = end;
+
+    // Revisit the weakest responses first. A landing is only replaced
+    // once all four new responses have their own verified endings.
+    std::vector<Answer*> pending;
+    for (auto& a : answers)
+    {
+        a.contacts.clear();
+        if (!a.landings.empty() && !a.best.ko && a.best.distance <= 0) pending.push_back(&a);
+        else a.landings.clear();
+    }
+    std::stable_sort(pending.begin(),pending.end(),[](const auto* a,const auto* b){
+        return a->score() < b->score();
+    });
+    int remaining = int(pending.size());
+    for (auto* a : pending)
+    {
+        const int until = spent()+(end-spent())/remaining--;
+        rankLandings(a->landings);
+        for (const auto& next : a->landings)
+        {
+            if (spent()+400 >= until) break;
+            Answers subtree;
+            if (!solve(next,subtree,until)) continue;
+            const int worst = std::min_element(subtree.begin(),subtree.end(),[](const auto& x,const auto& y){
+                return x.score() < y.score();
+            })->score();
+            // An onstage ending is not worth protecting at all costs.
+            // Keep an additional fully covered chase if it can put the
+            // target offstage, even if another response stays onstage
+            // a little farther from the edge. The short route stays
+            // available and ranks separately.
+            const bool pressure = std::any_of(subtree.begin(),subtree.end(),[](const auto& option){
+                return option.score() > Line::onstage;
+            });
+            if (worst >= a->score() || pressure)
+            {
+                a->children = std::move(subtree);
+                break;
+            }
+        }
+        a->landings.clear();
+        if (a->children.empty() && a->best.hits.empty()) return false;
+    }
+    stopAt = end;
+    return nested || bundle(answers);
 }
 
 void Search::chase()
@@ -1643,102 +1978,17 @@ void Search::chase()
     if (landings.empty()) return;
     chasing = true;
     progress();
-    // Try to close the gap to the platform before the reaction. Aim near
-    // the middle: a plan that only covers one roll is not a result.
-    auto rank = [&](const Node& n) {
-        const int gap = int(std::abs(n.s.d.x-n.s.p.x)+std::abs(n.s.d.y-n.s.p.y));
-        // Give longer setups a chance to turn a forced landing into a
-        // finish. Reserve room for a follow-up after the first punish.
-        const int edge = stageDistance(stage,n.s.d.x,n.s.d.y);
-        return std::min(n.moves(),maxMoves-2)*60 + edge/5 - gap/2;
-    };
-    std::stable_sort(landings.begin(),landings.end(),[&](const auto& a, const auto& b){ return rank(a)>rank(b); });
-    const int end = spent() + (printed.empty() ? 16000 : 10500);
-    stopAt = end;
+    rankLandings(landings);
+    // Don't let a long direct string hide a chase off the opening hit.
+    auto opener = std::find_if(landings.begin(),landings.end(),[](const Node& n){ return n.moves() == 1; });
+    if (opener != landings.end()) std::rotate(landings.begin(),opener,opener+1);
+    const int end = spent() + (practical ? 21500 : 32000);
     int found = 0;
     for (const auto& landing : landings)
     {
-        if (outOfTime() || found >= 2) break;
-        std::array<Checkpoint,4> saved;
-        std::array<Node,4> roots;
-        if (!prepare(landing,roots,saved)) continue;
-
-        // Even if the user allows a read, try to give them time to
-        // see the tech in the practice-oriented pass.
-        const int delay = std::clamp(opt.reaction,practical ? 15 : 0,18);
-        const int dir = sign(landing.s.d.x-landing.s.p.x);
-        const int distance = int(std::abs(landing.s.d.x-landing.s.p.x));
-        const int run = std::clamp(int(landing.s.body.runSpeed),20,100);
-        // Determine how much of the reaction window is already consumed
-        // by a grounded attack. Trying to run during those locked frames
-        // would repeat the exact same punish search for every direction.
-        game.load(saved[0].state);
-        Node neutral = roots[0];
-        int busy = 0;
-        while (busy < delay && neutral.s.p.action >= 0xbe && neutral.s.p.action <= 0xd0 &&
-               !neutral.s.p.air && step(neutral,0)) ++busy;
-        const int dash = std::clamp(distance/run-5,0,delay-busy);
-        std::vector<std::vector<uint32_t>> ideas;
-        auto approach = [&](int frames, int x, int wait = 0){
-            std::vector<uint32_t> pads(delay);
-            for (int i = busy+wait; i < std::min(delay,busy+wait+frames); ++i) pads[i] = stick(x,0);
-            if (std::find(ideas.begin(),ideas.end(),pads) == ideas.end()) ideas.push_back(std::move(pads));
-        };
-        approach(dash,80*dir);
-        approach(0,0);
-        approach(delay,80*dir);
-        approach(dash-3,80*dir);
-        approach(dash+3,80*dir);
-        approach(delay,45*dir);
-        approach(delay,80*dir,std::max(0,delay-busy-distance/run));
-        approach(4,-80*dir);
-        approach(5,80*dir);
-        for (auto shared : ideas)
-        {
-            if (outOfTime()) break;
-            std::array<Answer,4> answers;
-            // Check the short in-place window and then the more distant
-            // roll. Missing either rules out this entire shared prefix.
-            punish(roots[0],saved[0],shared,answers[0]);
-            if (answers[0].empty()) continue;
-            if (opt.reaction > delay)
-            {
-                const auto& first = answers[0].results.empty() ? answers[0].links.front() : answers[0].results.front();
-                for (int k = delay; k < opt.reaction; ++k)
-                {
-                    const int frame = landing.time()+k;
-                    shared.push_back(frame < first.time() ? first.line.inputs[frame].player : 0);
-                }
-                answers[0] = {};
-                punish(roots[0],saved[0],shared,answers[0]);
-                if (answers[0].empty()) continue;
-            }
-            for (int i : {dir > 0 ? 2 : 1,dir > 0 ? 1 : 2,3})
-            {
-                punish(roots[i],saved[i],shared,answers[i]);
-                if (answers[i].empty() || outOfTime()) break;
-            }
-            if (std::any_of(answers.begin(),answers.end(),[](const auto& a){ return a.empty(); })) continue;
-
-            // A punish is an ordinary node: pursue up to the same nine
-            // connected moves independently in *each* branch. No branch
-            // can relax the opener, second move, finisher or hit limit.
-            bool complete = bundle(answers);
-            for (auto& answer : answers)
-            {
-                if (answer.links.empty() || outOfTime()) continue;
-                stopAt = std::min(end,spent()+2800);
-                follow(beam(answer.links,3),&answer.results);
-                stopAt = end;
-                if (answer.results.empty()) break;
-                complete |= bundle(answers);
-            }
-            if (complete)
-            {
-                ++found;
-                break;
-            }
-        }
+        if (spent() >= end || found >= 2) break;
+        Answers answers;
+        if (solve(landing,answers,end)) ++found;
     }
 }
 

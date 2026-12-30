@@ -497,7 +497,8 @@ bool demoMatches(const Drill& d, const uint32_t* words, size_t bytes)
     if (frame <= run.lastDemoFrame) return true;
     run.lastDemoFrame = frame;
     const auto& target = run.live.ports[d.opponent];
-    if (frame == line.techFrame && combo::landed(target) != line.tech) return false;
+    for (const auto& chase : line.chases)
+        if (frame == chase.frame && combo::landed(target) != chase.choice) return false;
     const auto hit = std::lower_bound(line.hits.begin(),line.hits.end(),frame,
         [](const auto& h,int at){ return h.frame < at; });
     if (hit == line.hits.end() || hit->frame != frame || frame == 0) return true;
@@ -871,7 +872,8 @@ bool overrideInput(uint32_t* values, int players)
                 // player matches the demonstration. Keep both response
                 // clocks running so either setting can change mid-combo.
                 run.matching &= original && inRange && actual == pads.player;
-                const auto reply = run.response.input(clip.options,run.live.ports[d.opponent],clip.line.tech);
+                const auto choice = clip.line.response(run.response.responses);
+                const auto reply = run.response.input(clip.options,run.live.ports[d.opponent],choice);
                 const auto found = run.matching ? pads.opponent : reply;
                 const auto custom = run.defender.input(run.live.ports[d.opponent],run.live.ports[d.player],
                                                        values[d.opponent],found);

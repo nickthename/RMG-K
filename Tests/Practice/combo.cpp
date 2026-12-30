@@ -170,6 +170,26 @@ static void difficultyTests()
     assert(answer.level() == Difficulty::Hard);
     reaction(answer,9,30);
     assert(answer.level() == Difficulty::TAS && answer.evidence[E::Read].frame == 40);
+    // The only KO can stay above a safe launch, but as soon as a
+    // guaranteed safe KO is visible the risk belongs at the bottom.
+    Line safe, risky, edge, stranded;
+    safe.ko = safe.returned = risky.ko = true;
+    edge.distance = stranded.distance = 2000;
+    stranded.attackerAtRisk = true;
+    assert(RouteRank({safe}).allKO() && !RouteRank({safe}).defer(true));
+    assert(!RouteRank({risky}).defer(false) && RouteRank({risky}).defer(true));
+    assert(RouteRank({stranded}).defer(false) && RouteRank({stranded}).defer(true));
+    assert(!RouteRank({edge}).defer(true) && !RouteRank({edge}).allKO());
+    for (auto* line : {&safe,&risky,&edge}) line->chases.push_back({practice::Tech::Left,10});
+    assert(RouteRank({safe,safe,risky,edge}).defer(false)); // partial coverage isn't a guaranteed KO
+    assert(!RouteRank({safe,safe,risky,safe}).defer(false));
+    assert(RouteRank({safe,safe,risky,safe}).defer(true));
+    auto repeat = edge;
+    repeat.chases.push_back({practice::Tech::Left,20});
+    RouteRank single({safe,edge,safe,safe}), nested({safe,repeat,repeat,repeat,repeat,safe,safe});
+    assert(single.worst == edge.placement() && nested.worst == single.worst);
+    assert(nested.average == single.average);
+
     Line roll, other, inPlace, miss;
     inPlace.inputs.resize(31);
     roll.inputs.resize(45);
@@ -177,12 +197,45 @@ static void difficultyTests()
     miss.inputs.resize(40);
     roll.inputs[29].opponent = left | Z;
     other.inputs[29].opponent = right | Z;
-    std::array<const Line*,4> branches{&inPlace,&roll,&other,&miss};
-    assert(!decisionFrame(branches)); // attacker can cover all four without a read
-    roll.inputs[41].player = right;
-    assert(decisionFrame(branches) == 42); // shortest response has already ended
-    miss.inputs[30].player = A;
-    assert(decisionFrame(branches) == 31);
+    Route branches{inPlace,roll,other,miss};
+    for (size_t i = 0; i < branches.size(); ++i)
+        branches[i].chases.push_back({techChoices[i],30});
+    assert(coverage(branches,18) && !branches[0].chases[0].decision); // identical attacker
+    branches[1].inputs[41].player = right;
+    assert(coverage(branches,11) && branches[0].chases[0].decision == 42); // shortest ended
+    branches[3].inputs[30].player = A;
+    assert(coverage(branches,0) && branches[1].chases[0].decision == 31);
+    assert(!coverage(branches,1));
+
+    // A second landing on just one roll adds three playable paths. Its
+    // reaction is local to that subtree. All siblings still have to agree
+    // on the attacker's inputs through the first reaction window.
+    branches[3].inputs[30].player = 0;
+    Line again = branches[1];
+    again.inputs.resize(100);
+    branches.erase(branches.begin()+1);
+    for (size_t i = 0; i < techChoices.size(); ++i)
+    {
+        auto leaf = again;
+        leaf.chases.push_back({techChoices[i],70,true});
+        if (i == 2) leaf.inputs[81].player = A;
+        branches.insert(branches.begin()+1+i,leaf);
+    }
+    assert(coverage(branches,11));
+    for (size_t i = 1; i <= 4; ++i)
+        assert(branches[i].chases[0].decision == 42 && branches[i].chases[1].decision == 82);
+    branches[2].inputs[75].player = B;
+    assert(!coverage(branches,11)); // early read on the second tech
+    branches[2].inputs[75].player = 0;
+    branches[4].inputs[39].player = C;
+    assert(!coverage(branches,11)); // only one descendant breaks the first prefix
+    branches[4].inputs[39].player = 0;
+    branches[3].chases[1].frame++;
+    assert(!coverage(branches,0));
+    branches[3].chases[1].frame--;
+    assert(coverage(branches,11));
+    branches.erase(branches.begin()+2);
+    assert(!coverage(branches,0)); // never publish partial coverage
 }
 
 void comboTests()
@@ -269,7 +322,25 @@ void comboTests()
     }
     d.action = 0x36;
     assert(!locked(practice::Fighter{}));
-    assert(target.input(opt,d,Tech::Left) == 0); // one chase per route
+    assert(target.input(opt,d,Tech::Left) == 0 && target.responses == 1);
+    Line route;
+    route.chases = {{Tech::Left,12},{Tech::Right,45},{Tech::Miss,95}};
+    // Re-arm only after the next hit. Both early and late attempts use
+    // the next requested response, until that response actually lands.
+    ++info.instance;
+    assert(target.hit(opt,p,d,info));
+    assert(target.input(opt,d,route.response(target.responses)) == (Z | stick(80,0)));
+    d.action = 0x49;
+    for (int i = 0; i < 15; ++i) assert(!target.input(opt,d,route.response(target.responses)));
+    assert(target.responses == 2);
+    ++info.instance;
+    d.action = 0x36;
+    assert(target.hit(opt,p,d,info));
+    assert(!target.input(opt,d,route.response(target.responses)));
+    d.action = 0x43;
+    assert(!target.input(opt,d,route.response(target.responses)));
+    assert(target.responses == 3 && route.response(target.responses) == Tech::Recorded);
+    d.action = 0x36;
     for (int i = target.moves; i < maxMoves; ++i)
     {
         ++info.instance;

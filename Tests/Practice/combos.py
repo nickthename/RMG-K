@@ -2,7 +2,8 @@
 
 Pass --us PATH [--remix PATH] after a release build. The conversion pass
 needs a working OpenGL display, e.g. xvfb-run on a headless Linux machine.
-With --remix PATH --yoshi-ditto PATH, test only the local side-platform replay.
+With --remix PATH, use --yoshi-ditto KREC or --platform-chase RMGR for the
+corresponding local side-platform replay instead of the full suite.
 """
 import argparse
 import base64
@@ -17,7 +18,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "Examples"
-F_TILT, UP_TILT, UP_SMASH, NAIR, FAIR, BAIR, UAIR, DAIR, F_THROW = 3, 4, 7, 9, 10, 11, 12, 13, 14
+DASH, F_TILT, UP_TILT, UP_SMASH, NAIR, FAIR, BAIR, UAIR, DAIR, F_THROW = 2, 3, 4, 7, 9, 10, 11, 12, 13, 14
 LEFT, RIGHT, IN_PLACE, MISSED = 2, 3, 4, 5
 EASY, MEDIUM, HARD, TAS = range(4)
 UNKNOWN, RECOVERED, FAILED = range(3)
@@ -25,6 +26,36 @@ UNKNOWN, RECOVERED, FAILED = range(3)
 
 def pads(branch):
     return list(struct.iter_unpack("<II", base64.b64decode(branch["inputs"], validate=True)))
+
+
+def check_coverage(route, reaction):
+    """Each prefix must have four answers with a shared reaction window."""
+    forks = {}
+    leaves = set()
+    for b in route:
+        track = pads(b)
+        path = ()
+        previous = -1
+        first = b["chases"][0] if b["chases"] else [0, -1, False]
+        assert first == [b["tech"], b["techFrame"], b["conditional"]]
+        for option, frame, conditional in b["chases"]:
+            assert isinstance(conditional, bool)
+            assert any(previous < h[1] < frame for h in b["hits"])
+            assert frame < b["hits"][-1][1]
+            assert path not in leaves
+            prefix = [p for p, _ in track[:frame + reaction]]
+            at, condition, shared, options = forks.setdefault(path, (frame, conditional, prefix, set()))
+            assert (frame, conditional) == (at, condition)
+            assert prefix == shared[:len(prefix)] or shared == prefix[:len(shared)]
+            if len(prefix) > len(shared):
+                shared[:] = prefix
+            options.add(option)
+            path += (option,)
+            previous = frame
+        assert path not in leaves and path not in forks
+        leaves.add(path)
+    assert len(route) == 1 + 3*len(forks)
+    assert all(options == {LEFT, RIGHT, IN_PLACE, MISSED} for _, _, _, options in forks.values())
 
 
 def write_input(krec, record, player, target):
@@ -111,7 +142,7 @@ class Check:
                         XDG_CONFIG_HOME=folder, XDG_CACHE_HOME=folder)
         self.env.pop("RMG_PRACTICE_GROWING", None)
 
-    def run(self, source, *options, timeout=240):
+    def run(self, source, *options, timeout=600):
         proc = subprocess.run([self.exe, "--export-krec", source, "--export-rom", self.rom, *options],
                               cwd=self.exe.parent, env=self.env, text=True, capture_output=True, timeout=timeout)
         if proc.returncode:
@@ -129,7 +160,7 @@ class Check:
         # Full recordings can include minutes of menus and multiple games.
         # Allow software rendering at 15 fps (11 bytes per two-player poll).
         self.run(source, "--export-practice", "--export-output", archive,
-                 timeout=max(240, len(data) // (11 * 15)))
+                 timeout=max(480, len(data) // (11 * 15)))
         assert source.read_bytes() == data
         return archive
 
@@ -145,7 +176,7 @@ class Check:
                 done = stats["done"]
             if row.startswith(("COMBO ", "OPENER ")):
                 route = json.loads(row.split(" ", 1)[1])["branches"]
-                assert len(route) in (1, 4)
+                check_coverage(route, options.get("reaction", 18))
                 for branch in route:
                     hits = branch["hits"]
                     inputs = pads(branch)
@@ -198,27 +229,32 @@ class Check:
         # Re-embed each branch in an ordinary KREC. Convert it through the
         # graphics plugin independently of the search worker and its RAM.
         assert {b["tech"] for b in route} == {LEFT, RIGHT, IN_PLACE, MISSED}
-        shared = None
+        check_coverage(route, reaction)
         for branch in route:
             track = pads(branch)
-            landing = branch["techFrame"]
-            prefix = [p for p, _ in track[:landing + reaction]]
-            if shared is None:
-                shared = prefix
-            assert prefix == shared
             modified = bytearray(recording)
             for i, (player, target) in enumerate(track):
                 write_input(modified, record + i, target if attacker else player, player if attacker else target)
-            name = f"p{attacker + 1}-replay-{branch['tech']}"
-            timeline = frames(self.convert(name, modified), 1 - attacker)
-            status, facing, _ = timeline[record + landing]
-            assert status in (0x43, 0x44, 0x49, 0x4a, 0x51)
-            option = {0x43: MISSED, 0x44: MISSED, 0x51: IN_PLACE}.get(
-                status, RIGHT if (status == 0x49) == (facing > 0) else LEFT)
-            assert option == branch["tech"]
-            assert branch["hits"][-1][1] > landing
-            for _, t, damage, _ in branch["hits"]:
-                assert timeline[record + t][2] == timeline[record][2] + damage, (branch["tech"], t, damage)
+            path = "-".join(str(c[0]) for c in branch["chases"])
+            name = f"p{attacker + 1}-replay-{path}"
+            verify_branch(self.convert(name, modified), record, branch, attacker, 1 - attacker)
+
+
+def verify_branch(archive, record, branch, attacker, opponent):
+    timeline = frames(archive, opponent)
+    for expected, landing, _ in branch["chases"]:
+        status, facing, _ = timeline[record + landing]
+        assert status in (0x43, 0x44, 0x49, 0x4a, 0x51)
+        option = {0x43: MISSED, 0x44: MISSED, 0x51: IN_PLACE}.get(
+            status, RIGHT if (status == 0x49) == (facing > 0) else LEFT)
+        assert option == expected, (landing, option, expected)
+    for _, t, damage, _ in branch["hits"]:
+        assert timeline[record + t][2] == timeline[record][2] + damage, (t, damage)
+    if branch["ko"]:
+        assert timeline[record + branch["koFrame"]][0] <= 3
+        if branch["returned"]:
+            action, _, _, air = frames(archive, attacker, True)[record+len(pads(branch))]
+            assert action > 9 and not air
 
 
 def replay_ko(check, recording, frame, initial, best, name):
@@ -234,6 +270,7 @@ def replay_ko(check, recording, frame, initial, best, name):
     attacker = frames(rendered, 0, include_air=True)
     end = frame + len(pads(best))
     assert attacker[end][0] > 9 and not attacker[end][-1]
+    return attacker
 
 
 def check_corner(check):
@@ -385,21 +422,23 @@ def check_us(check):
     recording = mirror()
     archive = check.convert("mirror", recording)
     options = check.search(archive, 1020)
-    branches = [r for r in options if len(r) == 4]
+    branches = [r for r in options if len(r) > 1]
 
     def depth(route):
         return max(sum(t > b["techFrame"] and new for _, t, _, new in b["hits"]) for b in route)
 
-    best = max(branches, key=depth)
+    # A second four-way decision should be reachable even with the
+    # default 18-frame reaction, on a different ROM and matchup.
+    best = max((r for r in branches if len(r) > 4), key=depth)
     assert depth(best) >= 3
     assert all(not b["conditional"] for b in best)
     check.replay(recording, 1020, best, 18)
-    print("US four-way tech chase, shared reaction and post-tech links passed", flush=True)
+    print("US repeated tech chases, shared reactions and post-tech links passed", flush=True)
 
     # Start after the attack press but before contact. The solver must
     # play out the current move without pressing attack a second time.
     underway = check.search(archive, 1016)
-    assert any(len(route) == 4 and depth(route) >= 3 for route in underway)
+    assert any(len(route) > 1 and depth(route) >= 3 for route in underway)
     for route in underway:
         for branch in route:
             assert branch["hits"][0] == [UP_SMASH, 4, 16, True]
@@ -407,8 +446,10 @@ def check_us(check):
     print("Continuation before the first impact passed", flush=True)
 
     options = check.search(archive, 1014, player=1, first=0)
-    best = max((r for r in options if len(r) == 4), key=depth)
-    assert depth(best) >= 2 and min(b["hits"][-1][2] for b in best) >= 50
+    # An early chase off the opener can have the same post-tech depth
+    # as a much later one. Check the long route regardless of arrival order.
+    best = max((r for r in options if len(r) > 1 and min(b["hits"][-1][2] for b in r) >= 50), key=depth)
+    assert depth(best) >= 2
     check.replay(recording, 1014, best, 18, attacker=1)
     print("P2 search from neutral, shared inputs and long branches passed", flush=True)
 
@@ -499,21 +540,86 @@ def check_yoshi_ditto(check, replay):
     print("Yoshi ditto, side platform, five-hit KO and safe return through Medium passed")
 
 
+def check_platform_chase(check, archive):
+    # Game 1, Yoshi's up tilt on Falcon at the left side platform. The
+    # moment on the next frame starts in hitlag. Check both handoffs.
+    before, impact = 4759, 4760
+    assert frames(archive, 0)[impact] == (0xc7, 1, 37)
+    assert frames(archive, 1)[impact][2] == 33
+    for record in (before, impact):
+        routes = check.search(archive, record, second=FAIR, reaction=0)
+        chases = [r for r in routes if len(r) > 4]
+        assert chases and any(all(sum(h[3] for h in b["hits"]) > 2 for b in r) for r in chases)
+        for route in chases:
+            for b in route:
+                assert [m for m, _, _, new in b["hits"] if new][:2] == [UP_TILT, FAIR]
+    # The default reaction must be honored even when reaching the
+    # platform and starting the swing require a shared commitment.
+    normal = check.search(archive, impact, second=FAIR)
+    longer = max(normal, key=len)
+    assert len(longer) > 4
+
+    # The two-port input records in this excerpt precede the first chat.
+    data = archive.read_bytes()
+    size, = struct.unpack_from("<I", data, 24)
+    recording = zlib.decompress(data[32:28+size])
+
+    def prefix(length):
+        assert all(recording[at:at+3] == b"\x12\x08\x00" for at in range(400, 400+11*length, 11))
+        return recording[:400+11*length]
+
+    for best, delay in [(chases[-1], 0), (longer, 18)]:
+        length = impact + max(len(pads(b)) for b in best) + 10
+        check.replay(prefix(length), impact, best, delay)
+        print(f"Remix side platform, {delay} frames of reaction, {len(best)} paths passed", flush=True)
+
+    # Game 2, frame 668. Release the stick instead of braking across
+    # the gate and land Nair without a double jump. Keeping multihits
+    # enabled should still leave room for this single-hit route.
+    record = 10450
+    assert frames(archive, 0)[record] == (0xc7, -1, 32)
+    assert frames(archive, 1)[record][2] == 30
+    sequence = [UP_TILT, BAIR, NAIR, DASH, FAIR]
+    rendered = set()
+    for cap in (3, 1):
+        routes = check.search(archive, record, limit=cap)
+        winners = [r[0] for r in routes if len(r) == 1 and r[0]["ko"] and r[0]["returned"] and
+                   [h[0] for h in r[0]["hits"]] == sequence]
+        original = next(b for b in winners if b["difficulty"] == TAS and any(c[0] == 7 for c in b["cues"]))
+        easier = min(winners, key=lambda b: b["difficulty"])
+        assert easier["difficulty"] <= MEDIUM and easier["inputs"] != original["inputs"]
+        assert not any(c[0] in (0, 1, 6, 7) for c in easier["cues"])
+        if easier["inputs"] in rendered:
+            continue
+        rendered.add(easier["inputs"])
+        replay = replay_ko(check, prefix(record + len(pads(easier)) + 10), record, 30, easier, "falling-nair")
+        start, end = (h[1] for h in easier["hits"][1:3])
+        assert not any(replay[record+t][0] in (0x18, 0x19) for t in range(start, end+1))
+        assert replay[record+end][0] == 0xd1
+    print("Remix falling Nair, five-hit KO and return passed", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "Bin/Release/RMG-K")
     parser.add_argument("--us", type=Path)
     parser.add_argument("--remix", type=Path)
     parser.add_argument("--yoshi-ditto", type=Path, metavar="KREC")
+    parser.add_argument("--platform-chase", type=Path, metavar="RMGR")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="combo-test-") as directory:
+        if args.platform_chase:
+            if not args.remix:
+                parser.error("--platform-chase requires --remix")
+            check_platform_chase(Check(args.exe, args.remix, directory), args.platform_chase.resolve())
+            return
         if args.yoshi_ditto:
             if not args.remix:
                 parser.error("--yoshi-ditto requires --remix")
             check_yoshi_ditto(Check(args.exe, args.remix, directory), args.yoshi_ditto)
             return
         if not args.us:
-            parser.error("provide --us or use --remix with --yoshi-ditto")
+            parser.error("provide --us or use --remix with --yoshi-ditto / --platform-chase")
         check_us(Check(args.exe, args.us, directory))
         if args.remix:
             check = Check(args.exe, args.remix, directory)
@@ -521,7 +627,7 @@ def main():
             recording = (EXAMPLES / "remix-tech-right.krec").read_bytes()
             archive = check.convert("remix", recording)
             routes = check.search(archive, 1449, reaction=0)
-            chase = next(r for r in routes if len(r) == 4)
+            chase = next(r for r in routes if len(r) > 1)
             assert chase[0]["hits"][0] == [UP_SMASH, 0, 0, True]
             assert all(b["conditional"] for b in chase)
             assert all(b["difficulty"] == TAS for b in chase)

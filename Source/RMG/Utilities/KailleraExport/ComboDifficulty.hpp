@@ -43,9 +43,22 @@ struct Motion
 // Add demands from the attacker track to the observed movement and
 // any timing windows measured by the emulator.
 Execution controls(const Line& line, Execution cost = {});
-// First frame requiring a different player input across the four tech
-// responses. Zero means the player can play all four the same way.
-int decisionFrame(const std::array<const Line*,4>& branches);
+
+// A direct KO or a KO against every tech is the exception to deferring
+// risky returns, and only if no safer KO is visible at this difficulty.
+struct RouteRank
+{
+    explicit RouteRank(const Route& route);
+    int worst = Line::koScore(true);
+    double average = 0;
+    bool unconfirmed = false;
+    bool allKO() const { return worst >= Line::koScore(false); }
+    bool defer(bool hasSafeKO) const { return unconfirmed && (hasSafeKO || !allKO()); }
+};
+
+// Routes are the playable leaves in techChoices order, depth first.
+// Check every fork, then mark its first different attacker input (if any).
+bool coverage(Route& route,int minReaction);
 void reaction(Execution& execution, int frames, int landing);
 
 // The practice search budgets two samples for turning the stick. Keep

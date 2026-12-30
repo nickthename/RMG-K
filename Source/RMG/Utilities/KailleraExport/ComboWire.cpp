@@ -55,10 +55,15 @@ QJsonObject encode(const Line& line, const Execution& execution)
         const auto& fact = execution.evidence[i];
         if (fact.count) cues.append(QJsonArray{i,fact.frame,fact.count});
     }
+    QJsonArray chases;
+    for (const auto& event : line.chases)
+        chases.append(QJsonArray{int(event.choice),event.frame,event.conditional});
+    // Preserve the original first-landing fields for single-chase clients.
+    const auto first = line.chases.empty() ? Chase{practice::Tech::Recorded,-1} : line.chases.front();
     return {{"inputs",QString::fromLatin1(pads.toBase64())}, {"hits",hits},
             {"difficulty",int(execution.level())},{"cues",cues},
-            {"tech",int(line.tech)}, {"techFrame",line.techFrame},
-            {"conditional",line.conditional}, {"ko",line.ko},
+            {"chases",chases},{"tech",int(first.choice)},{"techFrame",first.frame},
+            {"conditional",first.conditional}, {"ko",line.ko},
             {"distance",line.distance},{"recovery",int(line.recovery)},{"attempts",line.attempts},
             {"attackerAtRisk",line.attackerAtRisk},
             {"koFrame",line.koFrame}, {"returned",line.returned}};
@@ -74,9 +79,6 @@ bool decode(const QJsonObject& json, Line& line, Execution& execution)
     const auto tech = json["tech"].toInt(-1);
     if (tech < 0 || tech > int(practice::Tech::Miss) || tech == int(practice::Tech::Random)) return false;
     line = {};
-    line.tech = practice::Tech(tech);
-    line.techFrame = json["techFrame"].toInt(-1);
-    line.conditional = json["conditional"].toBool();
     line.ko = json["ko"].toBool();
     line.koFrame = json["koFrame"].toInt();
     line.returned = json["returned"].toBool();
@@ -89,8 +91,6 @@ bool decode(const QJsonObject& json, Line& line, Execution& execution)
         line.attempts < 0 || line.attempts > 16 || (line.ko && line.distance) ||
         (line.distance <= 0 && line.attempts) || (recovery && !line.attempts)) return false;
     line.recovery = Recovery(recovery);
-    if ((tech == 0 && line.techFrame != -1) ||
-        (tech != 0 && (line.techFrame < 1 || line.techFrame >= pads.size()/8))) return false;
     for (int i = 0; i < pads.size(); i += 8)
         line.inputs.push_back({qFromLittleEndian<quint32>(pads.constData()+i),
                                qFromLittleEndian<quint32>(pads.constData()+i+4)});
@@ -103,6 +103,24 @@ bool decode(const QJsonObject& json, Line& line, Execution& execution)
             h[2].toInt(-1) < 0 || h[2].toInt() > 999) return false;
         line.hits.push_back({Move(h[0].toInt()),h[1].toInt(),h[2].toInt(),h[3].toBool()});
     }
+    auto chases = json["chases"].toArray();
+    const int frame = json["techFrame"].toInt(-1);
+    if (!json.contains("chases") && tech) chases.append(QJsonArray{tech,frame,json["conditional"]});
+    if (chases.size() >= hits.size()) return false;
+    auto hit = line.hits.cbegin();
+    for (const auto& value : chases)
+    {
+        const auto c = value.toArray();
+        if (c.size() != 3) return false;
+        const int choice = c[0].toInt(-1), at = c[1].toInt(-1);
+        if (choice < int(practice::Tech::Left) || choice > int(practice::Tech::Miss) ||
+            !c[2].isBool() || hit == line.hits.cend() || hit->frame >= at) return false;
+        while (hit != line.hits.cend() && hit->frame < at) ++hit;
+        if (hit == line.hits.cend() || hit->frame == at) return false;
+        line.chases.push_back({practice::Tech(choice),at,c[2].toBool()});
+    }
+    if (int(line.response(0)) != tech || frame != (line.chases.empty() ? -1 : line.chases.front().frame))
+        return false;
     if (!json["cues"].isArray()) return false;
     execution = {};
     for (const auto& item : json["cues"].toArray())

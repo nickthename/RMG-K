@@ -1,5 +1,6 @@
 #include "ComboDifficulty.hpp"
 
+#include <cmath>
 #include <cstdlib>
 
 namespace KailleraExport::Combo
@@ -248,18 +249,65 @@ Execution controls(const Line& line, Execution cost)
     return cost;
 }
 
-int decisionFrame(const std::array<const Line*,4>& branches)
+RouteRank::RouteRank(const Route& route)
+{
+    // The weakest response determines placement. Break ties by giving
+    // each choice equal weight at its own fork. Splitting one roll into
+    // four movies shouldn't make that roll count four times as much.
+    for (const auto& branch : route)
+    {
+        worst = std::min(worst,branch.placement());
+        average += std::ldexp(double(branch.placement()),-2*int(branch.chases.size()));
+        unconfirmed |= branch.returnUnconfirmed();
+    }
+}
+
+namespace
+{
+using Iter = Route::iterator;
+
+int decisionFrame(Iter first, Iter end)
 {
     // A finished branch stops placing constraints on the controller.
     // Compare the others even if the shortest branch has already ended.
-    const Line* longest = branches.front();
-    for (const auto* branch : branches)
-        if (branch->inputs.size() > longest->inputs.size()) longest = branch;
+    const auto longest = std::max_element(first,end,[](const Line& a,const Line& b){
+        return a.inputs.size() < b.inputs.size();
+    });
     for (size_t i = 0; i < longest->inputs.size(); ++i)
-        for (const auto* branch : branches)
-            if (i < branch->inputs.size() && branch->inputs[i].player != longest->inputs[i].player)
+        for (auto it = first; it != end; ++it)
+            if (i < it->inputs.size() && it->inputs[i].player != longest->inputs[i].player)
                 return int(i)+1;
     return 0;
+}
+
+bool checkFork(Iter first, Iter end, size_t depth, int minReaction)
+{
+    if (end-first == 1) return first->chases.size() == depth;
+    if (end-first < 4 || first->chases.size() <= depth) return false;
+    const auto& landing = first->chases[depth];
+    const int decision = decisionFrame(first,end);
+    if (decision && decision <= landing.frame+minReaction) return false;
+
+    auto it = first;
+    for (auto choice : techChoices)
+    {
+        auto begin = it;
+        while (it != end && it->response(depth) == choice)
+        {
+            auto& event = it->chases[depth];
+            if (event.frame != landing.frame || event.conditional != landing.conditional) return false;
+            event.decision = decision;
+            ++it;
+        }
+        if (it == begin || !checkFork(begin,it,depth+1,minReaction)) return false;
+    }
+    return it == end;
+}
+}
+
+bool coverage(Route& route, int minReaction)
+{
+    return checkFork(route.begin(),route.end(),0,minReaction);
 }
 
 void reaction(Execution& e,int frames,int landing)

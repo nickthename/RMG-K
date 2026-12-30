@@ -681,6 +681,31 @@ int main()
     assert(status().phase==Phase::Error);
     cancel();
     endFile();
+    // The first tech matches, but the second is a missed tech rather
+    // than an in-place tech. Watch must catch a later divergence too.
+    lesson->line.hits.clear();
+    lesson->line.chases = {{Tech::Miss,1},{Tech::InPlace,2}};
+    assert(queue(&d));
+    beginFile();
+    frame(3);
+    pad = 0;
+    assert(overrideInput(values,2));
+    pad = Right;
+    assert(overrideInput(values,2));
+    frame(3);
+    assert(status().watching);
+    pad = 0;
+    word(0x40024) = 0x43;
+    assert(overrideInput(values,2));
+    frame(3);
+    assert(status().watching && status().demoFrame == 1);
+    assert(overrideInput(values,2));
+    frame(3);
+    assert(status().phase == Phase::Error);
+    word(0x40024) = 10;
+    cancel();
+    endFile();
+
     d.lessons.clear();
     n02::playbackBeginStream();
     assert(!queue(&d));

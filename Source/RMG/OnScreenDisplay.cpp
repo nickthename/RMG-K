@@ -828,8 +828,12 @@ static void renderPractice(const practice::Status& state)
         if (state.lesson && i == menu::DIType && state.defense.di == practice::DI::AsFound &&
             state.lesson->options.direction < 0) value += " (none)";
         if (state.lesson && i == menu::Techs && state.defense.techs.front() == practice::Tech::AsFound &&
-            state.lesson->line.tech != practice::Tech::Recorded)
-            value += " (" + setting.label(int(state.lesson->line.tech)) + ")";
+            !state.lesson->line.chases.empty())
+        {
+            const auto& chases = state.lesson->line.chases;
+            value += chases.size() == 1 ? " (" + setting.label(int(chases.front().choice)) + ")"
+                                       : " (" + std::to_string(chases.size()) + " chases)";
+        }
         label(202,row,selected ? "<  " + value + "  >" : value,ink);
     }
     if (state.picker < 0)
