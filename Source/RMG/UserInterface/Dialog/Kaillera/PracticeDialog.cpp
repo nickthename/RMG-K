@@ -1516,6 +1516,7 @@ void PracticeDialog::seekRoute(int frame)
     const auto& line = comboTrack->lesson->line;
     const int length = int(line.inputs.size());
     const int at = std::clamp(frame,0,length);
+    const bool stepping = std::abs(at-comboTrack->index) == 1;
     comboTrack->index = at;
     comboTrack->update();
     finder->setFrame(at);
@@ -1527,7 +1528,7 @@ void PracticeDialog::seekRoute(int frame)
     for (const auto& hit : line.hits) if (hit.frame <= at) damage = hit.damage;
     const auto target = QString("%1   %2%").arg(fighter(d.character)).arg(d.damage+damage);
     headline->setText(line.ko ? target : target+QString("     ·     +%1%").arg(damage));
-    updatePicture();
+    updatePicture(stepping);
 }
 
 void PracticeDialog::moveBy(int frames)
@@ -1536,39 +1537,42 @@ void PracticeDialog::moveBy(int frames)
     else timeline->jump(cursor+frames);
 }
 
-void PracticeDialog::updatePicture()
+void PracticeDialog::updatePicture(bool stepping)
 {
     if (training) return;
     const auto& g = timeline->games[timeline->current];
     const auto& frames = archive->frames;
+    const auto& lesson = comboTrack->lesson;
+    const int start = frames[cursor].record;
+    const int record = start+(lesson ? comboTrack->index : 0);
     QImage image;
-    if (comboTrack->lesson)
+    if (preview)
     {
-        const int start = frames[cursor].record;
-        if (preview) image = preview->image(start+comboTrack->index,start,
-            start+int(comboTrack->lesson->line.inputs.size()),clock->isActive());
-        if (image.isNull())
+        // Keep the next frames warm for the step buttons as well as Play.
+        image = preview->image(record,lesson ? start : frames[g.start].record,
+            lesson ? start+int(lesson->line.inputs.size()) : frames[g.end].record,
+            clock->isActive() || stepping);
+    }
+    if (image.isNull())
+    {
+        const bool waiting = preview && preview->waiting(record);
+        // A cache miss can happen in either direction. Don't flash the
+        // archive's one-second thumbnail or a loading badge for one step.
+        if (stepping && waiting && !screen->frame.isNull()) return;
+        if (lesson)
         {
             if (!clock->isActive() || !comboTrack->index)
             {
-                screen->seeking = preview && preview->waiting(start+comboTrack->index);
+                screen->seeking = waiting;
                 screen->update();
             }
             return;
         }
-        screen->seeking = false;
-        screen->approximate = false;
-        screen->frame = image;
-        screen->update();
-        return;
+        // Keep immediate thumbnail feedback for larger paused seeks.
+        if (clock->isActive() && waiting && !screen->approximate &&
+            !screen->frame.isNull() && cursor>g.start) return;
     }
-    if (preview) image = preview->image(frames[cursor].record,frames[g.start].record,
-                                       frames[g.end].record,clock->isActive());
-    // During continuous playback the clock already waits for a late frame.
-    // Hold the sharp picture until it arrives instead of flashing a thumbnail.
-    // Explicit timeline jumps pause first and still get immediate feedback.
-    if (image.isNull() && clock->isActive() && preview && preview->waiting(frames[cursor].record)
-        && !screen->approximate && !screen->frame.isNull() && cursor>g.start) return;
+    screen->seeking = false;
     screen->approximate = archive->compact() && image.isNull();
     screen->frame = image.isNull() ? archive->image(cursor) : image;
     screen->update();
@@ -1579,6 +1583,7 @@ void PracticeDialog::seek(int i)
     if (comboTrack->lesson) return seekRoute(comboTrack->index);
     const auto& frames = archive->frames;
     const int oldGame = timeline->current;
+    const int previous = cursor;
     cursor = std::clamp(i,0,int(frames.size())-1);
     timeline->current = timeline->gameAt(cursor);
     timeline->index = cursor;
@@ -1593,7 +1598,7 @@ void PracticeDialog::seek(int i)
         if (!item || item->data(FrameIndex).toInt()!=cursor)
             moments->scrollToItem(moments->item(headers.value(f.game)),QAbstractItemView::PositionAtTop);
     }
-    updatePicture();
+    updatePicture(std::abs(cursor-previous) == 1 && oldGame == timeline->current);
     const auto& p = f.ports[player()];
     const auto& o = f.ports[opponent()];
     const auto myStock = portrait(archive->stock(f.game,player()),3);
@@ -1686,7 +1691,9 @@ void PracticeDialog::saveSituation()
     item.romHash = QByteArray::fromHex(archive->digest().toLatin1());
     const auto& f = item.drill.handoff;
     const int at = handoffIndex();
-    item.picture = at==cursor && !screen->frame.isNull() ? screen->frame : archive->image(at);
+    // The screen can still be holding the previous frame during a seek.
+    const bool current = at == cursor && !comboTrack->lesson && !(preview && preview->waiting(f.record));
+    item.picture = current && !screen->frame.isNull() ? screen->frame : archive->image(at);
     QString name = QString("%1 vs %2").arg(fighter(f.ports[player()].character),fighter(f.ports[opponent()].character));
     if (auto* row = moments->currentItem(); row && row->isSelected() &&
         !row->data(Header).toBool() && row->data(FrameIndex).toInt()==cursor) name = row->text();

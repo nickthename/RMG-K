@@ -290,8 +290,8 @@ struct Preview
     int first = 0, end = -1, last = -1, total = 0;
     int ports = 0, recorded = 0, handoff = 0, player = 0, opponent = 1;
     std::vector<practice::combo::Pads> track;
-    // Rewind often while stepping through a combo. Keep a small, local
-    // set of states, including a warm-up point just before the handoff.
+    // Keep a few local states behind the playhead for backward steps.
+    // A combo also needs a warm-up point just before its first pad.
     QMap<int,QByteArray> checkpoints;
     bool changed = false;
     bool drawing = true;
@@ -372,22 +372,29 @@ struct Preview
 
     void cachePosition(int record)
     {
-        if (track.empty())
-        {
-            // A combo selected from a paused replay usually starts inside
-            // this window. Retain a single warm-up before its first pad.
-            if (record != first-5) return;
-            checkpoints.clear();
-        }
-        else if (record < handoff-5 || (record-handoff+5)%36 || checkpoints.contains(record)) return;
+        constexpr int interval = 36;
+        const int anchor = (track.empty() ? first : handoff)-5;
+        // Also save the run-up to a paused seek. The first backward
+        // cache miss is just before the warm-up for that seek.
+        if (record < anchor-(track.empty() ? 2*interval : 0) ||
+            (record-anchor)%interval || checkpoints.contains(record)) return;
         QByteArray bytes(maxState,Qt::Uninitialized);
         Snapshot state{reinterpret_cast<unsigned char*>(bytes.data()),maxState,0,record};
         if (core->coreDoCommand(M64CMD_ROLLBACK_SAVE_STATE,0,&state)!=M64ERR_SUCCESS ||
             state.len<1 || state.len>maxState) return;
         bytes.resize(state.len);
         bytes.squeeze();
-        if (checkpoints.size() >= 5) checkpoints.erase(++checkpoints.begin());
         checkpoints.insert(record,std::move(bytes));
+        if (checkpoints.size() > 5)
+        {
+            // Pin the handoff on a combo. On the original replay drop
+            // the most distant checkpoint in either direction.
+            auto oldest = checkpoints.begin();
+            if (track.empty() && checkpoints.lastKey()-record > record-oldest.key())
+                checkpoints.remove(checkpoints.lastKey());
+            else
+                checkpoints.erase(!track.empty() && oldest.key() == anchor ? ++oldest : oldest);
+        }
     }
 
     void render(int& record)
@@ -454,10 +461,19 @@ struct Preview
                     saved = checkpoint.key();
                     bytes = checkpoint.value();
                 }
-                else
+                if (bytes.isEmpty() || anchor-saved > 600)
                 {
-                    if (!workingCache.isEmpty()) bytes = restore(workingCache,anchor,saved);
-                    if (bytes.isEmpty()) bytes = restore(cache,anchor,saved);
+                    // A far-away checkpoint from another seek mustn't
+                    // displace a newer one in the local recording cache.
+                    int at = -1;
+                    QByteArray disk;
+                    if (!workingCache.isEmpty()) disk = restore(workingCache,anchor,at);
+                    if (disk.isEmpty()) disk = restore(cache,anchor,at);
+                    if (!disk.isEmpty() && at > saved)
+                    {
+                        saved = at;
+                        bytes = std::move(disk);
+                    }
                 }
                 if (bytes.isEmpty())
                 {

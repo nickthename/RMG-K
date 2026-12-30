@@ -104,16 +104,16 @@ public:
         changeTrack();
     }
 
-    QImage image(int record,int begin,int end,bool playing)
+    QImage image(int record,int begin,int end,bool prefetch)
     {
         target = record;
         start = begin;
         limit = end;
-        if (!playing && record == begin && from < 0)
+        if (!prefetch && record == begin && from < 0)
             if (const auto* still = images.object(record)) return *still;
-        if (available && (record<from || record>to || (playing && record+refill>to && to<end)))
+        if (available && (record<from || record>to || (prefetch && record+refill>to && to<end)))
         {
-            if (playing)
+            if (prefetch)
             {
                 debounce.stop();
                 request();
@@ -162,7 +162,8 @@ private:
     {
         if (!socket || !target || !available) return;
         const int through = std::min(limit,target+ahead);
-        const bool extend = target>=from && target<=to;
+        // A step across the end of a paused batch is still sequential.
+        const bool extend = from >= 0 && target>=from && target<=to+1;
         // Conversion can move the end of the game while the same paused
         // frame is requested again. Never send an empty extension.
         if (extend && through<=to) return;

@@ -49,7 +49,7 @@ private:
     void indexGames(int from = 0);
     void search(int from = 0);
     void seek(int index);
-    void updatePicture();
+    void updatePicture(bool stepping = false);
     void updateStamp(int start,int end);
     void toggle();
     void pause();
