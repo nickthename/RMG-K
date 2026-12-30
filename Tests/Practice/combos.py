@@ -712,6 +712,11 @@ def check_falcon(check, replay):
         assert any(b["difficulty"] <= HARD and len(b["hits"]) >= 3 and
                    b["hits"][-1][0] == B_THROW and NAIR <= b["hits"][-2][0] <= DAIR
                    for b in lines)
+        # A finisher goal must still leave room to find the setup.
+        forced = check.search(archive, record, player=1, finish=UP_B)
+        assert all(b["hits"][-1][0] == UP_B for r in forced for b in r)
+        assert any(len(r) == 1 and r[0]["won"] for r in forced)
+        print("Falcon Dive finisher goal passed", flush=True)
     else:
         assert frames(archive, 0)[record][2] == 51
         render("juggle", [UP_SMASH, UAIR, UAIR, UAIR, DAIR], MEDIUM)

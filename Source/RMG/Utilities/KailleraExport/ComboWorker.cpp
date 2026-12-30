@@ -1366,6 +1366,11 @@ struct Search
     Nodes linkStarts;
     bool deferLinks = true;
 
+    // A special can finish the juggle in the air. Keep the ordinary
+    // setup budget for that search. Spending more of it on landings
+    // and regrabs can eliminate the launch that sets up the special.
+    bool specialFinish() const { return opt.finish >= UpB && opt.finish <= DownB; }
+
     void attempt(const Node& start, const Checkpoint& checkpoint, const std::vector<Plan>& plans,
                  int window, Nodes& next, Answer* answer)
     {
@@ -1376,7 +1381,7 @@ struct Search
             game.load(checkpoint.state);
             const int before = spent();
             const bool defer = deferLinks && plan.kind == Plan::Link && !answer && !chasing &&
-                               start.moves() && opt.second == Any && opt.finish == Any;
+                               start.moves() && opt.second == Any && (opt.finish == Any || specialFinish());
             trial(start,plan,defer ? linkStarts : next,answer,opening,window);
             if (plan.kind != Plan::Ordinary && !chasing)
             {
@@ -1447,7 +1452,7 @@ struct Search
         // landing lag paid inside the same defender recovery window.
         if (!root.s.p.air || path.size() < 4 || outOfTime() ||
             (required >= Nair && required <= Dair)) return;
-        const bool specific = required != Any || opt.finish != Any;
+        const bool specific = required != Any || (opt.finish != Any && !specialFinish());
         for (bool fast : {true,false})
         {
             if (outOfTime()) return;
