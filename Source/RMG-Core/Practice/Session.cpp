@@ -160,6 +160,11 @@ CORE_EXPORT combo::Detail Sampler::inspect(const uint32_t* words, size_t bytes, 
     d.animation = ram.ReadF32(*obj+0x78).value_or(-1);
     d.launchX = ram.ReadF32(*ft+0x54).value_or(0);
     d.launchY = ram.ReadF32(*ft+0x58).value_or(0);
+    // The Z timer counts through hitlag. AttackAir's motion flag 1
+    // selects aerial landing lag until the autocancel window opens.
+    d.sinceZ = ram.ReadU32(*ft+0x160).value_or(65536);
+    d.landingLag = s->actionStateId >= 0xd1 && s->actionStateId <= 0xd5 &&
+                   ram.ReadU32(*ft+0x180).value_or(0) != 0;
     const auto attr = ram.ReadU32(*ft+0x9c8);
     if (!attr) return d;
     const auto value = [&](int off) {

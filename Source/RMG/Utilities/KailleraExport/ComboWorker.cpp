@@ -357,14 +357,25 @@ struct Search
         return true;
     }
 
-    bool step(Node& n, uint32_t pad, const Pads* prefix = nullptr)
+    bool step(Node& n, uint32_t pad, const Pads* prefix = nullptr, bool cancel = true)
     {
         if (n.time() >= maxLength) return false;
         const auto before = n.s.d;
+        if (cancel) pad = landingInput(n.s,stage,pad);
         Pads pads{pad,n.guard.input(opt,before,Tech::Recorded)};
         if (prefix) pads.opponent = prefix->opponent;
         game.step(pads);
-        const auto after = game.read();
+        auto after = game.read();
+        // A moving platform, an unfamiliar animation or a change of
+        // drift can beat the prediction. Retry just this input on the
+        // actual landing frame. Never rewrite a shared tech response.
+        if (cancel && !(pad & Z) && n.s.p.air && after.p.action >= 0xd6 && after.p.action <= 0xdb)
+        {
+            restore(n);
+            pads.player |= Z;
+            game.step(pads);
+            after = game.read();
+        }
         n.line.inputs.push_back(pads);
         if (!after.p.present || !after.d.present || after.p.action <= 9 ||
             after.p.damage > n.s.p.damage || after.d.damage < before.damage) return false;
@@ -435,7 +446,7 @@ struct Search
             const auto& p = s.p;
             const uint32_t pad = homePad(s,stage);
             if (i >= line.koFrame) inputs.push_back({});
-            inputs[i].player = gentle ? steer(inputs,i,pad) : pad;
+            inputs[i].player = landingInput(s,stage,gentle ? steer(inputs,i,pad) : pad);
             game.step(inputs[i]);
             const auto now = game.read();
             if (!now.p.present || now.p.action <= 9 || now.p.stocks < p.stocks ||
@@ -718,7 +729,8 @@ struct Search
                     if (strictest == Window::Exact) break;
                 }
             }
-            if (guide && i >= start) result.inputs[i].player = steer(result.inputs,i,homePad(prev,stage));
+            if (guide && i >= start)
+                result.inputs[i].player = landingInput(prev,stage,steer(result.inputs,i,homePad(prev,stage)));
             game.step(result.inputs[i]);
             const auto now = game.read();
             motion.observe(prev,now,i+1);
@@ -767,7 +779,8 @@ struct Search
             if (!locked(prev.d) || landed(prev.d) != Tech::Recorded) free = true;
             if (free && j >= 24) break;
             const int at = int(result.inputs.size());
-            const auto pad = guide && at >= start ? steer(result.inputs,at,homePad(prev,stage)) : 0u;
+            const auto pad = landingInput(prev,stage,
+                guide && at >= start ? steer(result.inputs,at,homePad(prev,stage)) : 0u);
             game.step({pad,0});
             const auto now = game.read();
             if (!now.d.present || !now.p.present || now.p.action <= 9 ||
@@ -1060,66 +1073,35 @@ struct Search
         if (extend && n.level != Difficulty::TAS) next.push_back(n);
     }
 
-    // Aim for a single Z-cancel after contact, as the hit pause can
-    // consume a press made on approach. A missed prediction is paid
-    // for by the actual landing lag in this trial.
-    bool nearFloor(const Position& s) const
-    {
-        const auto& p = s.p;
-        const float x = p.x+4*s.body.vx;
-        const float reach = -6*p.vy+21*s.body.gravity;
-        for (const auto& floor : stage.floors)
-        {
-            if (x < floor.left || x > floor.right) continue;
-            const float gap = p.y-floor.height(x);
-            if (gap >= 0 && gap <= reach) return true;
-        }
-        return false;
-    }
-
     // Follow the same moves from the actual handoff. Recreate the
     // defender's DI at each new contact, even when its frame or launch
     // direction changes. The old controller track is just a proposal.
-    enum class Cancel { Original, Predict, AfterContact };
     bool replayInputs(const Line& model, int last, const std::vector<uint32_t>& pads,
-                      Line& line, Execution& rating, Cancel cancel)
+                      Line& line, Execution& rating)
     {
         Node n = origin;
         n.line.chases = model.chases;
-        const bool retime = cancel == Cancel::AfterContact;
+        const int shared = model.chases.empty() ? 0 : model.lastLanding()+opt.reaction;
         game.load(game.root.state);
-        bool cancelled = false, connected = false;
         ++trials;
         while (n.time() < std::min(maxLength,last+10) && n.line.hits.size() < model.hits.size())
         {
             const bool prefix = n.time() < model.lastLanding();
             if (!prefix && n.moves() && !locked(n.s.d)) return false;
-            const auto& p = n.s.p;
             auto pad = n.time() < last ? pads[n.time()] : 0u;
-            // A falling aerial can land several frames earlier. Delay
-            // its single landing cancel until after impact so hitlag
-            // can't consume it. Discard old Z taps even after landing.
+            // A different approach changes both touchdown and hitlag.
+            // Retire old Z taps and time them again on the new path.
+            const bool retime = n.time() >= shared;
             if (retime) pad &= ~Z;
-            if (!p.air || (pad & A)) cancelled = connected = false;
-            if (cancel != Cancel::Original && p.air && p.action >= 0xd1 && p.action <= 0xd5)
-            {
-                pad &= ~Z;
-                if (!cancelled && (!retime || connected) && p.vy < 0 && p.hitlag <= 1 && nearFloor(n.s))
-                {
-                    pad |= Z;
-                    cancelled = true;
-                }
-            }
             const auto hit = n.line.hits.size();
             // A release edit can follow a tech chase. Replay both
             // controllers through that landing, then recompute hitlag
             // DI on the new contacts. Verification checks every fork.
-            if (!step(n,pad,prefix ? &model.inputs[n.time()] : nullptr)) return false;
+            if (!step(n,pad,prefix ? &model.inputs[n.time()] : nullptr,retime)) return false;
             if (hit < n.line.hits.size())
             {
                 if (model.hits[hit].move != n.line.hits[hit].move ||
                     model.hits[hit].newMove != n.line.hits[hit].newMove) return false;
-                connected = true;
             }
             if (n.line.ko) break;
         }
@@ -1150,7 +1132,7 @@ struct Search
             const int start = game.frames, before = spent(), recovery = recoveryFrames;
             Line line;
             Execution rating;
-            const bool valid = replayInputs(model,model.hits.back().frame,pads,line,rating,Cancel::Original);
+            const bool valid = replayInputs(model,model.hits.back().frame,pads,line,rating);
             used += game.frames-start;
             recoveryFrames = recovery;
             checkFrames += spent()-before;
@@ -1165,13 +1147,12 @@ struct Search
         }
     }
 
-    int retry(Example& example, const Line& source, const std::vector<uint32_t>& pads, bool retime)
+    int retry(Example& example, const Line& source, const std::vector<uint32_t>& pads)
     {
         const int start = game.frames, before = spent();
         Line line;
         Execution rating;
-        const bool valid = replayInputs(example.line,source.hits.back().frame,pads,line,rating,
-                                        retime ? Cancel::AfterContact : Cancel::Predict);
+        const bool valid = replayInputs(example.line,source.hits.back().frame,pads,line,rating);
         checkFrames += spent()-before;
         const int frames = game.frames-start;
         progress();
@@ -1191,7 +1172,7 @@ struct Search
         auto options = aerialAlternatives(example.line);
         for (size_t i = example.triedAerial ? 1 : 0; i < options.size(); ++i)
         {
-            aerialFrames += retry(example,example.line,options[i],true);
+            aerialFrames += retry(example,example.line,options[i]);
             example.triedAerial = true;
             if (firstOnly || aerialFrames >= budget || example.best <= Difficulty::Medium) break;
         }
@@ -1211,7 +1192,7 @@ struct Search
             if (pads == previous) continue;
             previous = std::move(pads);
             const auto best = example.best;
-            practiceFrames += retry(example,source,previous,false);
+            practiceFrames += retry(example,source,previous);
             if (example.best <= Difficulty::Medium || (alternate && example.best < best)) break;
         }
     }
@@ -1219,15 +1200,15 @@ struct Search
     // One trial starts at a saved actionable frame or in a move already
     // under way. Keep playing it through recovery, including all later hits
     // of a drill. The next node can itself lead to another complete search.
-    void trial(const Node& root, const Plan& plan, Nodes& next, Answer* answer, bool opening, int window = maxLength)
+    void trial(const Node& root, const Plan& plan, Nodes& next, Answer* answer, bool opening,
+               int window = maxLength, bool tryLandingHit = false)
     {
         ++trials;
         Node n = root;
         const bool continuing = plan.pads.empty();
         bool connected = continuing && n.moves();
         bool grabbed = captured(n.s.d.action);
-        bool fast = false, cancelled = false;
-        int falling = 0;
+        bool fast = false, triedLanding = tryLandingHit;
         const int press = int(plan.pads.size())-1;
         int until = continuing ? 106 : press + startup(n.s.p.character,plan.move) +
                     (plan.move >= UpB ? 54 : plan.move == Dair || plan.move == Nair ? 21 : 11);
@@ -1258,21 +1239,40 @@ struct Search
                 pad = stick(plan.drift,0);
                 if (p.vy < 0 && p.hitlag <= 1)
                 {
-                    if (plan.fast && !fast) pad = stick(0,-80);
+                    // Before impact the fast fall may be what reaches
+                    // the opponent. Afterward pay for a heavy landing
+                    // only if the descent actually buys time.
+                    if (plan.fast && !fast)
+                    {
+                        if (!connected || fastFallHelps(n.s,stage,plan.drift)) pad = stick(0,-80);
+                        else fast = true; // commit to coasting even if the next tick would tie
+                    }
                     if (practical) pad = steer(n.line.inputs,n.time(),pad);
                     fast |= !practical || int8_t(pad) < -53;
-                    if (p.action >= 0xd1 && p.action <= 0xd5 && (practical ?
-                        connected && !cancelled && nearFloor(n.s) : p.hitlag == 1 || falling++ % 8 == 0))
+                    // A few aerials have a separate hitbox on landing.
+                    // Branch only when we would actually tap Z and keep
+                    // the uncancelled version only if that hit connects.
+                    if (!triedLanding && landingAttack(p.character,action(p.action)) &&
+                        (landingInput(n.s,stage,pad) & Z) && !outOfTime())
                     {
-                        pad |= Z;
-                        cancelled = true;
+                        triedLanding = true;
+                        Checkpoint at;
+                        game.save(at);
+                        trial(n,{Continue,{},plan.drift,int8_t(pad) < -53},next,answer,
+                              opening,window-t,true);
+                        game.load(at.state);
                     }
                 }
                 else if (practical) pad = steer(n.line.inputs,n.time(),pad);
             }
-            if (!step(n,pad)) return;
+            if (!step(n,pad,nullptr,!tryLandingHit)) return;
             const auto& d = n.s.d;
             const bool impact = n.line.hits.size() > previousHits;
+            if (tryLandingHit)
+            {
+                if (impact && n.s.p.action >= 0xd6 && n.s.p.action <= 0xdb) tryLandingHit = false;
+                else if (canStart(n.s) || n.line.ko || landed(d) != Tech::Recorded || t >= 20) return;
+            }
             if (answer && impact && n.s.p.air && !n.line.ko && root.line.hits.size() == previousHits &&
                 root.line.hits.back().frame <= n.line.lastLanding() &&
                 n.time() >= n.line.lastLanding()+opt.reaction)
@@ -1311,7 +1311,7 @@ struct Search
             }
             if (!connected && !grabbed && t >= until) return;
         }
-        if (connected && (continuing || n.line.hits.size() > root.line.hits.size()) &&
+        if (!tryLandingHit && connected && (continuing || n.line.hits.size() > root.line.hits.size()) &&
             (!answer || n.line.hits.back().frame > n.line.lastLanding()))
             collect(n,next,answer);
     }
@@ -1400,8 +1400,12 @@ struct Search
             for (size_t wait = 1; wait+1 < path.size(); ++wait)
             {
                 const auto& p = ground.s.p;
-                const bool tap = fast && p.air && p.vy < 0 && !tapped;
+                // Make the choice on the first falling frame, even if
+                // the actionable state was still rising. Prefer no tap
+                // on a tie. A failed prediction still pays real lag.
+                const bool tap = fast && fastFallHelps(ground.s,stage);
                 tapped |= tap;
+                if (p.vy < 0) fast = false;
                 if (!step(ground,tap ? stick(0,-80) : 0) || ground.line.ko ||
                     ground.line.hits.size() != root.line.hits.size() ||
                     (!opening && !locked(ground.s.d))) break;
@@ -1665,7 +1669,7 @@ void Search::punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>
         }
         const auto pad = common ? shared[i] : p.action == 0xa8 ? stick(80*p.facing,0) : 0;
         const auto before = landed(n.s.d);
-        if (!step(n,pad)) return;
+        if (!step(n,pad,nullptr,!common)) return;
         if (hits != n.line.hits.size()) caught = true;
         else if (caught && before == Tech::Recorded && landed(n.s.d) != Tech::Recorded)
         {

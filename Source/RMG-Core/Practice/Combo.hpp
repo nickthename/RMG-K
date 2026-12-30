@@ -78,6 +78,8 @@ struct Detail
     float doubleX = 0, doubleY = 0, accel = 0, drift = 0, gravity = 0, fall = 0, fast = 0;
     float animation = -1, walk = 0, traction = 0, brake = 0, friction = 0;
     float launchX = 0, launchY = 0;
+    uint32_t sinceZ = 65536;
+    bool landingLag = false; // current aerial's non-autocancel window
 };
 
 // A planning hint sampled at a checkpoint. Moving and sloped surfaces

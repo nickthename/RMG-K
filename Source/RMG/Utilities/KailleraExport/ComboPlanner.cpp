@@ -282,6 +282,38 @@ struct Physics
 constexpr int horizon = 105;
 constexpr int never = 1000;
 
+// A fast fall that reaches the floor earlier can still leave the
+// attacker busy longer. Trace the two descents from the current speed,
+// not from jump height. A tap replaces one frame of horizontal input.
+struct Landing
+{
+    int at = never, ready = never;
+};
+
+Landing descent(const Position& s, const Arena& stage, int drift, bool fast, int ticks)
+{
+    const Physics physics(s);
+    Point p{s.p.x,s.p.y,s.body.vx,s.p.vy};
+    const bool fallingFast = p.vy < -physics.fall;
+    for (int t = 1; t <= ticks; ++t)
+    {
+        const auto before = p;
+        p.vx = physics.steer(p.vx,fast && t == 1 ? 0 : drift);
+        p.vy = fast || fallingFast ? -s.body.fast : std::max(-physics.fall,p.vy-physics.gravity);
+        p.x += p.vx;
+        p.y += p.vy;
+        for (const auto& f : stage.floors)
+        {
+            if (p.x < f.left || p.x > f.right || p.y > f.height(p.x) ||
+                before.y+.01f < f.height(before.x)) continue;
+            // A very soft landing can skip the landing animation.
+            const int recovery = fast || fallingFast ? 8 : p.vy > -20 ? 1 : 4;
+            return {t,t+recovery};
+        }
+    }
+    return {};
+}
+
 struct Planner
 {
     const Position& s;
@@ -966,6 +998,31 @@ std::vector<Plan> Planner::select(int count, bool practical)
     return out;
 }
 }
+bool fastFallHelps(const Position& s, const Arena& arena, int drift)
+{
+    if (!s.p.air || s.p.vy >= 0 || s.p.vy < -s.body.fall || s.body.fast <= s.body.fall)
+        return false;
+    if (arena.floors.empty()) return true; // let the game resolve unknown surfaces
+    const auto quick = descent(s,arena,drift,true,horizon);
+    if (quick.at == never) return false;
+    const auto normal = descent(s,arena,drift,false,quick.at+7);
+    return quick.ready < normal.ready;
+}
+
+uint32_t landingInput(const Position& s, const Arena& arena, uint32_t pad)
+{
+    if (!s.p.air || !s.body.landingLag || s.p.vy >= 0 || s.p.hitlag > 1 || (pad & Z))
+        return pad;
+    // Hitlag can consume an earlier tap. Check the game's current
+    // ten-frame window again as movement resumes, including fast falls.
+    constexpr int lead = 4;
+    if (s.body.sinceZ <= 10-lead) return pad;
+    const auto landing = descent(s,arena,int8_t(pad >> 8),int8_t(pad) < -53,lead);
+    if (landing.at <= lead && s.body.sinceZ > 10u-landing.at) return pad | Z;
+    if (arena.floors.empty() && s.body.sinceZ >= 10) return pad | Z;
+    return pad;
+}
+
 std::vector<Plan> propose(const Position& s, const std::vector<practice::Fighter>& target,
                           Move required, Move finish, int count, bool opening,
                           const Arena& arena, int* projected, int limit, bool practical)

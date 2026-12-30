@@ -370,10 +370,64 @@ static void excerptTests()
     assert(KrecExcerpt(data,5,1,json).empty());
 }
 
+static void landingTests()
+{
+    using namespace KailleraExport::Combo;
+    Position s{};
+    s.p.air = true;
+    s.p.action = 0xd4;
+    s.body.fall = 66;
+    s.body.fast = 100;
+    s.body.gravity = 3.4f;
+    Arena stage;
+    stage.floors = {{-2000,2000,0,0}};
+    // Same fighter, different vertical speed. The heavy landing must
+    // save more than four frames in the air to be worth the tap.
+    s.p.vy = -55.6f;
+    s.p.y = 17;
+    assert(!fastFallHelps(s,stage));
+    s.p.y = 781;
+    assert(!fastFallHelps(s,stage));
+    s.p.y = 782;
+    assert(fastFallHelps(s,stage));
+    s.p.y = 801; // one more fast-fall tick makes it a tie
+    assert(!fastFallHelps(s,stage));
+    s.p.y = 1000;
+    assert(fastFallHelps(s,stage));
+    stage.floors.push_back({-100,100,950,0});
+    assert(!fastFallHelps(s,stage)); // over the platform
+    s.p.x = 150;
+    assert(fastFallHelps(s,stage));
+    s.p.y = 70;
+    s.p.vy = -1.2f;
+    assert(fastFallHelps(s,stage));
+    s.p.vy = -30;
+    assert(!fastFallHelps(s,stage));
+    const auto drift = stick(80,0);
+    assert(landingInput(s,stage,drift) == drift); // autocancel
+    s.body.landingLag = true;
+    assert(landingInput(s,stage,drift) == (drift | Z));
+    s.body.sinceZ = 8;
+    assert(landingInput(s,stage,drift) == drift); // covered through touchdown
+    s.p.hitlag = 2;
+    s.body.sinceZ = 11;
+    assert(landingInput(s,stage,drift) == drift);
+    s.p.hitlag = 1;
+    assert(landingInput(s,stage,drift) == (drift | Z));
+    s.p.y = 320;
+    assert(landingInput(s,stage,0) == 0);
+    assert(landingInput(s,stage,stick(0,-80)) == (stick(0,-80) | Z));
+    s.p.x = 2100;
+    assert(landingInput(s,stage,stick(0,-80)) == stick(0,-80)); // offstage
+    assert(landingAttack(8,Fair) && landingAttack(8,Dair) && landingAttack(9,Fair));
+    assert(landingAttack(10,Dair) && !landingAttack(7,Fair) && !landingAttack(7,Uair));
+}
+
 void comboTests()
 {
     difficultyTests();
     excerptTests();
+    landingTests();
     using namespace KailleraExport::Combo;
     using practice::Direction;
     using practice::Tech;

@@ -242,6 +242,15 @@ int main()
     auto motion = sampler.inspect(ram.data(),ram.size()*4,0);
     assert(motion.animation == 25 && motion.launchX == -23 && motion.launchY == 50);
     assert(motion.friction == .5f);
+    word(0x40160) = 9;
+    word(0x40180) = 100;
+    assert(!sampler.inspect(ram.data(),ram.size()*4,0).landingLag);
+    word(0x40024) = 0xd4;
+    motion = sampler.inspect(ram.data(),ram.size()*4,0);
+    assert(motion.sinceZ == 9 && motion.landingLag);
+    word(0x40160) = word(0x40180) = 0;
+    assert(!sampler.inspect(ram.data(),ram.size()*4,0).landingLag);
+    word(0x40024) = 10;
     word(0x30078) = word(0x40054) = word(0x40058) = word(0x50054) = 0;
 
     // A moving floor with vertices in reverse X order. Addresses are

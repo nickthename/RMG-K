@@ -86,6 +86,8 @@ Both workers run together so changing difficulty does not restart the search. Th
 
 When extending a route, the search balances the opponent’s projected launch with time and reach for another hit. It reserves trials for finishers that send the opponent outward even when there’s little time for another attack. It also makes room for different openers or follow-ups. When a hit forces a landing, the search reserves time for each response, tries links after the punish and can repeat the process after later hits. It only lists a chase when every choice has a verified punish, including any required second move and finisher. The weakest outcome sets the placement. Ties give each choice equal weight at its own landing, so adding a second chase on one roll doesn’t make that roll count four times as much.
 
+For grounded follow-ups the finder compares when you can act after a normal fall and after a fast fall. Reaching the platform earlier can still cost time because a heavy landing takes four extra frames. The finder checks the aerial’s current landing lag and any recent Z press. It can also test skipping the cancel when the landing itself can hit.
+
 Before listing a route, the solver replays both input tracks from the original checkpoint. The preview and practice demo use those same inputs. Results and temporary checkpoints stay in memory and leave the recording unchanged.
 
 For offstage launches the finder can fork from the opponent’s first escape and try different jump timings, drift and recovery specials in the emulator. It never counts a stock lost after that escape as a confirmed KO. A timeout, an interrupted test or an unsupported recovery can leave the outcome open. The tests have their own limited budget and don’t change the demonstration.

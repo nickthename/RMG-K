@@ -28,6 +28,13 @@ struct Plan
 
 int startup(int character, Move m);
 bool canStart(const Position&);
+bool fastFallHelps(const Position&, const Arena&, int drift = 0);
+uint32_t landingInput(const Position&, const Arena&, uint32_t pad);
+constexpr bool landingAttack(int character, Move move)
+{
+    return (move == Fair && (character == 8 || character == 9)) ||
+           (move == Dair && (character == 8 || character == 10));
+}
 int stageDistance(const Arena&, float x, float y);
 int projectedDistance(const Position&, const Arena&);
 bool possibleKO(const Position&, const Arena&);
