@@ -128,6 +128,9 @@ typedef enum
     M64CMD_ROLLBACK_DELTA_SAVES
 } m64p_command;
 
+// Flags used by the offline renderer, as in m64p_types.h.
+enum { M64FRAME_OUTPUT_VIDEO = 1, M64FRAME_OUTPUT_INPUT = 8, M64FRAME_OUTPUT_SKIP_DLIST = 16 };
+
 // As in m64p_types.h: the save a replay's match started from.
 enum { M64SAVEDATA_KINDS = 3 };
 typedef struct

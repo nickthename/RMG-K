@@ -136,8 +136,10 @@ QByteArray thumbnailJpeg(EmulatorProxy* core,QImage& screen)
 
 void video(EmulatorProxy* core,bool on)
 {
-    // M64FRAME_OUTPUT_INPUT keeps the PIF and VI callbacks active.
-    core->coreDoCommand(M64CMD_FRAME_OUTPUT_SET,8 | int(on),nullptr);
+    // Keep input polling active during a seek. Suppressing screen
+    // updates alone still renders every display list at full size.
+    const int flags = M64FRAME_OUTPUT_INPUT | (on ? M64FRAME_OUTPUT_VIDEO : M64FRAME_OUTPUT_SKIP_DLIST);
+    core->coreDoCommand(M64CMD_FRAME_OUTPUT_SET,flags,nullptr);
 }
 
 struct Capture
@@ -438,10 +440,14 @@ struct Preview
                 continue;
             }
             if (begin<1 || through<begin || through>=total) return stop("Invalid preview range.");
-            // An extension can arrive before the previous batch finished.
-            // Never skip frames already promised to the playing viewer.
+            // A string of manual steps can outrun the renderer. Keep the
+            // entire window the viewer still expects, but stop drawing
+            // frames that it would immediately discard. During playback
+            // the clock waits for each frame, so its window stays intact.
             if (begin==end+1)
             {
+                const int recent = through - PracticeVideo::ahead - PracticeVideo::history;
+                if (record < recent-5) first = std::max(first,recent);
                 end = through;
                 continue;
             }

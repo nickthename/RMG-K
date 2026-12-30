@@ -34,6 +34,11 @@ void boundary(const uint32_t* mem, size_t bytes)
     {
         assert(CoreDoCommand(M64CMD_ROLLBACK_LOAD_STATE, 0, &state) == M64ERR_SUCCESS);
         assert(mem[0x1000 / 4] == first[3]);
+        // Replay the same interval with hidden display tasks, then with
+        // normal output. Both passes must reach the same VI boundaries.
+        const int flags = frames == 9 ? M64FRAME_OUTPUT_INPUT | M64FRAME_OUTPUT_SKIP_DLIST
+                                      : int(M64FRAME_OUTPUT_ALL);
+        assert(CoreDoCommand(M64CMD_FRAME_OUTPUT_SET, flags, nullptr) == M64ERR_SUCCESS);
     }
     if (frames == 21) CoreDoCommand(M64CMD_STOP, 0, nullptr);
 }

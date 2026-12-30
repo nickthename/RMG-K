@@ -29,6 +29,7 @@
 
 extern m64p_error plugin_connect(m64p_plugin_type, m64p_dynlib_handle plugin_handle);
 extern m64p_error plugin_start(m64p_plugin_type);
+extern void plugin_set_replay_seek(int skip_display_lists);
 extern m64p_error plugin_check(void);
 
 enum { NUM_CONTROLLER = 4 };

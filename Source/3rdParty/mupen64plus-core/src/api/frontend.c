@@ -519,6 +519,7 @@ EXPORT m64p_error CALL CoreDoCommand(m64p_command Command, int ParamInt, void *P
                 return M64ERR_INVALID_STATE;
             return patch_rom((const m64p_rom_patch*)ParamPtr, ParamInt);
         case M64CMD_FRAME_OUTPUT_SET:
+            plugin_set_replay_seek((ParamInt & M64FRAME_OUTPUT_SKIP_DLIST) != 0);
             main_set_frame_output(
                 (ParamInt & M64FRAME_OUTPUT_VIDEO) != 0,
                 (ParamInt & M64FRAME_OUTPUT_AUDIO) != 0,

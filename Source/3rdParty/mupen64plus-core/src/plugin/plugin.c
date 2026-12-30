@@ -494,8 +494,28 @@ static m64p_error plugin_connect_rsp(m64p_dynlib_handle plugin_handle)
     return M64ERR_SUCCESS;
 }
 
+static int l_ReplaySeek = 0;
+
+void plugin_set_replay_seek(int skip_display_lists)
+{
+    l_ReplaySeek = skip_display_lists;
+}
+
+static void process_display_list(void)
+{
+    if (l_ReplaySeek && !main_frame_video_enabled()) {
+        /* The HLE RSP still needs the display task completion interrupt,
+         * as in dummyvideo_ProcessDList. Don't send hidden frames to GL. */
+        *rsp_info.MI_INTR_REG |= MI_INTR_DP;
+        rsp_info.CheckInterrupts();
+        return;
+    }
+    gfx.processDList();
+}
+
 static m64p_error plugin_start_rsp(void)
 {
+    l_ReplaySeek = 0;
     /* fill in the RSP_INFO data structure */
     rsp_info.RDRAM = (unsigned char *)mem_base_u32(g_mem_base, MM_RDRAM_DRAM);
     rsp_info.DMEM = (unsigned char *)mem_base_u32(g_mem_base, MM_RSP_MEM);
@@ -519,7 +539,7 @@ static m64p_error plugin_start_rsp(void)
     rsp_info.DPC_PIPEBUSY_REG = &g_dev.dp.dpc_regs[DPC_PIPEBUSY_REG];
     rsp_info.DPC_TMEM_REG = &g_dev.dp.dpc_regs[DPC_TMEM_REG];
     rsp_info.CheckInterrupts = EmptyFunc;
-    rsp_info.ProcessDlistList = gfx.processDList;
+    rsp_info.ProcessDlistList = process_display_list;
     rsp_info.ProcessAlistList = audio.processAList;
     rsp_info.ProcessRdpList = gfx.processRDPList;
     rsp_info.ShowCFB = gfx.showCFB;

@@ -137,7 +137,7 @@ private:
     QTimer debounce;
     // The whole requested window fits in the cache, including a few
     // already published frames when a seek supersedes a previous batch.
-    static constexpr int history = 6, ahead = 14, refill = 8;
+    static constexpr int history = PracticeVideo::history, ahead = PracticeVideo::ahead, refill = 8;
     QCache<int,QImage> images{28};
     QSharedMemory pixels;
     int target = 0, start = 0, limit = 0, from = -1, to = -1;

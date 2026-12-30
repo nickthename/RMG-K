@@ -15,6 +15,11 @@ constexpr int frameBytes = bytesPerLine * height;
 constexpr int buffers = 3;
 constexpr int sharedBytes = frameBytes * buffers;
 
+// An extension keeps this many records on either side of the playhead.
+// The renderer may fast-forward past older, superseded requests.
+constexpr int history = 6;
+constexpr int ahead = 14;
+
 // Viewer -> renderer: [first, last] or [0, released buffer]. A change of
 // input track is [-1, revision], [handoff, count], [player, opponent], then
 // count pairs of controller words. Count zero restores the recording.
