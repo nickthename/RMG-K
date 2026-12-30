@@ -258,7 +258,7 @@ struct Search
     Nodes landings;
     Node fallback, origin;
     int stopAt = 0;
-    int practiceFrames = 0, aerialFrames = 0;
+    int practiceFrames = 0, aerialFrames = 0, releaseFrames = 0;
     struct Example
     {
         Line line;
@@ -354,11 +354,12 @@ struct Search
         return true;
     }
 
-    bool step(Node& n, uint32_t pad, Tech choice = Tech::Recorded)
+    bool step(Node& n, uint32_t pad, const Pads* prefix = nullptr)
     {
         if (n.time() >= maxLength) return false;
         const auto before = n.s.d;
-        Pads pads{pad,n.guard.input(opt,before,choice)};
+        Pads pads{pad,n.guard.input(opt,before,Tech::Recorded)};
+        if (prefix) pads.opponent = prefix->opponent;
         game.step(pads);
         const auto after = game.read();
         n.line.inputs.push_back(pads);
@@ -875,6 +876,7 @@ struct Search
         }
         if (!improves(key,rating.level(),line.score(),line.returned ? last : 0)) return;
         bestPosition = std::max(n.value(),bestPosition);
+        widenRelease(line,rating);
         send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
         if (!practical && n.moves() > 1)
         {
@@ -1073,16 +1075,20 @@ struct Search
     // Follow the same moves from the actual handoff. Recreate the
     // defender's DI at each new contact, even when its frame or launch
     // direction changes. The old controller track is just a proposal.
+    enum class Cancel { Original, Predict, AfterContact };
     bool replayInputs(const Line& model, int last, const std::vector<uint32_t>& pads,
-                      Line& line, Execution& rating, bool retime)
+                      Line& line, Execution& rating, Cancel cancel)
     {
         Node n = origin;
+        n.line.chases = model.chases;
+        const bool retime = cancel == Cancel::AfterContact;
         game.load(game.root.state);
         bool cancelled = false, connected = false;
         ++trials;
         while (n.time() < std::min(maxLength,last+10) && n.line.hits.size() < model.hits.size())
         {
-            if (n.moves() && !locked(n.s.d)) return false;
+            const bool prefix = n.time() < model.lastLanding();
+            if (!prefix && n.moves() && !locked(n.s.d)) return false;
             const auto& p = n.s.p;
             auto pad = n.time() < last ? pads[n.time()] : 0u;
             // A falling aerial can land several frames earlier. Delay
@@ -1090,7 +1096,7 @@ struct Search
             // can't consume it. Discard old Z taps even after landing.
             if (retime) pad &= ~Z;
             if (!p.air || (pad & A)) cancelled = connected = false;
-            if (p.air && p.action >= 0xd1 && p.action <= 0xd5)
+            if (cancel != Cancel::Original && p.air && p.action >= 0xd1 && p.action <= 0xd5)
             {
                 pad &= ~Z;
                 if (!cancelled && (!retime || connected) && p.vy < 0 && p.hitlag <= 1 && nearFloor(n.s))
@@ -1100,7 +1106,10 @@ struct Search
                 }
             }
             const auto hit = n.line.hits.size();
-            if (!step(n,pad)) return false;
+            // A release edit can follow a tech chase. Replay both
+            // controllers through that landing, then recompute hitlag
+            // DI on the new contacts. Verification checks every fork.
+            if (!step(n,pad,prefix ? &model.inputs[n.time()] : nullptr)) return false;
             if (hit < n.line.hits.size())
             {
                 if (model.hits[hit].move != n.line.hits[hit].move ||
@@ -1120,20 +1129,51 @@ struct Search
         return line.placement() >= model.placement() - 50;
     }
 
+    // Give early releases and delayed returns their own small budget.
+    // This also runs on tech punishments, after the shared inputs. A
+    // failed experiment leaves both the rating and the demo untouched.
+    void widenRelease(Line& model, Execution& original)
+    {
+        constexpr int budget = 5000;
+        if (releaseFrames >= budget || original.level() == Difficulty::TAS) return;
+        const int lockedUntil = model.chases.empty() ? 0 : model.lastLanding()+opt.reaction;
+        for (const auto& pads : neutralAirReleases(model,lockedUntil))
+        {
+            const int start = game.frames, before = spent(), recovery = recoveryFrames;
+            Line line;
+            Execution rating;
+            const bool valid = replayInputs(model,model.hits.back().frame,pads,line,rating,Cancel::Original);
+            releaseFrames += game.frames-start;
+            recoveryFrames = recovery;
+            checkFrames += spent()-before;
+            if (valid && rating.effort() <= original.effort() && rating.level() <= original.level() &&
+                line.placement() >= model.placement() && (!line.returnUnconfirmed() || model.returnUnconfirmed()))
+            {
+                model = std::move(line);
+                original = rating;
+                return;
+            }
+            if (releaseFrames >= budget) break;
+        }
+    }
+
     int retry(Example& example, const Line& source, const std::vector<uint32_t>& pads, bool retime)
     {
         const int start = game.frames, before = spent();
         Line line;
         Execution rating;
-        const bool valid = replayInputs(example.line,source.hits.back().frame,pads,line,rating,retime);
+        const bool valid = replayInputs(example.line,source.hits.back().frame,pads,line,rating,
+                                        retime ? Cancel::AfterContact : Cancel::Predict);
         checkFrames += spent()-before;
+        const int frames = game.frames-start;
         progress();
         if (valid && rating.level() < example.best)
         {
+            widenRelease(line,rating);
             send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
             example.best = rating.level();
         }
-        return game.frames-start;
+        return frames;
     }
 
     void simplifyAerials(Example& example, bool firstOnly)
@@ -1700,6 +1740,11 @@ void Search::settle(Answer& answer)
                 answer.safeRating = rating;
             }
         }
+    }
+    if (practical && !answer.results.empty())
+    {
+        if (!answer.best.hits.empty()) widenRelease(answer.best,answer.rating);
+        if (!answer.safe.hits.empty()) widenRelease(answer.safe,answer.safeRating);
     }
     answer.results.clear();
 }

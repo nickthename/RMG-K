@@ -157,6 +157,59 @@ std::vector<std::vector<uint32_t>> aerialAlternatives(const Line& line)
     return options;
 }
 
+std::vector<std::vector<uint32_t>> neutralAirReleases(const Line& line, int shared)
+{
+    std::vector<int> presses;
+    auto pad = [&](int i) { return line.inputs[i].player; };
+    const int length = int(line.inputs.size());
+    for (const auto& hit : line.hits)
+    {
+        if (!hit.newMove || hit.move != Nair || hit.frame <= shared || hit.frame > length) continue;
+        int at = hit.frame-1;
+        while (at >= shared && !(pad(at) & A)) --at;
+        if (at < shared || (pad(at) & 0xffff)) continue;
+        // A quick dip to center during sustained drift, not a new
+        // direction, a fast fall or a neutral takeoff.
+        int left = at-1, right = at+1;
+        while (left >= shared && !(pad(left) & 0xffff)) --left;
+        while (right < length && !(pad(right) & 0xffff)) ++right;
+        if (left < shared || right == length || right-left-1 >= 8 ||
+            y(pad(left)) || y(pad(right)) || std::abs(x(pad(left))) < 55 ||
+            std::abs(x(pad(right))) < 55 || x(pad(left))*x(pad(right)) < 0) continue;
+        presses.push_back(at);
+    }
+    std::vector<std::vector<uint32_t>> options;
+    if (presses.empty()) return options;
+    // Recorded Nairs generally stay near center longer after A than
+    // before. Try that rhythm first. A tighter link can need an earlier
+    // return to drift or full drift right up to the button press.
+    for (const auto& [before,after] : {std::pair{2,6}, {1,8}, {1,3}, {0,4}, {3,1}})
+    {
+        std::vector<uint32_t> pads;
+        for (const auto& input : line.inputs) pads.push_back(input.player);
+        bool changed = false;
+        for (int press : presses)
+            for (int step : {-1,1})
+            {
+                const int span = step < 0 ? before : after;
+                int direction = 0;
+                for (int gap = 1; gap <= span; ++gap)
+                {
+                    const int at = press + gap*step;
+                    if (at < shared || at >= length || (pads[at] & (A|B|R)) || y(pads[at])) break;
+                    if (!x(pads[at])) continue;
+                    if (x(pads[at])*direction < 0) break;
+                    direction = x(pads[at]);
+                    pads[at] &= ~0xff00u;
+                    changed = true;
+                }
+            }
+        if (changed && std::find(options.begin(),options.end(),pads) == options.end())
+            options.push_back(std::move(pads));
+    }
+    return options;
+}
+
 std::vector<std::vector<uint32_t>> coastIntoAttack(const std::vector<uint32_t>& lead)
 {
     std::vector<std::vector<uint32_t>> options;
@@ -374,7 +427,7 @@ Difficulty Execution::level() const
     const int score = effort();
     if (times(Reversal) || times(Whip) || times(Read) || times(TightLink)+times(Precision) >= 2 ||
         times(QuickCancel) >= 2 || score >= 15) return Difficulty::TAS;
-    if (score >= 5 || times(Turn)) return Difficulty::Hard;
+    if (score >= 5 || times(Turn) || times(Flick)) return Difficulty::Hard;
     return score >= 2 ? Difficulty::Medium : Difficulty::Easy;
 }
 }

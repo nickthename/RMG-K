@@ -31,7 +31,8 @@ static void difficultyTests()
         assert(snap.level() == Difficulty::TAS && snap.times(E::Reversal) == 2);
         assert(snap.evidence[E::Reversal].frame == 2);
         assert(rate({drift,down|A,drift}).level() == Difficulty::TAS);
-        assert(rate({drift,A,drift}).level() == Difficulty::Medium);
+        assert(rate({drift,A,drift}).level() == Difficulty::Hard);
+        assert(rate({drift,0,0,A,0,0,0,0,0,0,drift}).level() == Difficulty::Easy);
         assert(rate({drift,0,0,bair,0,0,drift}).level() == Difficulty::Hard);
         assert(rate({drift,0,0,bair,0,0,0,0,0,0,0,drift}).level() < Difficulty::Hard);
         assert(rate({drift,0,0,bair,0,drift}).effort() >= rate({drift,0,0,bair,0,0,drift}).effort());
@@ -121,6 +122,45 @@ static void difficultyTests()
         assert(air.inputs[14].player == C && air.inputs[10].player == brake);
         air.hits[1].move = USmash;
         assert(aerialAlternatives(air).empty()); // no changes to ground attacks
+    }
+
+    // Same-side Nair: the first candidate lets go for two frames,
+    // presses A, then waits six more. Keep jumps and landing cancels.
+    for (auto dir : {-1,1})
+    {
+        const auto drift = stick(80*dir,0);
+        Line air;
+        air.inputs.resize(24,{drift,left});
+        air.inputs[7].player |= C;
+        air.inputs[9].player = A;
+        air.inputs[14].player |= Z;
+        air.hits = {{Fair,0,0,true},{Nair,14,13,true}};
+        const auto tries = neutralAirReleases(air,0);
+        assert(tries.size() == 5);
+        const auto& first = tries.front();
+        assert(first[6] == drift && first[7] == C && !first[8] && first[9] == A);
+        assert(!first[10] && first[14] == Z && !first[15] && first[16] == drift);
+        assert(air.inputs[7].player == (C|drift) && air.inputs[10].player == drift);
+        assert(tries[1][7] == (C|drift) && !tries[1][8] && !tries[1][17] && tries[1][18] == drift);
+        assert(tries[2][7] == (C|drift) && !tries[2][8] && tries[2][13] == drift);
+        assert(tries[3][8] == drift && tries[4][11] == drift);
+        // A later chase response cannot alter the shared controller.
+        const auto later = neutralAirReleases(air,8);
+        assert(!later.empty() && later[0][7] == (C|drift));
+        assert(neutralAirReleases(air,10).empty());
+        air.inputs[10].player = stick(-80*dir,0);
+        assert(neutralAirReleases(air,0).empty());
+        air.inputs[10].player = down;
+        assert(neutralAirReleases(air,0).empty());
+        air.inputs[10].player = drift;
+        air.inputs[15].player = A|up;
+        const auto guarded = neutralAirReleases(air,0);
+        assert(!guarded.empty() && guarded.front()[15] == (A|up) && guarded.front()[16] == drift);
+        for (int i = 0; i < int(first.size()); ++i) air.inputs[i].player = first[i];
+        assert(neutralAirReleases(air,0).empty());
+        air.hits.back().move = Jab;
+        air.inputs[8].player = air.inputs[10].player = drift;
+        assert(neutralAirReleases(air,0).empty());
     }
 
     // Actual jump expenditure into an aerial, not the presence of a

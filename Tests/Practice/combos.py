@@ -569,7 +569,9 @@ def check_platform_chase(check, archive):
                     and (not b["ko"] or b["returned"]) for b in r)), key=len)
     assert len(readable) > 4
     assert all([m for m, _, _, new in b["hits"] if new][:2] == [UP_TILT, FAIR] for b in readable)
-    assert all(not any(c[0] in (0, 1, 10) for c in b["cues"]) for b in readable)
+    # In-place and missed tech used to require a one-poll dip to
+    # neutral on Nair. Neither should need a flick or an instant read.
+    assert all(not any(c[0] in (0, 1, 3, 10) for c in b["cues"]) for b in readable)
 
     # The two-port input records in this excerpt precede the first chat.
     data = archive.read_bytes()
@@ -580,7 +582,7 @@ def check_platform_chase(check, archive):
         assert all(recording[at:at+3] == b"\x12\x08\x00" for at in range(400, 400+11*length, 11))
         return recording[:400+11*length]
 
-    for best, delay in [(chases[-1], 0), (longer, 18)]:
+    for best, delay in [(chases[-1], 0), (longer, 18), (readable, 18)]:
         length = impact + max(len(pads(b)) for b in best) + 10
         check.replay(prefix(length), impact, best, delay)
         print(f"Remix side platform, {delay} frames of reaction, {len(best)} paths passed", flush=True)
@@ -600,12 +602,22 @@ def check_platform_chase(check, archive):
         original = next(b for b in winners if b["difficulty"] == TAS and any(c[0] == 7 for c in b["cues"]))
         easier = min(winners, key=lambda b: b["difficulty"])
         assert easier["difficulty"] <= MEDIUM and easier["inputs"] != original["inputs"]
-        assert not any(c[0] in (0, 1, 6, 7) for c in easier["cues"])
+        assert not any(c[0] in (0, 1, 3, 6, 7) for c in easier["cues"])
+        # Require some room to come off drift for neutral air. Measure
+        # the actual stick samples independently of the displayed grade.
+        start, end = (h[1] for h in easier["hits"][1:3])
+        stick = [p for p, _ in pads(easier)]
+        press = max(i for i in range(start, end) if stick[i] & 0x80000000)
+        left = right = press
+        while left > start and not stick[left-1] & 0xffff:
+            left -= 1
+        while right+1 < len(stick) and not stick[right+1] & 0xffff:
+            right += 1
+        assert not stick[press] & 0xffff and right-left+1 >= 8
         if easier["inputs"] in rendered:
             continue
         rendered.add(easier["inputs"])
         replay = replay_ko(check, prefix(record + len(pads(easier)) + 10), record, 30, easier, "falling-nair")
-        start, end = (h[1] for h in easier["hits"][1:3])
         assert not any(replay[record+t][0] in (0x18, 0x19) for t in range(start, end+1))
         assert replay[record+end][0] == 0xd1
     print("Remix falling Nair, five-hit KO and return passed", flush=True)
