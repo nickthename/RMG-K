@@ -155,6 +155,15 @@ static void difficultyTests()
         assert(tries[1][7] == (C|drift) && !tries[1][8] && !tries[1][17] && tries[1][18] == drift);
         assert(tries[2][7] == (C|drift) && !tries[2][8] && tries[2][13] == drift);
         assert(tries[3][8] == drift && tries[4][11] == drift);
+        // A small correction can coexist with a tight command.
+        // Give the command priority and try the edits independently.
+        auto two = air;
+        two.inputs[3].player = 0;
+        const auto separate = stickAlternatives(two,0);
+        assert(!separate.empty() && !separate.front()[3] && !separate.front()[10]);
+        assert(std::any_of(separate.begin(),separate.end(),[&](const auto& pads) {
+            return pads[3] == drift && pads[10] == drift;
+        }));
         // A later chase response cannot alter the shared controller.
         const auto later = stickAlternatives(air,8);
         assert(!later.empty() && later[0][7] == (C|drift));

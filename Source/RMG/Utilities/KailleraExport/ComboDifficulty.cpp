@@ -228,14 +228,8 @@ std::vector<std::vector<uint32_t>> stickAlternatives(const Line& line, int share
                         set(pads[at],0);
                     }
                 }
-            // First try both edits. If holding through a correction
-            // loses a hit, still try widening the command by itself.
-            // A cosmetic correction must not use up the first valid
-            // replay while leaving a one-frame re-grip in place.
-            auto combined = steady;
-            for (int i = shared; i < length; ++i)
-                if (pads[i] != base[i]) combined[i] = pads[i];
-            propose(combined);
+            // Keep these changes independent. A second edit to a
+            // correction can cost just enough drift to miss the hit.
             propose(pads);
         }
     }
