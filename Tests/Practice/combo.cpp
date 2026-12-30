@@ -2,6 +2,7 @@
 #include "RMG/Utilities/KailleraExport/KrecParser.hpp"
 #include "RMG-Core/Practice/ComboMeter.hpp"
 #include <cassert>
+#include <set>
 
 static void difficultyTests()
 {
@@ -505,6 +506,47 @@ static void followUpTests()
     s.d.y = -700;
     int depth = -1;
     assert(projectedDistance(s,arena,&depth) == 700 && depth == 700);
+
+    // A target crossing behind the attacker can be followed with
+    // either one or two jumps. With multihits off, don't reserve
+    // either of those approaches for the second hit.
+    s.p.x = 0;
+    s.body.doubleX = .35f;
+    s.body.doubleY = .9f;
+    s.body.fast = 100;
+    s.body.jumps = 2;
+    s.d.damage = 50;
+    s.d.stun = 24;
+    for (int face : {-1,1})
+    {
+        s.p.facing = face;
+        s.d.x = -110*face;
+        s.d.y = 1750;
+        std::vector<practice::Fighter> path(24,s.d);
+        for (size_t i = 0; i < path.size(); ++i)
+        {
+            path[i].x -= face*3*float(i);
+            path[i].y -= (6.f+.85f*i)*i;
+        }
+        for (int cap : {1,3})
+        {
+            std::set<int> jumps;
+            for (const auto& p : propose(s,path,Any,Any,8,false,arena,nullptr,cap,true))
+            {
+                if (p.kind != Plan::Link || p.move != Fair || p.drift != face*80) continue;
+                int count = 0;
+                uint32_t last = 0;
+                for (const auto pad : p.pads)
+                {
+                    if (pad & ~last & C) ++count;
+                    last = pad;
+                }
+                jumps.insert(count);
+            }
+            if (cap == 1) assert(jumps.empty());
+            else assert(jumps == std::set<int>({1,2}));
+        }
+    }
 }
 
 void comboTests()

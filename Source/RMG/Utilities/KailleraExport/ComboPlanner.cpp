@@ -1131,6 +1131,23 @@ std::vector<Plan> Planner::select(int count, bool practical)
     // near-identical intersections on the same arc should occupy one
     // slot before crowding out a different jump or attack entirely.
     std::stable_sort(pool.begin(),pool.end(),[](const auto& a,const auto& b){ return a.cost < b.cost; });
+    // A second jump can keep both hits above a platform, leaving a
+    // shorter follow-up. Use the practical pass's highest-rated jump
+    // into the first hit and keep steering toward the second one.
+    if (practical && followHit && !s.p.air && s.body.jumps >= 2)
+    {
+        const auto& first = windows[profile(s.p.character,followHit->move).offset];
+        for (const auto& t : pool)
+        {
+            if (t.move != followHit->move || !t.arc.jump || t.face != followHit->face ||
+                t.post*followHit->post >= 0 || t.contact-t.at+1 > first.last) continue;
+            auto higher = make(t);
+            higher.drift = followHit->post;
+            higher.kind = Plan::Link;
+            append(std::move(higher));
+            break;
+        }
+    }
     std::array<int,Other+1> moves{};
     int groups[Other+1][11]{};
     std::set<std::tuple<int,int,int,int,int,int,int>> seen;
