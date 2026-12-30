@@ -5,6 +5,7 @@
 #include <QWidget>
 #include <functional>
 
+class QJsonObject;
 class QLabel;
 class QComboBox;
 class QSpinBox;
@@ -24,6 +25,7 @@ public:
     void restoreLesson(const practice::combo::Lesson&);
     void reset(bool opening = false);
     void setFrame(int frame);
+    QJsonObject debugInfo(int record, int player, int opponent) const;
     void markUsed() { used = true; }
     std::function<void()> back, edit, find, clearSelection;
     std::function<void(const practice::combo::Lesson&,bool)> showRoute;
@@ -33,11 +35,11 @@ private:
     struct Search
     {
         QProcess worker;
-        int tried = 0, projected = 0, checks = 0;
+        int tried = 0, projected = 0, checks = 0, frames = 0;
         bool active = false, chasing = false;
     };
     void read(Search&);
-    void add(practice::combo::Route, std::vector<KailleraExport::Combo::Execution>, bool opener);
+    void add(practice::combo::Route, std::vector<KailleraExport::Combo::Execution>, bool opener, bool practical);
     void filter();
     void select(bool play);
     void showBranch(int i, bool play);

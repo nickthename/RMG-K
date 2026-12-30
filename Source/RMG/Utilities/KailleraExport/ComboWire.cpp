@@ -1,5 +1,7 @@
 #include "ComboWire.hpp"
+#include "KrecParser.hpp"
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QtEndian>
 
 namespace KailleraExport::Combo
@@ -135,5 +137,43 @@ bool decode(const QJsonObject& json, Line& line, Execution& execution)
     return json["difficulty"].toInt(-1) == int(execution.level()) && line.hits.front().newMove && (line.ko ?
         line.koFrame >= line.hits.back().frame && line.koFrame <= int(line.inputs.size()) :
         !line.returned && line.koFrame == 0);
+}
+
+QByteArray debugRecording(const QByteArray& source, const QJsonObject& report, const Line* selection)
+{
+    KrecData data;
+    if (!ParseKrecBytes(source.toStdString(),data,nullptr)) return {};
+    const auto request = report["request"].toObject();
+    const int player = request["player"].toInt(-1), opponent = request["opponent"].toInt(-1);
+    const int record = request["record"].toInt(-1), ports = data.header.numPlayers;
+    if (ports < 2 || ports > 4 || player < 0 || opponent < 0 || player >= ports || opponent >= ports ||
+        player == opponent || record < 1 || record >= data.totalInputFrames ||
+        data.inputData.size() != size_t(data.totalInputFrames)*ports*4 ||
+        (selection && selection->inputs.size() > maxLength)) return {};
+
+    // An ordinary replay player will play the selected combo, including
+    // its tech choices. The finder can still restore the original position
+    // because the first replacement input occurs after that frame.
+    const int length = selection ? int(selection->inputs.size()) : 0;
+    // A rerun still needs the other ports through the last possible
+    // recovery test. The two selected controllers can go neutral when
+    // their movie ends. Never extend a two-player file just for search.
+    int through = record+length+10;
+    if (ports > 2)
+        through = std::max(through,std::min(data.totalInputFrames,record+maxLength+recoveryLength));
+    data.totalInputFrames = through;
+    data.inputData.resize(size_t(through)*ports*4);
+    if (selection)
+    {
+        for (int i = 0; i < through-record; ++i)
+        {
+            auto* dest = data.inputData.data() + size_t(record+i)*ports*4;
+            const auto pads = i < length ? selection->inputs[i] : Pads{};
+            qToLittleEndian<quint32>(pads.player,dest+4*player);
+            qToLittleEndian<quint32>(pads.opponent,dest+4*opponent);
+        }
+    }
+    const auto json = QJsonDocument(QJsonObject{{"comboDebug",report}}).toJson(QJsonDocument::Compact);
+    return QByteArray::fromStdString(KrecExcerpt(data,data.totalInputFrames,player,json.toStdString()));
 }
 }

@@ -40,6 +40,7 @@ private:
     void startPreview(bool force = false);
     void showFinder(bool open);
     void runSearch();
+    void exportCombo();
     void waitForRoute();
     void clearRoute();
     void showRoute(const practice::combo::Lesson& result, bool play);
@@ -107,7 +108,7 @@ private:
     ComboTrack* comboTrack;
     QWidget* panel;
     QLabel *timing, *comboInfo;
-    QPushButton* findButton;
+    QPushButton *findButton, *debugButton;
     bool solving = false;
     QProgressBar* progress;
     QLabel *legend = nullptr;

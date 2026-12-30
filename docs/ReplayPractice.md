@@ -44,6 +44,8 @@ Results are ranked by where the opponent ends up. Damage is still shown for refe
 
 Each highlighted interval marks a shared approach. The **Coverage** or **Chase** heading shows the first frame when the attacker changes inputs depending on the tech. That can be later than the reaction setting. **If they land** means the opponent can act just before touching down, so a jump could avoid the chase. Every chase assumes the opponent lands.
 
+**Debug export…** saves a single playable KREC. Select a combo or tech response and pause at the frame you want to discuss. Send that file to reproduce the situation. It plays the selected inputs from your search frame. You can also export while the search runs or when no results match. The file includes the controller history needed to reach the position, game settings and any starting save data, plus the build, ROM digest, game and frame, search options, difficulty filter, visible list, selected path, ratings, hit timings and controller tracks for all its branches. It omits replay chat, player names, local paths, the ROM and emulator snapshots. Saving is local and does not send the file anywhere.
+
 Choose **Practice combo** to take over at frame 0 after up to 45 frames of lead-in. Use physical controller 1 even when playing as P2. Check your controller mapping if a D-pad shortcut is missing.
 
 | Control | During combo practice |
@@ -143,3 +145,5 @@ For a full check, run `python3 Tests/Practice/combos.py --us "/path/to/US.z64" -
 To check the side-platform Yoshi ditto with a local copy of the recording, run `python3 Tests/Practice/combos.py --remix "/path/to/Remix.z64" --yoshi-ditto "/path/to/replay.krec"`. This separate check uses game 1, frame 1882. It looks for two controller recordings of **Up tilt → Up air → Up air → Back air → Forward air** that KO and return safely, including one rated Medium or easier. The replay stays local.
 
 For the Yoshi versus Falcon recording, use `python3 Tests/Practice/combos.py --remix "/path/to/Remix.z64" --platform-chase "/path/to/replay.rmgr"`. This tests Fair as the second move around game 1 frame 2298 with zero and 18 frames of reaction. It renders the full set of paths at each delay. In game 2 it checks the falling neutral air variant at frame 668 with multihits set to Short and Off.
+
+Run `python3 Tests/Practice/combo_debug.py "/path/to/export.krec"` to read a debug export. Add `--json` to see the complete report. With `--rom "/path/to/game.z64"` and a working OpenGL display, the script plays the recording through the renderer, checks the selected path and runs both searches from the saved position. A different build can produce different results.

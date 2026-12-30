@@ -80,6 +80,57 @@ bool ReadKrecMetadata(const std::filesystem::path& path, std::string& json)
     return readWholeFile(path, krec) && FindKrecMetadata(krec, trailerStart, &json);
 }
 
+static std::string metadataTrailer(const std::string& krec, const std::string& json)
+{
+    std::string trailer;
+    trailer.push_back(static_cast<char>(0x14));
+    trailer.push_back('\0');
+    trailer.append(krec, 264, 4); // the recording's local player
+    trailer.append(kMetaBegin, kMarkerSize);
+    trailer.append(json);
+    const uint32_t length = static_cast<uint32_t>(json.size());
+    trailer.append(reinterpret_cast<const char*>(&length), sizeof(length));
+    trailer.append(kMetaEnd, kMarkerSize);
+    return trailer;
+}
+
+std::string KrecExcerpt(const KrecData& data, int frameLimit, int localPort, const std::string& json)
+{
+    const int32_t players = data.header.numPlayers;
+    const int count = std::min(frameLimit, data.totalInputFrames);
+    if (players < 2 || players > 4 || localPort < 0 || localPort >= players || count <= 0 ||
+        data.inputData.size() != size_t(data.totalInputFrames) * players * 4) return {};
+
+    // Rebuild instead of copying a prefix. Chat and player names can
+    // occur between any two polls, even before the first game starts.
+    std::string krec(400, '\0');
+    std::memcpy(krec.data(), "KRC1RMG-K", 9);
+    std::memcpy(krec.data()+132, data.header.gameName.data(), std::min<size_t>(127,data.header.gameName.size()));
+    const int32_t player = localPort+1;
+    std::memcpy(krec.data()+264, &player, sizeof(player));
+    std::memcpy(krec.data()+268, &players, sizeof(players));
+    if (!data.romSettings.empty()) krec[131] = 1;
+    auto setup = [&](char type, const std::string& section) {
+        if (section.empty()) return;
+        krec.push_back(type);
+        const uint32_t size = static_cast<uint32_t>(section.size());
+        krec.append(reinterpret_cast<const char*>(&size), sizeof(size));
+        krec.append(section);
+    };
+    setup(0x16,data.saveData);
+    setup(0x17,data.gameOptions);
+    setup(0x18,data.romSettings);
+    for (int i = 0; i < count; ++i)
+    {
+        krec.push_back(0x12);
+        const uint16_t size = i < data.delayFrames ? 0 : players*4;
+        krec.append(reinterpret_cast<const char*>(&size), sizeof(size));
+        krec.append(reinterpret_cast<const char*>(data.inputData.data()+i*players*4), size);
+    }
+    krec.append(metadataTrailer(krec,json));
+    return krec;
+}
+
 bool WriteKrecMetadata(const std::filesystem::path& path, const std::string& json, std::string* errorMessage)
 {
     std::string krec;
@@ -105,16 +156,7 @@ bool WriteKrecMetadata(const std::filesystem::path& path, const std::string& jso
         }
     }
 
-    std::string trailer;
-    trailer.push_back(static_cast<char>(0x14));
-    trailer.push_back('\0');
-    trailer.append(krec, 264, 4); // the recording's local player
-    trailer.append(kMetaBegin, kMarkerSize);
-    trailer.append(json);
-    const uint32_t length = static_cast<uint32_t>(json.size());
-    trailer.append(reinterpret_cast<const char*>(&length), sizeof(length));
-    trailer.append(kMetaEnd, kMarkerSize);
-
+    const auto trailer = metadataTrailer(krec,json);
     std::ofstream file(path, std::ios::binary | std::ios::app);
     if (!file.is_open() || !file.write(trailer.data(), static_cast<std::streamsize>(trailer.size())))
     {

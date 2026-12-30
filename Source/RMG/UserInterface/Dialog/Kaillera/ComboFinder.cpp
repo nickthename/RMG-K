@@ -202,12 +202,12 @@ struct Item final : QListWidgetItem
     std::vector<Execution> execution;
     Difficulty difficulty = Difficulty::Easy;
     KailleraExport::Combo::RouteRank rank;
-    bool opener, deferred = false;
+    bool opener, practical, deferred = false;
     int time, knockouts = 0;
     QString key, stats, damage;
     QStringList title;
-    Item(Route lines,std::vector<Execution> ratings,bool single)
-        : route(std::move(lines)), execution(std::move(ratings)), rank(route), opener(single)
+    Item(Route lines,std::vector<Execution> ratings,bool single,bool practice)
+        : route(std::move(lines)), execution(std::move(ratings)), rank(route), opener(single), practical(practice)
     {
         size_t hardest = 0;
         for (size_t i = 0; i < execution.size(); ++i)
@@ -672,7 +672,7 @@ void ComboFinder::start(const QString& path, const QString& rom, int published, 
     failure.clear();
     for (auto& search : searches)
     {
-        search.tried = search.projected = search.checks = 0;
+        search.tried = search.projected = search.checks = search.frames = 0;
         search.active = true;
         search.chasing = false;
     }
@@ -703,6 +703,7 @@ void ComboFinder::read(Search& search)
         if (row.startsWith("SEARCH "))
         {
             search.tried = json["trials"].toInt();
+            search.frames = json["frames"].toInt();
             search.projected = json["projected"].toInt();
             search.checks = json["checks"].toInt();
             search.chasing = json["chasing"].toBool();
@@ -718,7 +719,7 @@ void ComboFinder::read(Search& search)
             for (int i = 0; i < lines.size(); ++i)
                 valid &= KailleraExport::Combo::decode(lines[i].toObject(),route[i],ratings[i]);
             if (valid && KailleraExport::Combo::coverage(route,options.reaction))
-                add(std::move(route),std::move(ratings),row.startsWith("OPENER "));
+                add(std::move(route),std::move(ratings),row.startsWith("OPENER "),&search == &searches.back());
         }
     }
 }
@@ -765,10 +766,10 @@ void ComboFinder::finished(Search& search,const QString& error)
     status();
 }
 
-void ComboFinder::add(Route route,std::vector<Execution> execution,bool opener)
+void ComboFinder::add(Route route,std::vector<Execution> execution,bool opener,bool practical)
 {
     const QSignalBlocker block(routes);
-    auto* item = new Item(std::move(route),std::move(execution),opener);
+    auto* item = new Item(std::move(route),std::move(execution),opener,practical);
     for (int i = 0; i < routes->count(); ++i)
     {
         auto* old = static_cast<Item*>(routes->item(i));
@@ -985,6 +986,43 @@ void ComboFinder::setFrame(int frame)
     if (row == links->currentRow()) return;
     links->setCurrentRow(row);
     if (row >= 0) links->scrollToItem(links->item(row));
+}
+
+QJsonObject ComboFinder::debugInfo(int record,int player,int opponent) const
+{
+    // Capture the request that ran, not defaults or settings from a
+    // different search. Keep the visible order even for a stopped search.
+    auto request = KailleraExport::Combo::request(record,player,opponent,options);
+    QJsonArray workers, rows, branches;
+    for (const auto& search : searches)
+        workers.append(QJsonObject{{"practical",&search == &searches.back()},{"running",search.active},
+            {"trials",search.tried},{"projected",search.projected},{"checks",search.checks},
+            {"frames",search.frames},{"chasing",search.chasing}});
+    int selected = -1;
+    for (int i = 0; i < routes->count(); ++i)
+    {
+        const auto* item = static_cast<Item*>(routes->item(i));
+        if (item->isHidden()) continue;
+        if (item == routes->currentItem())
+        {
+            selected = int(rows.size());
+            request["practical"] = item->practical;
+            for (int k = 0; k < int(item->route.size()); ++k)
+            {
+                auto json = KailleraExport::Combo::encode(item->route[k],item->execution[k]);
+                json["description"] = QString::fromStdString(item->lesson(k,options,1).description);
+                json["difficultyReasons"] = explain(item->execution[k]);
+                QJsonArray decisions;
+                for (const auto& chase : item->route[k].chases) decisions.append(chase.decision);
+                json["decisions"] = decisions;
+                branches.append(json);
+            }
+        }
+        rows.append(item->data(Qt::AccessibleTextRole).toString());
+    }
+    return {{"request",request},{"workers",workers},{"stopped",stopped},{"failed",!failure.isEmpty()},
+            {"filter",difficulty->currentText()},{"results",rows},{"selectedRow",selected},
+            {"selectedBranch",selected < 0 ? -1 : branch},{"branches",branches}};
 }
 
 // Snapshot only the visible, sorted results when practice starts. Each

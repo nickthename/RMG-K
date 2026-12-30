@@ -2,6 +2,7 @@
 #include "PracticePreview.hpp"
 #include "PracticeWorker.hpp"
 #include "ComboFinder.hpp"
+#include "Utilities/KailleraExport/ComboWire.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 #include <QStyledItemDelegate>
@@ -25,6 +26,9 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileDialog>
+#include <QJsonArray>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
@@ -737,9 +741,16 @@ PracticeDialog::PracticeDialog(UserInterface::MainWindow* parent, const QString&
     comboInfo->setFont(Theme::uiFont(14,QFont::DemiBold));
     comboInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     comboInfo->hide();
-    auto* action = row({timing,early,saveButton,comboInfo,practiceButton});
+    debugButton = button("Debug export…",":/icons/white/svg/download-line.svg");
+    debugButton->setToolTip("Save a playable KREC with this search and the selected combo. Includes the input "
+                            "history and any starting save data. Omits chat, player names and the ROM.");
+    debugButton->hide();
+    connect(debugButton,&QPushButton::clicked,this,&PracticeDialog::exportCombo);
+    auto* action = row({timing,early,saveButton,comboInfo,debugButton,practiceButton});
+    action->setAlignment(debugButton,Qt::AlignLeft);
     action->setStretch(3,1);
     action->setStretch(4,1);
+    action->setStretch(5,1);
     left->addLayout(action);
     panel = new QWidget;
     panel->setObjectName("panel");
@@ -1436,7 +1447,6 @@ void PracticeDialog::showFinder(bool open)
     timing->setVisible(!open);
     early->setVisible(!open);
     saveButton->setVisible(!open);
-    comboInfo->setVisible(open);
     practiceButton->setText(open ? "Practice combo" : "Take over");
     clearRoute();
 }
@@ -1458,6 +1468,49 @@ void PracticeDialog::runSearch()
                   live ? int(archive->frames.size()) : 0,f.record,player(),opponent());
 }
 
+void PracticeDialog::exportCombo()
+{
+    if (!archive || !solving) return;
+    pause();
+    finder->markUsed();
+    // Snapshot before the file dialog starts another event loop. Results
+    // arriving while the user picks a destination belong to a later view.
+    const auto& f = archive->frames[cursor];
+    auto info = finder->debugInfo(f.record,player(),opponent());
+    info["schema"] = 1;
+    info["build"] = QCoreApplication::applicationVersion();
+    info["romMD5"] = archive->digest();
+    info["game"] = f.game;
+    info["frame"] = f.number+1;
+    info["stage"] = f.stage;
+    info["comboFrame"] = comboTrack->lesson ? comboTrack->index : -1;
+    QJsonArray fighters;
+    for (int port = 0; port < int(f.ports.size()); ++port)
+    {
+        const auto& p = f.ports[port];
+        if (!p.present) continue;
+        fighters.append(QJsonObject{{"port",port},{"fighter",fighter(p.character)},{"character",p.character},
+            {"action",p.action},{"damage",int(p.damage)},{"stocks",p.stocks},{"facing",p.facing},
+            {"x",p.x},{"y",p.y},{"vy",p.vy},{"air",p.air},{"hitlag",int(p.hitlag)},{"stun",int(p.stun)}});
+    }
+    info["fighters"] = fighters;
+    const auto krec = KailleraExport::Combo::debugRecording(archive->inputs,info,
+        comboTrack->lesson ? &comboTrack->lesson->line : nullptr);
+    if (krec.isEmpty()) return report("Could not prepare this recording for debug export.");
+
+    QFileDialog dialog(this,"Save Combo Finder debug recording",
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),"Replay recording (*.krec)");
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix("krec");
+    dialog.selectFile(QString("combo-g%1-f%2.krec").arg(f.game).arg(f.number+1));
+    if (!dialog.exec() || dialog.selectedFiles().isEmpty()) return;
+    QSaveFile out(dialog.selectedFiles().first());
+    if (!out.open(QIODevice::WriteOnly) || out.write(krec) != krec.size() || !out.commit())
+        return report("Could not save the debug recording. "+out.errorString());
+    QToolTip::showText(debugButton->mapToGlobal(debugButton->rect().topLeft()),
+                       "Debug recording saved",debugButton,{},2500);
+}
+
 void PracticeDialog::waitForRoute()
 {
     // Filtering out the last visible lesson must also clear its playback
@@ -1468,13 +1521,16 @@ void PracticeDialog::waitForRoute()
     timeline->setEnabled(false);
     transport->setEnabled(false);
     practiceButton->setEnabled(false);
-    comboInfo->setText(QString("Starting from frame %1").arg(archive->frames[cursor].number+1));
+    comboInfo->hide();
+    debugButton->show();
 }
 
 void PracticeDialog::clearRoute()
 {
     pause();
     solving = false;
+    debugButton->hide();
+    comboInfo->setVisible(!finder->isHidden());
     if (comboTrack->lesson && preview) preview->track();
     comboTrack->lesson.reset();
     screen->seeking = false;
@@ -1520,7 +1576,7 @@ void PracticeDialog::seekRoute(int frame)
     comboTrack->index = at;
     comboTrack->update();
     finder->setFrame(at);
-    comboInfo->setText(comboTrack->description());
+    comboTrack->setToolTip(comboTrack->description());
     stamp->setText(QString("Frame %1  /  %2\n%3").arg(at).arg(length).arg(timecode(at)));
     const auto& f = archive->frames[cursor];
     const auto& d = f.ports[opponent()];

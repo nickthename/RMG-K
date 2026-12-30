@@ -73,6 +73,10 @@ bool ReadKrecGameOptions(const std::filesystem::path& path, std::string& section
 //
 // Readers stop at the drop record, so the file stays a valid .krec.
 
+// Build a standalone KRC1 from the beginning through at most frameLimit
+// input records. Only game setup, pads and the supplied metadata survive.
+std::string KrecExcerpt(const KrecData& data, int frameLimit, int localPort, const std::string& json);
+
 // finds the metadata in a whole .krec; trailerStart = where the drop record
 // begins (the end of the input records). False when there is none.
 bool FindKrecMetadata(const std::string& krec, size_t& trailerStart, std::string* json);

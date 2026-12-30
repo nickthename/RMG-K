@@ -11,4 +11,5 @@ QJsonObject request(int record, int player, int opponent, const Options& setting
 bool settings(const QJsonObject&, Options&);
 QJsonObject encode(const Line&, const Execution&);
 bool decode(const QJsonObject&, Line&, Execution&);
+QByteArray debugRecording(const QByteArray& source, const QJsonObject& report, const Line* selection);
 }

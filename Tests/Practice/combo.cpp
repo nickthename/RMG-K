@@ -1,4 +1,5 @@
 #include "RMG/Utilities/KailleraExport/ComboDifficulty.hpp"
+#include "RMG/Utilities/KailleraExport/KrecParser.hpp"
 #include "RMG-Core/Practice/ComboMeter.hpp"
 #include <cassert>
 
@@ -238,9 +239,46 @@ static void difficultyTests()
     assert(!coverage(branches,0)); // never publish partial coverage
 }
 
+static void excerptTests()
+{
+    using namespace KailleraExport;
+    KrecData data, replay;
+    data.header.numPlayers = 3;
+    data.header.gameName = "Example";
+    data.header.playerNames[1] = "Private name";
+    data.chat.push_back({0,"Private name","Private chat"});
+    data.portChanges.push_back({2,1,"Private join"});
+    data.saveData = std::string("\0save",5);
+    data.gameOptions = "setup";
+    data.romSettings = "settings";
+    data.totalInputFrames = 7;
+    data.delayFrames = 1;
+    data.inputData.resize(7*12);
+    data.inputData[13] = 128;
+    data.inputData[59] = 7;
+    data.inputData[60] = 42;
+    const std::string json = R"({"comboDebug":{"frame":17}})";
+    const auto krec = KrecExcerpt(data,5,1,json);
+    assert(krec.find("Private") == std::string::npos);
+    assert(ParseKrecBytes(krec,replay,nullptr));
+    assert(replay.header.gameName == data.header.gameName && replay.header.playerNumber == 2);
+    assert(replay.header.numPlayers == 3 && replay.delayFrames == 1 && replay.totalInputFrames == 5);
+    assert(replay.saveData == data.saveData && replay.gameOptions == data.gameOptions &&
+           replay.romSettings == data.romSettings && replay.chat.empty());
+    assert(replay.inputData.size() == 60 &&
+           std::equal(replay.inputData.begin(),replay.inputData.end(),data.inputData.begin()));
+    size_t start = 0;
+    std::string report;
+    assert(FindKrecMetadata(krec,start,&report) && report == json);
+    assert(KrecExcerpt(data,5,3,json).empty());
+    data.inputData.pop_back();
+    assert(KrecExcerpt(data,5,1,json).empty());
+}
+
 void comboTests()
 {
     difficultyTests();
+    excerptTests();
     using namespace KailleraExport::Combo;
     using practice::Direction;
     using practice::Tech;
