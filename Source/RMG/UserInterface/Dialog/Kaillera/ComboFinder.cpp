@@ -253,7 +253,7 @@ struct Item final : QListWidgetItem
             };
             if (knockouts) damage = count(knockouts,"KO");
             else if (failed == paths) damage = "Likely KO";
-            else if (offstage) damage = count(offstage,"offstage");
+            else if (offstage) damage = count(offstage,"Offstage");
             else damage = low == high ? QString("+%1%").arg(low) : QString("+%1–%2%").arg(low).arg(high);
             time = l.chases.front().frame;
         }
