@@ -271,6 +271,7 @@ struct Search
     Node fallback, origin;
     int stopAt = 0;
     int practiceFrames = 0, aerialFrames = 0, releaseFrames = 0, turnFrames = 0;
+    int driftFrames = 0;
     struct Example
     {
         Line line;
@@ -1150,26 +1151,36 @@ struct Search
                           original.times(Execution::Turn);
         auto& used = turn ? turnFrames : releaseFrames;
         constexpr int budget = 5000;
-        if (used >= budget) return;
         const int lockedUntil = model.chases.empty() ? 0 : model.lastLanding()+opt.reaction;
-        for (const auto& pads : stickAlternatives(model,lockedUntil))
-        {
+        auto tryInputs = [&](const auto& pads, int& frames) {
             const int start = game.frames, before = spent(), recovery = recoveryFrames;
             Line line;
             Execution rating;
-            const bool valid = replayInputs(model,model.hits.back().frame,pads,line,rating);
-            used += game.frames-start;
+            const int delay = int(pads.size())-int(model.inputs.size());
+            const bool valid = replayInputs(model,model.hits.back().frame+delay,pads,line,rating);
+            frames += game.frames-start;
             recoveryFrames = recovery;
             checkFrames += spent()-before;
-            if (valid && rating.effort() <= original.effort() && rating.level() <= original.level() &&
+            const int improvement = original.effort()-rating.effort();
+            if (valid && improvement >= (delay ? 1 : 0) && rating.level() <= original.level() &&
                 line.placement() >= model.placement() && (!line.returnUnconfirmed() || model.returnUnconfirmed()))
             {
                 model = std::move(line);
                 original = rating;
-                return;
+                return true;
             }
-            if (used >= budget) break;
+            return false;
+        };
+        // Keep a small allowance for easier versions of confirmed KOs
+        // even if earlier setups exhausted their stick timing checks.
+        if (turn && practical && model.safeKO() && original.level() >= Difficulty::Hard && driftFrames < 1800)
+        {
+            const auto pads = extendDrift(model,lockedUntil);
+            if (!pads.empty() && tryInputs(pads,driftFrames)) return;
         }
+        if (used >= budget) return;
+        for (const auto& pads : stickAlternatives(model,lockedUntil))
+            if (tryInputs(pads,used) || used >= budget) break;
     }
 
     int retry(Example& example, const Line& source, const std::vector<uint32_t>& pads)

@@ -261,6 +261,42 @@ std::vector<std::vector<uint32_t>> stickAlternatives(const Line& line, int share
     return options;
 }
 
+std::vector<uint32_t> extendDrift(const Line& line, int shared)
+{
+    if (line.hits.size() < 2 || shared < 0) return {};
+    const int end = std::min(int(line.inputs.size()),line.hits.back().frame);
+    const auto pad = [&](int i){ return line.inputs[i].player; };
+    const auto pressed = [&](int i){ return pad(i) & ~(i ? pad(i-1) : 0u) & (A|B|C|R|Z); };
+    for (int i = shared+2; i < end; ++i)
+    {
+        const auto drift = pad(i-1);
+        if (!(pressed(i) & (A|B|R)) || travel(drift,pad(i)) <= 90*90) continue;
+        // Leave a held jump alone, but never take the stick away
+        // from the jump press or another command to make room.
+        const int coast = opposed(drift,pad(i)) ? 4 : 2;
+        if (i-coast < shared) continue;
+        int from = i;
+        while (from > i-coast && !pressed(from-1) && travel(drift,pad(from-1)) <= 32*32) --from;
+        if (from != i-coast) continue;
+
+        // Releasing early can still land this hit but leave us short
+        // of the next one. If we resume the same drift, try holding it
+        // a little longer before taking off or starting the next attack.
+        int next = i+1;
+        while (next < end && !(pressed(next) & (A|B|C|R))) ++next;
+        if (next == end || next < i+4 || (pad(next-1) & 0xffff0000u) ||
+            travel(drift,pad(next-1)) > 32*32 || travel(drift,pad(next-2)) > 32*32) continue;
+        const int extra = 2*coast;
+        if (int(line.inputs.size())+extra > maxLength) continue;
+        std::vector<uint32_t> result;
+        for (const auto& input : line.inputs) result.push_back(input.player);
+        for (int k = from; k < i; ++k) result[k] &= 0xffff0000u;
+        result.insert(result.begin()+next,extra,pad(next-1));
+        return result;
+    }
+    return {};
+}
+
 std::vector<std::vector<uint32_t>> coastIntoAttack(const std::vector<uint32_t>& lead)
 {
     std::vector<std::vector<uint32_t>> options;

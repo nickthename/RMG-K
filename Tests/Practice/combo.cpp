@@ -199,6 +199,32 @@ static void difficultyTests()
             for (int k=0;k<3;++k) assert(pads[k] == correction.inputs[k].player);
     }
 
+    // Make room before a turn and compensate later. The jump press,
+    // held buttons, and the timing within the next attack stay intact.
+    for (const auto& [drift,attack] : {std::pair{left,up|A}, {up,right|B}})
+    {
+        Line line;
+        line.inputs.resize(24,{drift,0});
+        for (int i = 1; i < 6; ++i) line.inputs[i].player |= C;
+        line.inputs[6].player = attack;
+        line.inputs[15].player = C;
+        line.inputs[18].player = down|A;
+        line.hits = {{Uair,10,10,true},{Dair,24,20,true}};
+        auto pads = extendDrift(line,4);
+        assert(pads.size() == 28 && pads[3] == (C|drift) && pads[4] == C && pads[5] == C);
+        assert(pads[6] == attack && pads[18] == drift && pads[19] == C && pads[22] == (down|A));
+        assert(line.inputs[4].player == (drift|C) && line.inputs[15].player == C);
+        assert(extendDrift(line,5).empty()); // would edit the shared response
+        line.inputs[4].player |= Z;
+        assert(extendDrift(line,0).empty()); // competing button edge
+        line.inputs[4].player &= ~Z;
+        line.inputs[14].player = 0;
+        assert(extendDrift(line,0).empty()); // no longer drifting
+        line.inputs[14].player = drift;
+        line.inputs.resize(maxLength);
+        assert(extendDrift(line,0).empty());
+    }
+
     // Actual jump expenditure into an aerial, not the presence of a
     // jump button, distinguishes Yoshi's cancel from a normal aerial.
     auto jumpToAir = [](int character,int interval,bool fall = false) {

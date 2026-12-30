@@ -75,6 +75,9 @@ std::vector<std::vector<uint32_t>> aerialAlternatives(const Line& line);
 // Simplify short excursions, releases and direction changes across any
 // moves. Commands and all earlier tech decisions keep their timing.
 std::vector<std::vector<uint32_t>> stickAlternatives(const Line& line, int shared);
+// Trade some of the approach to the current attack for more drift
+// before the next command. This changes timing and needs a full replay.
+std::vector<uint32_t> extendDrift(const Line& line, int shared);
 // Keep the shared reaction window fixed while making room to turn
 // the stick before an aerial that starts during a tech chase.
 std::vector<std::vector<uint32_t>> coastIntoAttack(const std::vector<uint32_t>& lead);

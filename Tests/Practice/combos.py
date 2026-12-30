@@ -721,7 +721,7 @@ def check_falcon(check, replay):
         assert frames(archive, 0)[record][2] == 51
         render("juggle", [UP_SMASH, UAIR, UAIR, UAIR, DAIR], MEDIUM)
         render("early-spike", [UP_SMASH, FAIR, FAIR, DAIR], MEDIUM)
-        fair, _, _ = render("two-kicks", [UP_SMASH, FAIR, FAIR, UAIR, DAIR])
+        fair, _, _ = render("two-kicks", [UP_SMASH, FAIR, FAIR, UAIR, DAIR], MEDIUM)
         assert not fair["hits"][2][3]
         assert any(b["won"] and b["difficulty"] <= HARD and b["hits"][-1][0] == UP_B for b in lines)
 
