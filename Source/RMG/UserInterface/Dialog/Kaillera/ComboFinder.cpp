@@ -161,13 +161,43 @@ QString explain(const Execution& execution)
     return lines.join('\n');
 }
 
+QString outcome(const Line& line)
+{
+    if (line.ko) return "KO";
+    if (line.recovery == Recovery::Failed) return "Likely KO";
+    if (line.distance > 0) return "Offstage";
+    return QString("+%1%").arg(line.hits.back().damage);
+}
+
+bool returnUnconfirmed(const Line& line)
+{
+    return (line.ko && !line.returned) || line.attackerAtRisk;
+}
+
+QString finishInfo(const Line& line)
+{
+    if (line.distance <= 0) return {};
+    auto text = QString("\n%1 game units offstage when the opponent can act.").arg(line.distance);
+    if (line.recovery == Recovery::Recovered)
+        text += "\nThe opponent reached the stage or grabbed the ledge in a recovery test.";
+    else if (line.recovery == Recovery::Failed)
+    {
+        text += line.attempts == 1 ? "\nThe opponent had no jump and lost the stock in the recovery test." :
+            QString("\nThe opponent lost the stock in all %1 recovery tests.").arg(line.attempts);
+        text += " Other recoveries may work.";
+    }
+    else if (line.attackerAtRisk) text += "\nYou lost a stock during the recovery test. Your opponent’s return is unknown.";
+    else text += "\nRecovery is unconfirmed.";
+    return text;
+}
+
 struct Item final : QListWidgetItem
 {
     Route route;
     std::vector<Execution> execution;
     Difficulty difficulty = Difficulty::Easy;
     bool opener;
-    int score, time, decision = 0, knockouts = 0;
+    int score, time, decision = 0, knockouts = 0, coverage = 0;
     QString key, stats, damage;
     QStringList title;
     Item(Route lines,std::vector<Execution> ratings,bool single)
@@ -181,33 +211,39 @@ struct Item final : QListWidgetItem
         difficulty = execution[hardest].level();
         const auto& l = route.front();
         const auto text = moves(l);
-        const int percent = l.hits.back().damage;
+        score = l.placement();
         if (route.size() == 1)
         {
             stats = QString("%1 hit%2").arg(l.hits.size()).arg(l.hits.size()==1 ? "" : "s");
             if (opener) stats.prepend("Opener only   ·   ");
-            if (l.ko && !l.returned) stats += "   ·   Return unconfirmed";
+            if (returnUnconfirmed(l)) stats += "   ·   Return unconfirmed";
             knockouts = l.ko;
-            damage = l.ko ? "KO" : QString("+%1%").arg(percent);
-            // A slightly faster version of a KO mustn't hide the easier
-            // recording. Keep both for the individual difficulty filters.
-            score = l.ko ? (l.returned ? 3000000 : 2000000) : percent*1000;
+            coverage = score*4;
+            damage = outcome(l);
+            if (!l.ko && !l.attackerAtRisk && l.distance > 0) stats += QString("   ·   +%1%").arg(l.hits.back().damage);
             time = l.ko ? l.koFrame : l.hits.back().frame;
         }
         else
         {
             decision = KailleraExport::Combo::decisionFrame({&route[0],&route[1],&route[2],&route[3]});
-            int low = 999, high = 0;
+            int low = 999, high = 0, offstage = 0, failed = 0;
             for (const auto& branch : route)
             {
+                // Rank coverage by its weakest response. A great punish
+                // on a missed tech can't compensate for a poor roll read.
+                score = std::min(score,branch.placement());
+                coverage += branch.placement();
                 knockouts += branch.ko;
+                offstage += branch.distance > 0;
+                failed += branch.recovery == Recovery::Failed;
                 low = std::min(low,branch.hits.back().damage);
                 high = std::max(high,branch.hits.back().damage);
             }
             stats = l.conditional ? "Tech chase   ·   4 options if they land" : "Tech chase   ·   All 4 options";
             if (knockouts) damage = knockouts == 4 ? "KO" : QString("%1/4 KO").arg(knockouts);
+            else if (failed == 4) damage = "Likely KO";
+            else if (offstage) damage = offstage == 4 ? "Offstage" : QString("%1/4 offstage").arg(offstage);
             else damage = low == high ? QString("+%1%").arg(low) : QString("+%1–%2%").arg(low).arg(high);
-            score = low*1000+high;
             time = l.techFrame;
         }
         key = QString::number(route.size())+text;
@@ -228,6 +264,7 @@ struct Item final : QListWidgetItem
         setSizeHint(QSize(0,56+17*int(title.size()-1)));
         QString tip = text+"   "+damage+"\n"+stats+"\n"+level(difficulty);
         if (route.size() > 1) tip += "   ·   "+techName(route[hardest].tech);
+        else tip += finishInfo(l);
         tip += "\n"+explain(execution[hardest]);
         if (l.conditional)
             tip += "\nThey can act just before landing. Coverage assumes they land.";
@@ -235,11 +272,25 @@ struct Item final : QListWidgetItem
         setData(Qt::AccessibleTextRole,text+"   "+damage+"   "+stats+"   "+level(difficulty));
         setData(Qt::AccessibleDescriptionRole,tip);
     }
+    Lesson lesson(int index, Options playback, int slowdown) const
+    {
+        const auto& line = route[index];
+        auto label = moves(line,false,true);
+        if (route.size() > 1)
+        {
+            playback.reaction = (decision ? decision-1 : int(line.inputs.size())) - line.techFrame;
+            label += "  [" + techName(line.tech) + "]  " + moves(line,true);
+        }
+        label += "\n" + outcome(line) + " / " + level(execution[index].level());
+        if (returnUnconfirmed(line)) label += " / Return unconfirmed";
+        return {line,playback,slowdown,label.replace(" → "," > ").replace("×","x").toStdString()};
+    }
     bool operator<(const QListWidgetItem& b) const override
     {
         const auto& other = static_cast<const Item&>(b);
         if (opener != other.opener) return opener;
         if (score != other.score) return score < other.score;
+        if (coverage != other.coverage) return coverage < other.coverage;
         if (difficulty != other.difficulty) return difficulty > other.difficulty;
         return time > other.time;
     }
@@ -823,11 +874,10 @@ void ComboFinder::details()
             const auto& response = route[i];
             const auto& rating = selection->execution[i];
             link(QString("%1  %2   ·   %3   ·   %4").arg(techName(response.tech),
-                response.ko ? (response.returned ? QString("KO") : QString("KO, return unconfirmed")) :
-                              QString("+%1%").arg(response.hits.back().damage),
+                outcome(response) + (returnUnconfirmed(response) ? ", return unconfirmed" : ""),
                 level(rating.level()),moves(response,true)),response.techFrame);
             auto* item = links->item(int(i));
-            item->setToolTip(item->toolTip()+"\n"+explain(rating));
+            item->setToolTip(item->toolTip()+finishInfo(response)+"\n"+explain(rating));
         }
         links->setCurrentRow(branch);
     }
@@ -854,17 +904,52 @@ void ComboFinder::setFrame(int frame)
     if (row >= 0) links->scrollToItem(links->item(row));
 }
 
+// Snapshot only the visible, sorted results when practice starts. Each
+// tech response has its own inputs and can be rehearsed independently.
+void ComboFinder::setLessons(practice::Drill& drill, int slowdown) const
+{
+    for (int row = 0; row < routes->count(); ++row)
+    {
+        const auto* item = static_cast<Item*>(routes->item(row));
+        if (item->isHidden()) continue;
+        for (int i = 0; i < int(item->route.size()); ++i)
+        {
+            if (item == routes->currentItem() && branch == i)
+                drill.selected = int(drill.lessons.size());
+            drill.lessons.push_back(std::make_shared<Lesson>(item->lesson(i,options,slowdown)));
+        }
+    }
+}
+
+void ComboFinder::restoreLesson(const Lesson& clip)
+{
+    const QSignalBlocker block(routes);
+    for (int row = 0; row < routes->count(); ++row)
+    {
+        const auto* item = static_cast<Item*>(routes->item(row));
+        if (item->isHidden()) continue;
+        for (int i = 0; i < int(item->route.size()); ++i)
+        {
+            if (item->route[i].tech != clip.line.tech || item->route[i].inputs != clip.line.inputs) continue;
+            if (item == routes->currentItem() && branch == i) return;
+            routes->setCurrentRow(row);
+            routes->scrollToItem(routes->item(row));
+            branch = i;
+            steps->setChecked(false);
+            details();
+            showBranch(i,false);
+            return;
+        }
+    }
+}
+
 void ComboFinder::showBranch(int i, bool play)
 {
     const auto* selection = static_cast<Item*>(routes->currentItem());
     if (!selection || i<0 || i>=int(selection->route.size())) return;
     branch = i;
     if (selection->route.size()>1 && !steps->isChecked()) links->setCurrentRow(i);
-    const auto& line = selection->route[i];
-    auto playback = options;
-    if (selection->route.size() > 1)
-        playback.reaction = (selection->decision ? selection->decision-1 : int(line.inputs.size())) - line.techFrame;
-    showRoute({line,playback,1},play);
+    showRoute(selection->lesson(i,options,1),play);
 }
 
 ComboTrack::ComboTrack()

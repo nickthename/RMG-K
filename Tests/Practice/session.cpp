@@ -4,7 +4,7 @@
 #include "Practice/Session.hpp"
 #include "Practice/Combo.hpp"
 #include "Practice/Menu.hpp"
-#include "Practice/TrainingMeter.hpp"
+#include "Practice/ComboMeter.hpp"
 #include "Replay/Smash64Memory.hpp"
 #include "Emulation.hpp"
 #include "Kaillera.hpp"
@@ -65,7 +65,7 @@ bool CoreGetCurrentRomSettings(CoreRomSettings& rom)
     rom.MD5 = "f7c52568a31aadf26e14dc2b6416b2ed";
     return true;
 }
-std::shared_ptr<const practice::TrainingSprites> practice::trainingSprites(rmgk::replay::smash64::RomVariant) { return {}; }
+std::shared_ptr<const practice::ComboSprites> practice::comboSprites(int) { return {}; }
 bool CoreIsKailleraPlaybackMode() { return true; }
 int CoreGetKailleraNumPlayers() { return 2; }
 bool CoreStartPlaybackSeek(int target, bool pause) { assert(!pause); seek = target; return true; }
@@ -99,12 +99,15 @@ int main()
     using namespace practice;
     // Cycling and the popup must cover the same values. Moving along the
     // short last row of DI or Direction must never select an empty cell.
+    for (bool lesson : {false, true})
     for (bool playback : {false, true})
     for (int row = 0; row < menu::Return; ++row)
     {
         Drill drill;
         drill.defense.playback = playback;
-        const auto grid = menu::setting(row, drill.defense);
+        const auto grid = menu::setting(row, drill.defense, lesson);
+        if (row == menu::Techs || row == menu::DIType)
+            assert((grid.label(grid.count-1) == "As found") == lesson);
         if (row == menu::ActOut)
             assert(grid.label(0) == (playback ? "Recorded" : "Neutral"));
         for (int i = 0; i < grid.count; ++i)
@@ -156,6 +159,13 @@ int main()
     // even if a damaged list loops back on itself.
     namespace ssb = rmgk::replay::smash64;
     const rmgk::replay::RdramView view(ram.data(), ram.size()*4);
+    assert(!ssb::HasRemixComboMeter(view));
+    word(0x6002c) = 0x800ccf00;
+    assert(!ssb::HasRemixComboMeter(view)); // shared interface sprite callback
+    word(0x60000) = 0x3fe;
+    assert(ssb::HasRemixComboMeter(view));
+    word(0x6002c) = 0x80111a3c;
+    word(0x60000) = 0;
     word(0x466e0 + 11*4) = 0x80060200;
     word(0x6020c) = 0x0b170002;
     word(0x60204) = 0x80060200;
@@ -327,6 +337,7 @@ int main()
     frame(3);
     for (int i = 0; i < 29; ++i) frame(3);
     assert(restores == 1);
+    assert(status().comboHits == 2 && !status().lesson);
     frame(3); // a stale combo counter cannot hold the loop open
     assert(restores == 2 && status().attempt == 3);
     word(0x4002c) = word(0x20074) = 0;
@@ -538,7 +549,12 @@ int main()
     lesson->line.inputs = {{A,0x5000},{combo::C,0},{combo::Z,0xb000}};
     lesson->options.direction = int(Direction::Left);
     lesson->options.strength = 70;
-    d.lesson = lesson;
+    d.lessons = {lesson};
+    d.defense.di = DI::AsFound;
+    d.defense.direction = Direction::Left;
+    d.defense.techs.fill(Tech::AsFound);
+    d.defense.escape = Escape::Neutral;
+    d.defense.playback = false;
     assert(!queue(&d)); // playlist D-right is already reserved
     d.playlist = false;
     d.duration = 1;
@@ -547,13 +563,13 @@ int main()
     beginFile();
     frame(3);
     assert(status().lesson && !status().watching && status().demoLength==3);
-    assert(!status().comboDamage && !status().comboHits);
+    assert(!status().comboHits);
     pad = A;
     assert(overrideInput(values,2) && values[1]==A && values[0]==0x5000);
     word(0x20070) = 25;
     word(0x20074) = 2;
     frame(3);
-    assert(status().comboDamage==25 && status().comboHits==2);
+    assert(status().comboHits==2 && status().comboX==55);
     assert(!status().playerPad && !status().opponentPad);
     word(0x20070) = word(0x20074) = 0;
     assert(status().attempt==1 && status().elapsed==1); // live timing covers the entire route
@@ -561,25 +577,25 @@ int main()
     assert(overrideInput(values,2));
     frame(3);
     assert(status().watching && status().attempt==1 && status().demoFrame==0);
-    assert(!status().comboDamage && !status().comboHits);
+    assert(!status().comboHits);
     pad = Down | B;
     assert(overrideInput(values,2) && values[1]==A && values[0]==0x5000);
     word(0x20070) = 12;
     word(0x20074) = 1;
     frame(3);
     assert(status().watching && status().demoFrame==1 && status().slowdown==2);
-    assert(status().comboDamage==12 && status().comboHits==1);
+    assert(!status().comboHits);
     word(0x20070) = word(0x20074) = 0;
     assert(status().playerPad==A && status().opponentPad==0x5000);
     assert(overrideInput(values,2) && values[1]==combo::C && !values[0]);
     frame(3);
     assert(status().watching && status().slowdown==2); // held Down; live loop duration ignored
-    assert(status().comboDamage==12 && status().comboHits==1);
+    assert(!status().comboHits);
     pad = 0;
     assert(overrideInput(values,2) && values[1]==combo::Z && values[0]==0xb000);
     frame(3);
     assert(!status().watching && status().attempt==2 && status().elapsed==0);
-    assert(!status().comboDamage && !status().comboHits);
+    assert(!status().comboHits);
     pad = Right;
     assert(overrideInput(values,2) && !values[1]);
     frame(3);
@@ -601,6 +617,49 @@ int main()
     word(0x40040) = 0;
     cancel();
     endFile();
+    // Paging changes only the active demonstration, including during
+    // Watch. The direction, strength and tech settings persist on retries.
+    auto next = std::make_shared<combo::Lesson>(*lesson);
+    next->line.inputs[0] = {combo::C,0x4000};
+    d.lessons.push_back(next);
+    d.selected = 2;
+    assert(!queue(&d));
+    d.selected = 0;
+    assert(queue(&d));
+    beginFile();
+    frame(3);
+    pad = 0;
+    assert(overrideInput(values,2));
+    openMenu({Down,Right,0,Right,0,Right,Down,Right,0,Right,0,Right,Down,Right,B});
+    assert(status().defense.techs.front() == Tech::Left);
+    assert(status().defense.di == DI::Low && status().defense.direction == Direction::Right);
+    pad = Up;
+    assert(overrideInput(values,2));
+    frame(3);
+    assert(status().watching && status().lesson == next && status().selected == 1 && status().count == 2);
+    assert(overrideInput(values,2) && values[1]==combo::C && values[0]==0x4000);
+    frame(3);
+    assert(status().selected == 1); // held Up
+    openMenu({0x02000000,A});
+    assert(status().watching && status().lesson == lesson && !status().demoFrame);
+    assert(overrideInput(values,2) && values[1]==A && values[0]==0x5000);
+    pad = 0x02000000;
+    assert(overrideInput(values,2));
+    frame(3);
+    assert(!status().watching && status().defense.di == DI::Low);
+    openMenu({0x02000000,Start});
+    assert(!status().watching && status().lesson == next && status().elapsed == 0);
+    pad = 0;
+    assert(overrideInput(values,2));
+    word(0x40024) = 0x29;
+    word(0x40040) = 6;
+    frame(3);
+    assert(overrideInput(values,2) && values[0]==combo::stick(80,0));
+    word(0x40024) = 10;
+    word(0x40040) = 0;
+    cancel();
+    endFile();
+    d.lessons.pop_back();
     lesson->line.hits = {{combo::UTilt,1,10,true}};
     assert(queue(&d));
     beginFile();
@@ -617,7 +676,7 @@ int main()
     assert(status().phase==Phase::Error);
     cancel();
     endFile();
-    d.lesson.reset();
+    d.lessons.clear();
     n02::playbackBeginStream();
     assert(!queue(&d));
     n02::playbackStopStream();

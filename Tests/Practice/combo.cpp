@@ -1,5 +1,5 @@
 #include "RMG/Utilities/KailleraExport/ComboDifficulty.hpp"
-#include "RMG-Core/Practice/TrainingMeter.hpp"
+#include "RMG-Core/Practice/ComboMeter.hpp"
 #include <cassert>
 
 static void difficultyTests()
@@ -44,17 +44,18 @@ static void difficultyTests()
     track.push_back({});
     assert(steer(track,4,right) == right);
 
-    practice::TrainingMeter meter;
-    meter.update(120,1000);
-    assert(meter.hits.value == 99 && meter.damage.value == 999);
-    for (int i = 0; i < 90; ++i) meter.update(0,0);
-    assert(meter.hits.value == 99 && meter.damage.value == 999);
-    meter.update(0,0);
-    assert(!meter.hits.value && !meter.damage.value);
-    meter.update(5,71);
-    meter.update(0,0);
-    meter.update(1,12);
-    assert(meter.hits.value == 1 && meter.damage.value == 12);
+    practice::ComboMeter meter;
+    meter.update(1);
+    assert(!meter.hits);
+    meter.update(2);
+    assert(meter.hits == 2 && meter.remaining == 38);
+    meter.update(5);
+    for (int i = 0; i < 50; ++i) meter.update(0);
+    assert(meter.hits == 5);
+    meter.update(0);
+    assert(!meter.hits);
+    meter.update(1000);
+    assert(meter.hits == 999 && meter.remaining == 180);
 
     // Drift left into an instant jump cancel, then reverse for a back
     // air and resume drift. Give the stick time around both commands
@@ -275,11 +276,27 @@ void comboTests()
     p.action = 0x0a;
 
     Arena stage;
+    assert(stageDistance(stage,200,100) == 0);
+    stage.floors = {{0,2000,0,0},{-2000,0,0,0},{500,1100,500,0}};
+    assert(stageDistance(stage,0,0) == -2000);
+    assert(stageDistance(stage,600,1200) == -1400);
+    assert(stageDistance(stage,2000,100) == 0);
+    assert(stageDistance(stage,-2300,1000) == 300);
+    assert(stageDistance(stage,2300,-400) == 500);
+    auto island = stage;
+    island.floors = {{-400,-100,0,1},{100,400,300,-1}};
+    assert(stageDistance(island,0,500) == 100);
+    assert(stageDistance(island,500,0) == 100);
     stage.right = 4000;
     d.x = 2500;
     d.stun = 35;
     info.launchX = 90;
     assert(possibleKO(s,stage));
+    const auto original = d;
+    d.air = true;
+    d.action = 0x33;
+    assert(projectedDistance(s,stage) > 500);
+    d = original;
     info.launchX = -90;
     assert(!possibleKO(s,stage));
     info.launchX = 0;
@@ -313,6 +330,21 @@ void comboTests()
 
     Line damage;
     damage.hits.push_back({Fair,140,120,true});
+    auto edge = damage;
+    edge.hits.front().damage = 5;
+    edge.distance = 200;
+    auto drift = edge;
+    drift.hits.front().damage = 120;
+    assert(drift.score() == edge.score());
+    drift.distance = 5000;
+    drift.attackerAtRisk = true;
+    assert(drift.score() < edge.score());
+    auto far = edge;
+    far.distance = 1600;
+    far.recovery = Recovery::Recovered;
+    auto stranded = edge;
+    stranded.recovery = Recovery::Failed;
+    assert(stranded.score() > far.score() && far.score() > edge.score() && edge.score() > damage.score());
     auto risky = damage;
     risky.ko = true;
     risky.koFrame = 180;
@@ -322,5 +354,14 @@ void comboTests()
     safe.hits.front().damage = 56;
     auto fast = safe;
     fast.koFrame = 190;
-    assert(fast.score() > safe.score() && safe.score() > risky.score() && risky.score() > damage.score());
+    assert(fast.score() > safe.score() && safe.score() > risky.score() && risky.score() > stranded.score());
+    assert(fast.placement() == safe.placement());
+    fast.hits.front().damage = 5;
+    assert(fast.score() == Line::koScore(true,190));
+    assert(Line::koScore(true,maxLength) > Line::koScore(false,1));
+    stranded.distance = 65535;
+    assert(Line::koScore(false,maxLength) > stranded.score());
+    far.distance = 65535;
+    stranded.distance = 1;
+    assert(stranded.score() > far.score());
 }

@@ -20,6 +20,8 @@ public:
     void suggest(const practice::Frame&, int player, int opponent);
     void start(const QString& path, const QString& rom, int published, int record, int player, int opponent);
     void stop();
+    void setLessons(practice::Drill&, int slowdown) const;
+    void restoreLesson(const practice::combo::Lesson&);
     void reset(bool opening = false);
     void setFrame(int frame);
     void markUsed() { used = true; }

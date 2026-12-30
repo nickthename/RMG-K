@@ -177,6 +177,9 @@ struct Hit
     int damage;
     bool newMove;
 };
+
+enum class Recovery { Unknown, Recovered, Failed };
+
 struct Line
 {
     std::vector<Pads> inputs;
@@ -188,12 +191,35 @@ struct Line
     bool returned = false; // attacker on a floor at the end of a verified KO
     int koFrame = 0;
 
+    // Positive values mean the target must recover. Negative values indicate
+    // how much stage is left before the nearest edge. A low launch adds the
+    // vertical climb. Height above the stage doesn't count as separation.
+    int distance = 0;
+    Recovery recovery = Recovery::Unknown;
+    int attempts = 0;
+    bool attackerAtRisk = false; // lost the attacking stock during the offstage test
+
+    // Keep the outcome tiers disjoint. A KO takes at most 900 frames,
+    // and measured stage distances are bounded to 65535 game units.
+    static constexpr int koScore(bool safe, int frame = 0)
+    {
+        return (safe ? 3000000 : 2000000) - frame*1000;
+    }
+
+    int placement() const
+    {
+        if (ko) return koScore(returned);
+        if (distance > 0)
+        {
+            if (attackerAtRisk) return 130000 + distance;
+            return (recovery == Recovery::Failed ? 400000 : 200000) + distance;
+        }
+        return 65536 + distance;
+    }
+
     int score() const
     {
-        const auto& last = hits.back();
-        if (!ko) return last.damage*1000 - last.frame;
-        // Prefer a demonstrated return, then the quickest finish.
-        return (returned ? 3000000 : 2000000) - koFrame*1000 + last.damage;
+        return ko ? koScore(returned,koFrame) : placement();
     }
 };
 struct Lesson
@@ -201,6 +227,7 @@ struct Lesson
     Line line;
     Options options;
     int slowdown = 1;
+    std::string description{};
 };
 
 constexpr int maxLength = 900;

@@ -16,10 +16,13 @@ struct Plan
     std::vector<uint32_t> pads; // through attack press, or empty to let an attack continue
     int drift; // horizontal stick after pressing A/B
     bool fast; // tap down on descent (independent of Z-cancelling)
+    float pressure = 0; // predicted offstage or blast-zone finish, used only for choosing trials
 };
 
 int startup(int character, Move m);
 bool canStart(const Position&);
+int stageDistance(const Arena&, float x, float y);
+int projectedDistance(const Position&, const Arena&);
 bool possibleKO(const Position&, const Arena&);
 std::vector<Plan> propose(const Position&, const std::vector<practice::Fighter>& target,
                           Move required, Move finish, int count, bool opening,

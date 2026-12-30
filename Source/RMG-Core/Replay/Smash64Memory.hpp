@@ -136,6 +136,7 @@ std::optional<MatchInfo> ReadMatchInfo(const RdramView& rdram, RomVariant varian
 
 // Find the live timer digits on the HUD object list, if this match has a clock.
 std::optional<std::uint32_t> FindMatchTimerGObj(const RdramView& rdram, RomVariant variant) noexcept;
+bool HasRemixComboMeter(const RdramView& rdram) noexcept;
 
 // Reads SCPlayerData for port 0..3 from a valid matchInfoPtr, or nullopt if out of range.
 std::optional<PortMatchInfo> ReadPortMatchInfo(

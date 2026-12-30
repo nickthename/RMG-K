@@ -3,7 +3,7 @@
 #include "Combo.hpp"
 #include "Defense.hpp"
 #include "Menu.hpp"
-#include "TrainingMeter.hpp"
+#include "ComboMeter.hpp"
 #include "Emulation.hpp"
 #include "Kaillera.hpp"
 #include "Library.hpp"
@@ -66,8 +66,10 @@ struct Run
     Frame live;
     Defender defender;
     combo::TargetInput response;
-    TrainingMeter meter;
-    std::shared_ptr<const TrainingSprites> sprites;
+    ComboMeter meter;
+    int comboX = 0, selection = 0;
+    bool nativeMeter = false;
+    std::shared_ptr<const ComboSprites> sprites;
     bool watching = false, watchRequested = false, matching = true;
     int slowdown = 1, lastDamage = -1, lastDemoFrame = -1;
     combo::Pads pads{};
@@ -286,7 +288,6 @@ CORE_EXPORT Frame Sampler::sample(const uint32_t* words, size_t bytes, int recor
         f.air = s->groundedState != 0;
         f.damage = s->damagePercent;
         f.hits = port->comboHitCount;
-        f.comboDamage = uint16_t(std::min(port->comboDamage,999u));
         f.stun = s->hitstunCounter;
         // The sampler has validated both pointers. FTStruct + 0x40 is
         // hitlag_tics, distinct from the hitstun counter in StateFrame.
@@ -332,6 +333,25 @@ void updateRetryGrace(const Fighter& before, const Fighter& now, const RdramView
                      (now.damage > before.damage || now.hits > before.hits);
     if (now.present && (stunned || captured || hit))
         run.retryGrace = std::max(run.retryGrace, comboFrames);
+}
+
+void initMeter(const uint32_t* words, size_t bytes)
+{
+    const RdramView ram(words,bytes);
+    const int port = run.drill->opponent;
+    const bool remix = run.sampler.variant == ssb::RomVariant::Remix;
+    run.nativeMeter = remix && ssb::HasRemixComboMeter(ram);
+    if (run.nativeMeter) return;
+
+    // Match the default VS position above the defender's percent.
+    // Prefer the game's active positions for centered / reordered HUDs.
+    run.comboX = 55 + 70*port;
+    if (remix || run.sampler.variant == ssb::RomVariant::VanillaNa)
+    {
+        const auto table = ram.ReadU32(0x80131588).value_or(0);
+        const auto center = ram.ReadU32(table + 4*port).value_or(0);
+        if (center >= 45 && center <= 275) run.comboX = int(center);
+    }
 }
 
 void resetAttempt(bool watch = false)
@@ -421,17 +441,20 @@ void publish()
     {
         mailbox.state = {Phase::Playing, run.attempt, run.elapsed, {}, run.menu,
                          d.duration, d.defense, run.leave, d.music, d.playlist, run.next, run.picker};
-        if (d.lesson)
+        auto& s = mailbox.state;
+        s.comboHits = run.meter.hits;
+        s.comboX = run.comboX;
+        s.player = d.player;
+        s.sprites = run.sprites;
+        if (d.lesson())
         {
-            auto& s = mailbox.state;
-            s.lesson = true;
+            s.selected = run.selection;
+            s.count = int(d.lessons.size());
+            s.lesson = d.lessons[run.selection];
             s.watching = run.watching;
             s.slowdown = run.slowdown;
-            s.demoLength = int(d.lesson->line.inputs.size());
+            s.demoLength = int(s.lesson->line.inputs.size());
             s.demoFrame = std::max(0,run.cursor-d.handoff.record);
-            s.sprites = run.sprites;
-            s.comboHits = run.meter.hits.value;
-            s.comboDamage = run.meter.damage.value;
             if (run.watching)
             {
                 s.playerPad = run.pads.player;
@@ -446,13 +469,12 @@ void lessonFrame(const uint32_t* words, size_t bytes)
     const auto& d = *run.drill;
     if (run.elapsed < 0) return;
     const auto& target = run.live.ports[d.opponent];
-    run.meter.update(target.hits,target.comboDamage);
     if (!run.watching)
     {
         const auto info = run.sampler.inspect(words,bytes,d.opponent);
         if (info.damageCount != run.lastDamage && info.damagePlayer == d.player &&
             (run.lastDamage >= 0 || (combo::stunned(target.action) && target.stun)))
-            run.response.hit(d.lesson->options,run.live.ports[d.player],target,info);
+            run.response.hit(d.lesson()->options,run.live.ports[d.player],target,info);
         run.lastDamage = info.damageCount;
         return;
     }
@@ -470,7 +492,7 @@ void lessonFrame(const uint32_t* words, size_t bytes)
 // damage total or roll must never silently become a demonstration.
 bool demoMatches(const Drill& d, const uint32_t* words, size_t bytes)
 {
-    const auto& line = d.lesson->line;
+    const auto& line = d.lesson()->line;
     const int frame = run.cursor-d.handoff.record;
     if (frame <= run.lastDemoFrame) return true;
     run.lastDemoFrame = frame;
@@ -558,7 +580,9 @@ void boundary(const uint32_t* words, size_t bytes)
             return fail("Unable to capture the practice checkpoint.");
         run.checkpointMuted = run.muted;
         run.drill->start = frame;
-        if (d.lesson) run.slowdown = d.lesson->slowdown;
+        initMeter(words,bytes);
+        run.selection = d.selected;
+        if (d.lesson()) run.slowdown = d.lesson()->slowdown;
         resetAttempt();
     }
     else
@@ -577,17 +601,19 @@ void boundary(const uint32_t* words, size_t bytes)
         updateRetryGrace(run.live.ports[d.opponent], next.ports[d.opponent], {words, bytes});
         run.live = next;
         if (run.elapsed >= 0) ++run.elapsed;
-        if (run.watching && !demoMatches(d,words,bytes))
+        const bool switching = run.selection != d.selected;
+        if (run.watching && !switching && !demoMatches(d,words,bytes))
             return fail("The demonstration went out of sync. Choose an earlier frame and search again.");
         // The loop timer is a minimum. A long branch can include a roll
         // that outlasts the usual hitstun grace period.
-        const bool finishedLine = !d.lesson || run.cursor-d.handoff.record >= int(d.lesson->line.inputs.size());
+        const bool finishedLine = !d.lesson() || run.cursor-d.handoff.record >= int(d.lesson()->line.inputs.size());
         const bool expired = !run.watching && finishedLine && d.duration > 0 && run.elapsed >= d.duration;
         const bool watched = run.watching && finishedLine;
-        if (mailbox.retry.exchange(false) || run.watchRequested || watched || (expired && !run.retryGrace))
+        if (mailbox.retry.exchange(false) || switching || run.watchRequested || watched || (expired && !run.retryGrace))
         {
             if (!CoreRollbackLoadGameState(run.snapshot))
                 return fail("Could not restore the practice checkpoint.");
+            run.drill->selected = run.selection;
             resetAttempt(run.watchRequested);
         }
         else if (run.elapsed < 0)
@@ -602,7 +628,9 @@ void boundary(const uint32_t* words, size_t bytes)
         }
     }
     updateMusic(words, bytes);
-    if (d.lesson) lessonFrame(words,bytes);
+    if (run.elapsed >= 0 && !run.nativeMeter)
+        run.meter.update(run.live.ports[d.opponent].hits);
+    if (d.lesson()) lessonFrame(words,bytes);
     publish();
 }
 }
@@ -610,9 +638,13 @@ void boundary(const uint32_t* words, size_t bytes)
 CORE_EXPORT bool queue(const Drill* d)
 {
     if (!n02::isPlaybackActive() || n02::playbackIsStream()) return false;
-    if (d && d->lesson && (d->playlist || d->lesson->line.inputs.empty() ||
-        d->lesson->line.inputs.size() > combo::maxLength ||
-        (d->lesson->slowdown != 1 && d->lesson->slowdown != 2 && d->lesson->slowdown != 4))) return false;
+    if (d && !d->lessons.empty())
+    {
+        if (d->playlist || d->selected < 0 || d->selected >= int(d->lessons.size())) return false;
+        for (const auto& clip : d->lessons)
+            if (!clip || clip->line.inputs.empty() || clip->line.inputs.size() > combo::maxLength ||
+                (clip->slowdown != 1 && clip->slowdown != 2 && clip->slowdown != 4)) return false;
+    }
     if (d && (d->player < 0 || d->player >= 4 || d->opponent < 0 || d->opponent >= 4 ||
               d->opponent == d->player || d->start.record < 1 ||
               d->start.record >= n02::playbackGetTotalFrames() ||
@@ -662,7 +694,8 @@ void beginFile()
     if (CoreGetCurrentRomSettings(rom)) run.sampler.variant = identify(rom.MD5);
     if (run.sampler.variant == ssb::RomVariant::Unknown)
         return fail("Practice supports Smash Remix 2.0.1, Smash 64 US/JP and 19XX TE 1.6 US.");
-    if (run.drill && run.drill->lesson) run.sprites = trainingSprites(run.sampler.variant);
+    if (run.drill && run.sampler.variant == ssb::RomVariant::Remix)
+        run.sprites = comboSprites(run.drill->player);
     run.hook = reinterpret_cast<SetBoundary>(CoreGetLibrarySymbol(
         (CoreLibraryHandle)m64p::Core.GetHandle(), "set_replay_boundary_callback"));
     if (!run.hook) return fail("Update the bundled emulator core to enable replay practice.");
@@ -699,18 +732,39 @@ void menuInput(uint32_t pad)
     const auto press = nav & ~run.held;
     run.held = nav;
     auto& drill = *run.drill;
-    constexpr int last = menu::Return;
+    const bool browsing = drill.lessons.size() > 1;
+    const int last = browsing ? menu::Combo : menu::Return;
     const bool resume = (press & start) || (run.picker < 0 && (press & bButton));
-    if (resume || (run.menu == last && (press & aButton)))
+    if (resume || (run.menu == menu::Return && (press & aButton)))
     {
         run.leave = !resume;
         run.defender.configure(drill.defense);
-        run.consumed = pad & (aButton | bButton | up | down | right);
+        run.consumed = pad & (aButton | bButton | up | down | left | right);
         run.menu = run.picker = -1;
         return;
     }
 
-    const auto setting = menu::setting(run.menu, drill.defense);
+    if (run.picker < 0 && (press & (up | down)))
+    {
+        const int delta = press & up ? last : 1;
+        do run.menu = (run.menu + delta) % (last + 1);
+        while (!menu::enabled(run.menu, drill.defense));
+        return;
+    }
+    if (run.menu == menu::Combo)
+    {
+        const int count = int(drill.lessons.size());
+        if (press & (left|right))
+            run.selection = (run.selection + (press & left ? count-1 : 1)) % count;
+        if (press & aButton)
+        {
+            run.watchRequested = true;
+            run.menu = -1;
+            run.consumed = pad & aButton;
+        }
+        return;
+    }
+    const auto setting = menu::setting(run.menu,drill.defense,drill.lesson() != nullptr);
     if (run.picker >= 0)
     {
         if (press & (aButton | bButton))
@@ -731,13 +785,7 @@ void menuInput(uint32_t pad)
         return;
     }
 
-    if (press & (up | down))
-    {
-        const int delta = press & up ? last : 1;
-        do run.menu = (run.menu + delta) % (last + 1);
-        while ((drill.lesson && run.menu < menu::LoopLength) || !menu::enabled(run.menu, drill.defense));
-    }
-    else if (run.menu != last && (press & (left | right | aButton)))
+    if (run.menu != menu::Return && (press & (left | right | aButton)))
     {
         const int index = menu::current(run.menu, drill.defense, drill.duration, drill.music);
         if (press & aButton)
@@ -778,10 +826,15 @@ bool overrideInput(uint32_t* values, int players)
     const auto press = pad & ~run.held;
     run.held = pad;
     run.consumed &= pad;
-    if (press & start) run.menu = d.lesson ? menu::LoopLength : 0;
+    if (press & start) run.menu = d.lessons.size() > 1 ? menu::Combo : menu::Techs;
     else if (press & left) mailbox.retry = true;
-    else if (d.lesson && (press & right)) run.watchRequested = true;
-    else if (d.lesson && (press & down))
+    else if (d.lesson() && (press & right)) run.watchRequested = true;
+    else if (d.lessons.size() > 1 && (press & up))
+    {
+        run.selection = (run.selection+1) % int(d.lessons.size());
+        run.watchRequested = true;
+    }
+    else if (d.lesson() && (press & down))
     {
         run.slowdown = run.slowdown == 4 ? 1 : run.slowdown*2;
         run.nextFrame = {};
@@ -795,19 +848,27 @@ bool overrideInput(uint32_t* values, int players)
     }
     if (run.elapsed >= 0)
     {
-        if (d.lesson)
+        if (d.lesson())
         {
-            const auto& clip = *d.lesson;
+            const auto& clip = *d.lesson();
             const int i = run.cursor-1-d.handoff.record;
             const bool inRange = i >= 0 && i < int(clip.line.inputs.size());
             auto pads = inRange ? clip.line.inputs[i] : combo::Pads{};
             if (!run.watching)
             {
-                const auto actual = pad & ~(start | left | right | down | run.consumed);
-                run.matching &= inRange && actual == pads.player;
+                const auto actual = pad & ~(start | left | right | up | down | run.consumed);
+                const auto& config = d.defense;
+                const bool original = config.di == DI::AsFound && config.techs.front() == Tech::AsFound &&
+                    !config.playback && config.escape == Escape::Neutral;
+                // A changed defense can shift the next contact even if the
+                // player matches the demonstration. Keep both response
+                // clocks running so either setting can change mid-combo.
+                run.matching &= original && inRange && actual == pads.player;
                 const auto reply = run.response.input(clip.options,run.live.ports[d.opponent],clip.line.tech);
-                // A late/early human hit needs its own DI and tech timing.
-                if (!run.matching) pads.opponent = reply;
+                const auto found = run.matching ? pads.opponent : reply;
+                const auto custom = run.defender.input(run.live.ports[d.opponent],run.live.ports[d.player],
+                                                       values[d.opponent],found);
+                pads.opponent = original ? found : custom;
                 pads.player = actual;
             }
             run.pads = pads;

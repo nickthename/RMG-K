@@ -23,7 +23,6 @@ struct Fighter
     uint16_t stun = 0;
     uint32_t hitlag = 0; // live state only
     bool air = false;
-    uint16_t comboDamage = 0; // live Training Mode counter, not part of the replay index
 };
 
 struct Frame
@@ -76,8 +75,8 @@ bool samePosition(const Frame&, const Frame&, int player, int opponent);
 int align(const Timeline& rmgr, size_t index, const Timeline& recording, int player, int opponent);
 bool readRmgr(const std::string& bytes, Timeline& frames, std::string& error);
 
-enum class Tech { Recorded, Random, Left, Right, InPlace, Miss, Forward, Backward };
-enum class DI { Recorded, None, Low, Medium, High, Max, Random };
+enum class Tech { Recorded, Random, Left, Right, InPlace, Miss, Forward, Backward, AsFound };
+enum class DI { Recorded, None, Low, Medium, High, Max, Random, AsFound };
 enum class Direction { Away, Toward, Left, Right, Up, Down, Random };
 enum class Escape
 {
@@ -111,6 +110,12 @@ struct Drill
     // Optional acceleration from this installation's own conversion worker.
     int resumeRecord = -1;
     std::shared_ptr<std::vector<unsigned char>> resume;
-    std::shared_ptr<const combo::Lesson> lesson;
+    // Snapshot of the visible search results at this handoff, in list order.
+    std::vector<std::shared_ptr<const combo::Lesson>> lessons;
+    int selected = 0;
+    const combo::Lesson* lesson() const
+    {
+        return selected >= 0 && selected < int(lessons.size()) ? lessons[selected].get() : nullptr;
+    }
 };
 }

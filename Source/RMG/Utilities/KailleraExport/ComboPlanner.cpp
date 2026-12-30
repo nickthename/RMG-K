@@ -55,6 +55,53 @@ Launch travel(float vx, float vy, float fall, int stun, const Detail& victim)
 }
 }
 
+int stageDistance(const Arena& stage, float x, float y)
+{
+    if (stage.floors.empty() || !std::isfinite(x) || !std::isfinite(y)) return 0;
+    float left = x, right = x, distance = 65535;
+    for (const auto& f : stage.floors)
+    {
+        const auto near = std::clamp(x,f.left,f.right);
+        const float climb = std::max(0.f,f.height(near)-y);
+        distance = std::min(distance,std::hypot(x-near,climb));
+        if (near == x && climb <= 1)
+        {
+            left = std::min(left,f.left);
+            right = std::max(right,f.right);
+        }
+    }
+    if (left == right) return int(std::round(distance));
+    // Join the pieces of a sloped floor. A seam between two segments
+    // isn't an edge. Neither is a side platform above the main floor.
+    for (;;)
+    {
+        const auto before = right-left;
+        for (const auto& f : stage.floors)
+        {
+            if (f.left > right || f.right < left || f.height(std::clamp(x,f.left,f.right)) > y+1) continue;
+            left = std::min(left,f.left);
+            right = std::max(right,f.right);
+        }
+        if (right-left == before) break;
+    }
+    return -int(std::min({65535.f,x-left,right-x}));
+}
+
+int projectedDistance(const Position& s, const Arena& stage)
+{
+    const auto& d = s.d;
+    if (!d.air || !stunned(d.action) || d.stun <= 1)
+        return stageDistance(stage,d.x,d.y);
+    const auto v = travel(s.victim.launchX,s.victim.launchY,d.vy,d.stun,s.victim);
+    float x = d.x+v.dx, y = d.y+v.dy;
+    // Don't prioritize a projected spike through the ground. Only
+    // verification determines the real end of hitstun and collisions.
+    for (const auto& floor : stage.floors)
+        if (x >= floor.left && x <= floor.right && d.y+v.peak >= floor.height(x))
+            y = std::max(y,floor.height(x));
+    return stageDistance(stage,x,y);
+}
+
 bool possibleKO(const Position& s, const Arena& arena)
 {
     if (!s.d.air || !stunned(s.d.action) || s.d.stun <= 1) return false;
@@ -131,6 +178,7 @@ struct Trial
     int at, face, post, contact;
     float cost;
     int family;
+    float pressure = 0;
 };
 
 struct Goal
@@ -247,6 +295,7 @@ struct Planner
     struct Effect { float stun; Launch travel; };
     std::array<Effect,std::size(windows)> effects{};
     std::vector<Trial> pool;
+    float left = 32767, right = -32768;
     int projected = 0;
 
     Planner(const Position& start, const std::vector<practice::Fighter>& path,
@@ -256,6 +305,11 @@ struct Planner
           dir(direction(path[last].x-s.p.x)), limit(cap), opening(first),
           chase(tech(s.d.action) || miss(s.d.action))
     {
+        for (const auto& f : floors)
+        {
+            left = std::min(left,f.left);
+            right = std::max(right,f.right);
+        }
         for (int i = 0; i <= last; ++i)
         {
             const auto& d = path[i];
@@ -299,6 +353,22 @@ struct Planner
         return false;
     }
 
+    // Set aside promising finishing hits even if they leave no time
+    // to follow up. The actual trajectory is measured in the emulator.
+    float pressure(const Window& box, int contact, float x) const
+    {
+        const auto& goal = goals[contact];
+        const auto& v = effects[&box-windows].travel;
+        const float end = goal.x+direction(goal.x-x)*v.dx;
+        if (goal.y+v.peak > arena.top || (goal.off && goal.y+v.dy < arena.bottom) ||
+            end < arena.left || end > arena.right) return 20000;
+        if (left >= right) return 0;
+        const float beyond = std::max(left-end,end-right);
+        if (beyond <= 0) return 0;
+        // A spike only has clear space below a target already offstage.
+        return beyond + (goal.off ? .65f*std::max(0.f,-v.dy) : 0);
+    }
+
     // Cost is in units of a roughly centered hit. Favor contacts with time
     // to act again. A last active frame just above a platform can be much
     // better than a hit at the top of the same jump.
@@ -309,7 +379,7 @@ struct Planner
         const int damage = box.damage;
         const float stun = effect.stun;
         const float advantage = std::clamp(stun-recovery,-18.f,26.f);
-        float cost = contact*(opening ? .009f : .004f) - .041f*advantage - .025f*damage;
+        float cost = contact*(opening ? .009f : .004f) - .041f*advantage - .008f*stun;
         if (isThrow(m)) cost = .03f - (m == FThrow ? .15f : 0);
         if (chase) cost += .2f*std::max(0,20-s.victim.ticks-contact);
         if (m == finish) cost -= 1;
@@ -363,7 +433,7 @@ void Planner::grounded()
                 continue;
             }
             const auto& attack = profile(s.p.character,m);
-            float best = 1000;
+            float best = 1000, launch = 0;
             int contact = 0;
             for (int k = 0; k < attack.count; ++k)
             {
@@ -377,7 +447,12 @@ void Planner::grounded()
                     float cost = dx*dx+dy*dy;
                     if (cost > 3.2f && t && required == Any) continue;
                     cost += value(m,b,t+j,attack.duration-j,at.x);
-                    if (cost < best) { best = cost; contact = t+j; }
+                    if (cost < best)
+                    {
+                        best = cost;
+                        contact = t+j;
+                        launch = pressure(b,contact,at.x);
+                    }
                 }
             }
             if (!t && !running && required != Any) best = -5;
@@ -386,7 +461,7 @@ void Planner::grounded()
             if (t > run && input) best += .20f;
             if (run && direction(input) != s.p.facing) best += .20f;
             if (best < 6 || (!t && required != Any))
-                pool.push_back({m,arc,t+1,look,0,contact,best,family});
+                pool.push_back({m,arc,t+1,look,0,contact,best,family,launch});
         }
     };
     for (int input : {0,44*dir,80*dir})
@@ -480,7 +555,7 @@ void Planner::flight(const Arc& a)
             ++projected;
             const float dv = at == lift ? 0 :
                 physics.steer(before.vx,axis) - physics.steer(before.vx,post);
-            float best = 1000;
+            float best = 1000, launch = 0;
             int contact = 0;
             for (int k = 0; k < attack.count; ++k)
             {
@@ -508,11 +583,16 @@ void Planner::flight(const Arc& a)
                         const int hits = limit ? limit : 6;
                         cost += std::min(1.4f,.18f*std::abs(land-t-1-(hits-1)*gap));
                     }
-                    if (cost < best) { best = cost; contact = t; }
+                    if (cost < best)
+                    {
+                        best = cost;
+                        contact = t;
+                        launch = pressure(b,t,p.x);
+                    }
                 }
             }
             if (contact)
-                pool.push_back({m,a,at,face,post,contact,best,family});
+                pool.push_back({m,a,at,face,post,contact,best,family,launch});
         }
     }
 }
@@ -576,7 +656,7 @@ void Planner::aerials()
 Plan Planner::make(const Trial& t) const
 {
     const auto& a = t.arc;
-    Plan plan{t.move,std::vector<uint32_t>(t.at),t.post,a.fast};
+    Plan plan{t.move,std::vector<uint32_t>(t.at),t.post,a.fast,t.pressure};
     const int lift = a.run+physics.knee+1;
     for (int f = 1; f < t.at; ++f)
     {
@@ -794,7 +874,7 @@ std::vector<Plan> Planner::select(int count, bool practical)
 
     // In the second search, favor contact away from the end of stun
     // and simple approaches before similar arcs get deduplicated. The
-    // original search still tries its quickest and most damaging line.
+    // unrestricted search can still take a precision route to a KO.
     if (practical)
         for (auto& t : pool)
         {

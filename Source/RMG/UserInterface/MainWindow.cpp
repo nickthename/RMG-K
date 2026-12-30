@@ -5786,7 +5786,8 @@ void MainWindow::on_Kaillera_RecordingFileClosed(void)
 
 bool MainWindow::handleNetplayChatKeyPress(QKeyEvent *event)
 {
-    if (!CoreIsEmulationRunning())
+    // Local replay practice has no chat. Leave Return available for Start.
+    if (practicePage || !CoreIsEmulationRunning())
     {
         return false;
     }

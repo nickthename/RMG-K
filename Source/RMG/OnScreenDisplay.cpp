@@ -14,7 +14,7 @@
 #include <RMG-Core/Practice/Session.hpp>
 #include <RMG-Core/Practice/Combo.hpp>
 #include <RMG-Core/Practice/Menu.hpp>
-#include <RMG-Core/Practice/TrainingMeter.hpp>
+#include <RMG-Core/Practice/ComboMeter.hpp>
 #endif
 #include <RMG-Core/Callback.hpp>
 #include <RMG-Core/Plugins.hpp>
@@ -691,7 +691,7 @@ static const char* watchSpeed(const practice::Status& state)
     return state.slowdown == 4 ? "0.25x" : state.slowdown == 2 ? "0.5x" : "1x";
 }
 
-static void renderComboPractice(const practice::Status& state)
+static void renderPracticeHud(const practice::Status& state)
 {
     using namespace practice::combo;
     auto* draw = ImGui::GetForegroundDrawList();
@@ -705,54 +705,55 @@ static void renderComboPractice(const practice::Status& state)
         draw->AddText(ImGui::GetFont(),height*unit,pos(x,y),color,label.c_str());
     };
 
-    // Training Mode's 320x240 coordinates include the game's overscan border.
-    constexpr int left = 20, damageY = 20, comboY = 36;
-    // Draw IA8 runs directly so this works with both OSD backends and
-    // requires no texture upload, device state or on-disk sprite cache.
-    if (state.sprites)
+    // Match Remix's VS counter above the defender's damage. The game
+    // draws it itself when its VS combo meter is enabled.
+    if (state.comboHits >= 2 && state.sprites)
     {
         const auto& hud = *state.sprites;
-        auto glyph = [&](int x,int y,const practice::TrainingSprites::Glyph& tile,bool label = false) {
-            const int width = tile.width;
+        // Emit RGBA5551 runs so both OSD backends can draw the cartridge
+        // artwork without a texture cache or a device-specific upload.
+        auto glyph = [&](int x,const auto& tile) {
+            const int width = int(tile.size())/16;
             for (int row = 0; row < 16; ++row)
                 for (int i = 0, end; i < width; i = end)
                 {
-                    const auto pixel = tile.pixels[row*width+i];
+                    const auto pixel = tile[row*width+i];
                     end = i+1;
-                    while (end < width && tile.pixels[row*width+end] == pixel) ++end;
-                    if (!(pixel & 15)) continue;
-                    const int shade = pixel >> 4, alpha = (pixel & 15)*17;
-                    const auto ink = label ? IM_COL32(175*shade/15,174*shade/15,221*shade/15,alpha)
-                                           : IM_COL32(108*shade/15,255*shade/15,108*shade/15,alpha);
-                    draw->AddRectFilled(pos(x+i,y+row),pos(x+end,y+row+1),ink);
+                    while (end < width && tile[row*width+end] == pixel) ++end;
+                    if (!(pixel & 1)) continue;
+                    const auto ink = IM_COL32((pixel>>11)*255/31,((pixel>>6)&31)*255/31,
+                                              ((pixel>>1)&31)*255/31,255);
+                    draw->AddRectFilled(pos(x+i,167+row),pos(x+end,168+row),ink);
                 }
         };
-        auto digit = [&](int cx,int y,int number) {
-            const auto& tile = hud.digits[number%10];
-            glyph(cx-(tile.width+1)/2,y,tile);
-        };
-        glyph(left,damageY,hud.damage,true);
-        glyph(left,comboY,hud.combo,true);
-        for (int i = 0, value = state.comboDamage; i < 3; ++i, value /= 10) digit(95-10*i,damageY,value);
-        glyph(100,damageY,hud.percent);
-        digit(69,comboY,state.comboHits/10);
-        digit(79,comboY,state.comboHits);
+        glyph(state.comboX-45,hud.label);
+        int x = state.comboX+19;
+        for (char digit : std::to_string(state.comboHits))
+        {
+            glyph(x,hud.numbers[digit-'0']);
+            x += 9;
+        }
     }
-    else
+    else if (state.comboHits >= 2)
     {
-        draw->AddRectFilled(pos(left,damageY),pos(114,comboY+16),IM_COL32(10,17,30,200),3*unit);
-        text(left+5,damageY+2,11,IM_COL32(196,195,241,255),"Damage");
-        text(left+5,comboY+2,11,IM_COL32(196,195,241,255),"Combo");
-        text(72,damageY+2,11,IM_COL32(108,255,108,255),std::to_string(state.comboDamage)+"%");
-        text(72,comboY+2,11,IM_COL32(108,255,108,255),std::to_string(state.comboHits));
+        // Original US cartridges don't contain the Remix artwork.
+        constexpr ImU32 colors[] = {IM_COL32(255,95,79,255),IM_COL32(101,164,255,255),
+                                    IM_COL32(255,228,70,255),IM_COL32(110,230,96,255)};
+        const auto count = "COMBO +" + std::to_string(state.comboHits);
+        const auto width = ImGui::GetFont()->CalcTextSizeA(11*unit,FLT_MAX,0,count.c_str()).x;
+        const float x = state.comboX - width/(2*unit);
+        for (int i = -1; i <= 1; ++i)
+            for (int j = -1; j <= 1; ++j)
+                if (i || j) text(x+i,169+j,11,IM_COL32(0,0,0,240),count);
+        text(x,169,11,colors[state.player & 3],count);
     }
     if (!state.watching) return;
 
     constexpr auto mint = IM_COL32(91,238,199,255), gold = IM_COL32(255,210,94,255);
     constexpr auto muted = IM_COL32(167,184,203,255);
-    draw->AddRectFilled(pos(120,damageY),pos(320-left,comboY+16),IM_COL32(10,17,30,216),4*unit);
-    text(124,26,7.5f,mint,"WATCH");
-    text(124,37,8,IM_COL32_WHITE,watchSpeed(state));
+    draw->AddRectFilled(pos(65,20),pos(255,52),IM_COL32(10,17,30,216),4*unit);
+    text(70,26,7.5f,mint,state.count > 1 ? std::to_string(state.selected+1)+"/"+std::to_string(state.count) : "WATCH");
+    text(70,37,8,IM_COL32_WHITE,watchSpeed(state));
     auto stickView = [&](float x,uint32_t pad,ImU32 color,const char* name) {
         const int sx = int8_t(pad >> 8), sy = int8_t(pad);
         draw->AddCircle(pos(x,36),9*unit,muted,24,unit);
@@ -762,14 +763,14 @@ static void renderComboPractice(const practice::Status& state)
         text(x+12,26,7.5f,color,name);
         text(x+12,37,7.5f,IM_COL32_WHITE,std::to_string(sx)+" "+std::to_string(sy));
     };
-    stickView(160,state.playerPad,mint,"YOU");
-    stickView(258,state.opponentPad,gold,(state.opponentPad & Z) ? "TECH Z" : "TARGET");
+    stickView(110,state.playerPad,mint,"YOU");
+    stickView(208,state.opponentPad,gold,(state.opponentPad & Z) ? "TECH Z" : "TARGET");
     constexpr const char* keys[]{"A","B","C","Z","R"};
     constexpr uint32_t masks[]{A,B,0x000f0000,Z,R};
     for (int i = 0; i < 5; ++i)
     {
         const bool lit = state.playerPad & masks[i];
-        const float x = 203+10*i;
+        const float x = 153+10*i;
         draw->AddCircleFilled(pos(x,36),4.75f*unit,lit ? (i==2 ? gold : mint) : IM_COL32(44,61,81,255));
         text(x-2.4f,31.5f,9,lit ? IM_COL32(5,16,28,255) : muted,keys[i]);
     }
@@ -777,78 +778,90 @@ static void renderComboPractice(const practice::Status& state)
 
 static void renderPractice(const practice::Status& state)
 {
-    if (state.lesson && state.menu < 0) return renderComboPractice(state);
+    if (state.menu < 0) return renderPracticeHud(state);
+    namespace menu = practice::menu;
     auto* draw = ImGui::GetForegroundDrawList();
     const auto size = ImGui::GetIO().DisplaySize;
-    const float scale = std::min(size.x / 440.f, size.y / 390.f);
+    const auto descriptionHeight = state.lesson ? ImGui::GetFont()->CalcTextSizeA(
+        13,FLT_MAX,364,state.lesson->description.c_str()).y : 0;
+    const float first = state.lesson ? 54.f + std::max(26.f,descriptionHeight) : 44.f;
+    const float footer = first + (menu::Return+1)*26;
+    const float height = footer + (state.lesson ? 88.f : 63.f);
+    // Keep settings at the same size with or without the combo controls.
+    const float fullHeight = std::max(first,80.f) + (menu::Return+1)*26 + 88;
+    const float scale = std::min(size.x / 440.f, size.y / (fullHeight+32));
     if (scale <= 0) return;
-    const float x = (size.x - 380*scale)/2;
-    const float y = state.menu < 0 ? size.y - 32*scale : (size.y - 342*scale)/2;
+    const float x = (size.x - 400*scale)/2;
+    const float y = (size.y - height*scale)/2;
     auto pos = [&](float a, float b) { return ImVec2(x + a*scale, y + b*scale); };
     constexpr auto mint = IM_COL32(91,238,199,255);
     constexpr auto white = IM_COL32(236,242,252,255);
+    constexpr auto focus = IM_COL32(33,77,80,255);
     auto label = [&](float a, float b, const std::string& text, ImU32 color = IM_COL32_WHITE) {
         draw->AddText(ImGui::GetFont(), 15*scale, pos(a,b), color, text.c_str());
     };
-    draw->AddRectFilled(pos(0,0), pos(380,state.menu < 0 ? 27 : 342), IM_COL32(10,17,30,239), 6*scale);
-    if (state.menu < 0)
-    {
-        label(12,6,state.elapsed < 0 ? "Ready  " + std::to_string(-state.elapsed) :
-              "Try  " + std::to_string(state.attempt),mint);
-        label(98,6,state.playlist ? "Start Menu   D-left Retry   D-right Next" :
-              "START   Settings     D-left   Retry",white);
-        return;
-    }
-    namespace menu = practice::menu;
+    draw->AddRectFilled(pos(0,0),pos(400,height),IM_COL32(10,17,30,239),6*scale);
     auto current = [&](int row) {
         return menu::current(row, state.defense, state.duration, state.music);
     };
-    label(18,12,"PRACTICE PAUSED",mint);
+    label(18,14,"PRACTICE PAUSED",mint);
     if (state.lesson)
     {
-        label(18,52,"COMBO CONTROLS",mint);
-        label(18,82,"D-left",mint);
-        label(110,82,"Retry and take control",white);
-        label(18,110,"D-right",mint);
-        label(110,110,"Watch from the start",white);
-        label(18,138,"D-down",mint);
-        label(110,138,std::string("Change watch speed    ")+watchSpeed(state),white);
-        draw->AddLine(pos(18,184),pos(362,184),IM_COL32(61,86,111,255));
+        const bool focused = state.menu == menu::Combo;
+        if (focused) draw->AddRectFilled(pos(213,9),pos(392,35),focus,4*scale);
+        auto index = std::to_string(state.selected+1)+" / "+std::to_string(state.count);
+        label(225,14,state.count > 1 ? "Combo    < "+index+" >" : "Combo",focused ? mint : white);
+        draw->AddText(ImGui::GetFont(),13*scale,pos(18,40),white,state.lesson->description.c_str(),nullptr,364*scale);
     }
-    for (int i = state.lesson ? menu::LoopLength : 0; i <= menu::Return; ++i)
+    for (int i = 0; i <= menu::Return; ++i)
     {
-        const auto setting = menu::setting(i, state.defense);
-        const float row = 42 + i*29;
+        const auto setting = menu::setting(i, state.defense, bool(state.lesson));
+        const float row = first + i*26;
         const bool selected = state.menu == i;
-        if (selected) draw->AddRectFilled(pos(8,row-5),pos(372,row+21),IM_COL32(33,77,80,255),4*scale);
+        if (selected) draw->AddRectFilled(pos(8,row-5),pos(392,row+20),focus,4*scale);
         const bool enabled = menu::enabled(i,state.defense);
         const auto ink = enabled ? white : IM_COL32(130,142,158,255);
         label(18,row,i == menu::Return && state.playlist ? "Return to library" : setting.name,selected ? mint : ink);
         if (i == menu::Return) continue;
         auto value = setting.label(current(i));
         if (i == menu::LoopLength && state.duration) value += " sec";
-        label(192,row,selected ? "<  " + value + "  >" : value,ink);
+        if (state.lesson && i == menu::DIType && state.defense.di == practice::DI::AsFound &&
+            state.lesson->options.direction < 0) value += " (none)";
+        if (state.lesson && i == menu::Techs && state.defense.techs.front() == practice::Tech::AsFound &&
+            state.lesson->line.tech != practice::Tech::Recorded)
+            value += " (" + setting.label(int(state.lesson->line.tech)) + ")";
+        label(202,row,selected ? "<  " + value + "  >" : value,ink);
     }
     if (state.picker < 0)
     {
-        label(18,310,state.menu == menu::Return ? "A   Return       B / START   Resume" :
-              "A   Options      B / START   Resume",mint);
+        draw->AddLine(pos(18,footer),pos(382,footer),IM_COL32(61,86,111,255));
+        const char* action = state.menu == menu::Combo ? "Watch" : state.menu == menu::Return ? "Return" : "Options";
+        label(18,footer+10,std::string("A   ")+action,mint);
+        label(202,footer+10,"B / START   Resume",mint);
+        label(18,footer+35,"D-left   Retry",white);
+        if (state.playlist) label(202,footer+35,"D-right   Next",white);
+        if (state.lesson)
+        {
+            label(202,footer+35,"D-right   Watch",white);
+            label(18,footer+58,std::string("D-down   Speed   ")+watchSpeed(state),white);
+            if (state.count > 1) label(202,footer+58,"D-up   Next combo",white);
+        }
         return;
     }
 
-    const auto grid = menu::setting(state.menu, state.defense);
+    const auto grid = menu::setting(state.menu, state.defense, bool(state.lesson));
     const int rows = (grid.count + grid.columns - 1) / grid.columns;
     const float width = 320.f / grid.columns;
-    const float top = (342 - (74 + rows*30)) / 2.f;
-    const float bottom = 342 - top;
-    draw->AddRectFilled(pos(0,0),pos(380,342),IM_COL32(3,8,16,190),6*scale);
-    draw->AddRectFilled(pos(18,top),pos(362,bottom),IM_COL32(18,30,47,255),7*scale);
-    draw->AddRect(pos(18,top),pos(362,bottom),IM_COL32(64,103,121,255),7*scale);
-    label(36,top+11,state.menu == menu::LoopLength ? "Loop length (sec)" : grid.name,mint);
+    const float top = (height - (74 + rows*30)) / 2.f;
+    const float bottom = height - top;
+    draw->AddRectFilled(pos(0,0),pos(400,height),IM_COL32(3,8,16,190),6*scale);
+    draw->AddRectFilled(pos(28,top),pos(372,bottom),IM_COL32(18,30,47,255),7*scale);
+    draw->AddRect(pos(28,top),pos(372,bottom),IM_COL32(64,103,121,255),7*scale);
+    label(46,top+11,state.menu == menu::LoopLength ? "Loop length (sec)" : grid.name,mint);
     const int active = current(state.menu);
     for (int i = 0; i < grid.count; ++i)
     {
-        const float left = 30 + (i % grid.columns)*width;
+        const float left = 40 + (i % grid.columns)*width;
         const float row = top + 36 + (i / grid.columns)*30;
         const bool focused = state.picker == i;
         draw->AddRectFilled(pos(left+2,row),pos(left+width-2,row+26),
@@ -863,7 +876,7 @@ static void renderPractice(const practice::Status& state)
             else draw->AddLine(pos(left+10,row+22),pos(left+width-10,row+22),focused ? ink : mint,scale);
         }
     }
-    label(36,bottom-28,"A   Select       B   Back",white);
+    label(46,bottom-28,"A   Select       B   Back",white);
 }
 #endif
 
@@ -1659,7 +1672,9 @@ static bool OnScreenDisplayBuildFrame(void)
 
 #ifdef NETPLAY
     const auto practiceState = practice::status();
-    const bool practicing = practiceState.phase == practice::Phase::Playing;
+    const bool practicing = practiceState.phase == practice::Phase::Playing &&
+        (practiceState.menu >= 0 || (practiceState.elapsed >= 0 &&
+         (practiceState.watching || practiceState.comboHits >= 2)));
 #else
     const bool practicing = false;
 #endif

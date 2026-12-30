@@ -172,6 +172,26 @@ static void defenseTests()
     f.hits = 1;
     assert(!cpu.input(f,other,0xffffffff));
     d.firstHit = 1;
+    // The two responses can be overridden independently. The search's
+    // controller track is distinct from the original replay.
+    d.di = DI::AsFound;
+    d.techs.fill(Tech::Right);
+    cpu.reset(d,1);
+    assert(cpu.input(f,other,0x00105000,0xb000) == 0xb000);
+    f.hitlag = 1;
+    assert(cpu.input(f,other,0,0x2000b000) == 0x20005000);
+    f.hitlag = 0;
+    assert(cpu.input(f,other,0,0xb000) == 0x5000);
+    d.techs.fill(Tech::AsFound);
+    d.di = DI::None;
+    cpu.reset(d,1);
+    f.hitlag = 3;
+    assert(!cpu.input(f,other,0x00105000,0xb000));
+    f.hitlag = 1;
+    assert(cpu.input(f,other,0,0x2000b000) == 0x2000b000);
+    f.hitlag = 0;
+    assert(cpu.input(f,other,0,0xb000) == 0xb000);
+    d.techs.fill(Tech::Miss);
     // Count displacement along the intended axis with Smash's tap gate.
     int last = 0;
     for (DI level : {DI::None,DI::Low,DI::Medium,DI::High,DI::Max})

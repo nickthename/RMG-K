@@ -59,6 +59,8 @@ QJsonObject encode(const Line& line, const Execution& execution)
             {"difficulty",int(execution.level())},{"cues",cues},
             {"tech",int(line.tech)}, {"techFrame",line.techFrame},
             {"conditional",line.conditional}, {"ko",line.ko},
+            {"distance",line.distance},{"recovery",int(line.recovery)},{"attempts",line.attempts},
+            {"attackerAtRisk",line.attackerAtRisk},
             {"koFrame",line.koFrame}, {"returned",line.returned}};
 }
 
@@ -78,6 +80,15 @@ bool decode(const QJsonObject& json, Line& line, Execution& execution)
     line.ko = json["ko"].toBool();
     line.koFrame = json["koFrame"].toInt();
     line.returned = json["returned"].toBool();
+    line.distance = json["distance"].toInt();
+    const int recovery = json["recovery"].toInt();
+    line.attempts = json["attempts"].toInt();
+    line.attackerAtRisk = json["attackerAtRisk"].toBool();
+    if (line.attackerAtRisk && (line.distance <= 0 || recovery)) return false;
+    if (line.distance < -65535 || line.distance > 65535 || recovery < 0 || recovery > int(Recovery::Failed) ||
+        line.attempts < 0 || line.attempts > 16 || (line.ko && line.distance) ||
+        (line.distance <= 0 && line.attempts) || (recovery && !line.attempts)) return false;
+    line.recovery = Recovery(recovery);
     if ((tech == 0 && line.techFrame != -1) ||
         (tech != 0 && (line.techFrame < 1 || line.techFrame >= pads.size()/8))) return false;
     for (int i = 0; i < pads.size(); i += 8)

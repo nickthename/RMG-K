@@ -5,7 +5,7 @@
 namespace practice::menu
 {
 // The controller and overlay use the same row-major layout.
-enum Row { Techs, DIType, DIDirection, FirstHit, Playback, ActOut, LoopLength, Music, Return };
+enum Row { Techs, DIType, DIDirection, FirstHit, Playback, ActOut, LoopLength, Music, Return, Combo };
 
 struct Setting
 {
@@ -38,8 +38,8 @@ struct Setting
 };
 
 inline constexpr Setting settings[] = {
-    {"Tech", 2, 8, {"Recorded","Random","Left","Right","In place","Miss","Forward","Backward"}},
-    {"DI strength", 2, 7, {"Recorded","None","Low","Medium","High","Max","Random"}},
+    {"Tech", 2, 8, {"Recorded","Random","Left","Right","In place","Miss","Forward","Backward","As found"}},
+    {"DI strength", 2, 7, {"Recorded","None","Low","Medium","High","Max","Random","As found"}},
     {"Direction", 2, 7, {"Away","Toward","Left","Right","Up","Down","Random"}},
     {"DI starts on hit", 5, 10},
     {"Opponent playback", 2, 2, {"Off","On"}},
@@ -51,9 +51,10 @@ inline constexpr Setting settings[] = {
 };
 static_assert(std::size(settings) == Return + 1);
 
-inline Setting setting(int row, const Defense& d)
+inline Setting setting(int row, const Defense& d, bool lesson = false)
 {
     auto grid = settings[row];
+    if (lesson && (row == Techs || row == DIType)) ++grid.count;
     // Without playback the default is Neutral. Omit Recorded from both
     // the picker and cycling, but remember it if playback is turned back on.
     if (row == ActOut && !d.playback)
@@ -66,7 +67,7 @@ inline Setting setting(int row, const Defense& d)
 
 inline bool enabled(int row, const Defense& d)
 {
-    if (row == DIDirection || row == FirstHit) return d.di != DI::Recorded && d.di != DI::None;
+    if (row == DIDirection || row == FirstHit) return d.di != DI::Recorded && d.di != DI::None && d.di != DI::AsFound;
     return true;
 }
 

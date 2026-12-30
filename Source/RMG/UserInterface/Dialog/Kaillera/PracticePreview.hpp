@@ -91,6 +91,19 @@ public:
         if (socket) changeTrack();
     }
 
+    void stopPrefetch()
+    {
+        // Re-sending the current track cancels outstanding frame requests
+        // without invalidating the worker's reusable replay checkpoints.
+        debounce.stop();
+        target = 0;
+        from = to = -1;
+        if (!socket || !available) return;
+        if (trackData.isEmpty()) trackData = QByteArray(16,0);
+        ++revision;
+        changeTrack();
+    }
+
     QImage image(int record,int begin,int end,bool playing)
     {
         target = record;

@@ -1538,6 +1538,7 @@ void PracticeDialog::moveBy(int frames)
 
 void PracticeDialog::updatePicture()
 {
+    if (training) return;
     const auto& g = timeline->games[timeline->current];
     const auto& frames = archive->frames;
     QImage image;
@@ -1886,9 +1887,8 @@ void PracticeDialog::takeOver()
     {
         finder->markUsed();
         finder->stop();
-        auto lesson = std::make_shared<practice::combo::Lesson>(*comboTrack->lesson);
-        lesson->slowdown = speed->currentIndex() == 0 ? 4 : speed->currentIndex() == 1 ? 2 : 1;
-        d.lesson = lesson;
+        finder->setLessons(d,speed->currentIndex() == 0 ? 4 : speed->currentIndex() == 1 ? 2 : 1);
+        if (d.lessons.empty()) return report("Choose a combo to practice.");
     }
     startDrill(d,archive->inputs,archive->digest());
 }
@@ -1896,6 +1896,15 @@ void PracticeDialog::takeOver()
 void PracticeDialog::startDrill(practice::Drill d,const QByteArray& inputs,const QString& digest)
 {
     d.defense = defense;
+    if (const auto* lesson = d.lesson())
+    {
+        d.defense.techs.fill(practice::Tech::AsFound);
+        d.defense.di = practice::DI::AsFound;
+        d.defense.direction = practice::Direction(std::max(0,lesson->options.direction));
+        d.defense.firstHit = lesson->options.after+1;
+        d.defense.playback = false;
+        d.defense.escape = practice::Escape::Neutral;
+    }
     d.music = music;
     d.duration = duration;
     if (!skipCache)
@@ -1907,6 +1916,7 @@ void PracticeDialog::startDrill(practice::Drill d,const QByteArray& inputs,const
     const auto rom = host->ResolvePracticeRom({},digest);
     if (rom.isEmpty()) return report("The exact ROM used for this recording is missing. Refresh your ROM library.");
     if (!play(inputs,&d)) return report("Wait for the emulator to stop, then try again.");
+    if (preview) preview->stopPrefetch();
     host->SetPracticeRom(rom);
     training = true;
     setEnabled(false);
@@ -1917,10 +1927,12 @@ void PracticeDialog::finish()
 {
     if (!training) return;
     training = false;
+    const auto lesson = practice::status().lesson;
     host->SetPracticeRom({});
     practice::cancel();
     stop();
     report({});
+    if (lesson && comboTrack->lesson) finder->restoreLesson(*lesson);
     if (archive && !browsing) seek(cursor);
     setEnabled(true);
 }
@@ -1950,7 +1962,7 @@ void PracticeDialog::poll()
     const auto state = practice::status();
     if (state.phase == practice::Phase::Playing)
     {
-        defense = state.defense;
+        if (!state.lesson) defense = state.defense;
         duration = state.duration;
         music = state.music;
         if (!state.leave) return;

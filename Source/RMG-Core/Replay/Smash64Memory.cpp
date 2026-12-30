@@ -237,6 +237,21 @@ std::optional<std::uint32_t> FindMatchTimerGObj(const RdramView& rdram, RomVaria
     return std::nullopt;
 }
 
+// Remix 2.0.1 registers the VS combo counter on the interface list
+// only if enabled for the match. Never draw a second counter over it.
+bool HasRemixComboMeter(const RdramView& rdram) noexcept
+{
+    auto obj = rdram.ReadU32(kNaAddrs.gcCommonLinks + kGObjLinkInterface * 4u);
+    for (std::size_t i = 0; i < kMaxNodesPerGObjList && obj && IsRdramPtr(rdram, *obj); ++i)
+    {
+        if (rdram.ReadU32(*obj) == 0x3feu &&
+            rdram.ReadU8(*obj + kGObjLinkId) == kGObjLinkInterface &&
+            rdram.ReadU32(*obj + kGObjProcDisplay) == 0x800ccf00u) return true;
+        obj = rdram.ReadU32(*obj + kGObjNext);
+    }
+    return false;
+}
+
 std::optional<PortMatchInfo> ReadPortMatchInfo(
     const RdramView& rdram, std::uint32_t matchInfoPtr, int port) noexcept
 {

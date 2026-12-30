@@ -68,7 +68,7 @@ set(RMG_CORE_SOURCES
 if (NETPLAY)
     add_definitions(-DNETPLAY)
     list(APPEND RMG_CORE_SOURCES LobbyIce.cpp LobbyButtonHints.cpp
-        Replay/Smash64Memory.cpp Practice/Session.cpp Practice/TrainingMeter.cpp
+        Replay/Smash64Memory.cpp Practice/Session.cpp Practice/ComboMeter.cpp
         Practice/Defense.cpp Practice/Search.cpp Practice/Rmgr.cpp)
 endif(NETPLAY)
 

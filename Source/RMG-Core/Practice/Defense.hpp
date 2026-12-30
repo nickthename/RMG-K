@@ -10,7 +10,7 @@ class Defender
 public:
     void reset(const Defense& config, uint32_t seed);
     void configure(const Defense& config);
-    uint32_t input(const Fighter& self, const Fighter& other, uint32_t recorded);
+    uint32_t input(const Fighter& self, const Fighter& other, uint32_t recorded, uint32_t asFound = 0);
     Tech chooseTech();
 
 private:

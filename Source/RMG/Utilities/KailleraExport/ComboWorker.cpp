@@ -159,7 +159,7 @@ struct Node
     int moves() const { return guard.moves; }
     int damage() const { return line.hits.empty() ? 0 : line.hits.back().damage; }
     Move last() const { return line.hits.empty() ? Other : line.hits.back().move; }
-    int value() const { return 1000000*line.ko + damage()*1000 - (line.hits.empty() ? 0 : line.hits.back().frame); }
+    int value() const { return line.score(); }
 };
 
 using Nodes = std::vector<Node>;
@@ -187,7 +187,10 @@ int promise(const Node& n)
     const float late = std::max(0.f,dx-390-gap*std::max(b.drift,b.runSpeed));
     const float away = n.s.victim.launchX * sign(d.x-p.x);
     const float chase = std::max(0.f,away-b.drift);
-    const float score = n.damage() + .40f*gap - distance/180 + mobility + reach - late/110
+    // A route worth extending still needs a reachable next hit. Keep
+    // pressure toward either edge, including approaches from center.
+    const float pressure = std::clamp(n.line.distance/640.f,-10.f,6.f);
+    const float score = pressure + .40f*gap - distance/180 + mobility + reach - late/110
                         + (n.edge ? 10 : -.13f*chase);
     return int(score*100) - n.time()*2 - n.effort*130;
 }
@@ -250,15 +253,21 @@ struct Search
     std::map<std::string,Rankings> printed;
     std::map<std::pair<std::string,Difficulty>,Node> alternatives;
     bool safeFinish = false;
-    int bestDamage = -1;
+    int bestPosition = -1, recoveryFrames = 0;
     Arena stage;
     Nodes landings;
     Node fallback, origin;
     int stopAt = 0;
     int practiceFrames = 0;
-    struct Example { Line line; Execution rating; };
+    struct Example
+    {
+        Line line;
+        Execution rating;
+        Difficulty best;
+        std::vector<Line> timings;
+        bool triedOriginal = false;
+    };
     std::map<std::string,Example> examples;
-    std::set<std::string> retried;
 
     // A rollback state contains the entire RDRAM. Bound the cache size
     // independently of the number of nodes. Reuse even a partial prefix
@@ -271,7 +280,7 @@ struct Search
         int used = 0, score = 0;
     };
     std::array<SavedPrefix,8> recent;
-    std::unique_ptr<Checkpoint> lastHit;
+    std::unique_ptr<Checkpoint> lastHit, escape;
     SavedPrefix* bestInBatch = nullptr;
     int generation = 0;
 
@@ -372,6 +381,35 @@ struct Search
         return n.moves() && (n.moves() >= 2 || opt.second == Any) && matches(opt.finish,n.last());
     }
 
+    struct Approach { float dx = 0, climb = 0; };
+
+    static Approach nearestFloor(const Arena& arena, float x, float y)
+    {
+        float best = 1e9f;
+        Approach aim;
+        for (const auto& f : arena.floors)
+        {
+            const float margin = std::min(180.f,(f.right-f.left)*.4f);
+            const float land = std::clamp(x,f.left+margin,f.right-margin);
+            const float climb = f.height(land)-y;
+            const float cost = std::abs(land-x)+1.5f*std::max(0.f,climb);
+            if (cost >= best) continue;
+            best = cost;
+            aim = {land-x,climb};
+        }
+        return aim;
+    }
+
+    static uint32_t homePad(const Position& s, const Arena& arena)
+    {
+        if (!s.p.air) return 0;
+        const auto [dx,dy] = nearestFloor(arena,s.p.x+6*s.body.vx,s.p.y);
+        uint32_t pad = std::abs(dx) > 50 ? stick(sign(dx)*80,0) : 0;
+        if (s.body.jumps > 0 && canStart(s) && s.p.vy <= 0 && dy > 7*s.p.vy-120 &&
+            (std::abs(dx) > 180 || dy > 0)) pad |= C;
+        return pad;
+    }
+
     // A spike that strands the attacker below a ledge should not come
     // first. After the last hit, try steering back and using a remaining
     // jump. Keep a changed ending only if the same KO occurs on the same
@@ -389,26 +427,7 @@ struct Search
         for (int i = start; i < std::min(maxLength,line.koFrame+85); ++i)
         {
             const auto& p = s.p;
-            uint32_t pad = 0;
-            if (p.air)
-            {
-                const float projectedX = p.x+6*s.body.vx;
-                float best = 1e9f, dx = 0, dy = 0;
-                for (const auto& f : stage.floors)
-                {
-                    const float margin = std::min(180.f,(f.right-f.left)*.4f);
-                    const float x = std::clamp(projectedX,f.left+margin,f.right-margin);
-                    const float y = f.height(x)-p.y;
-                    const float cost = std::abs(x-projectedX)+1.5f*std::max(0.f,y);
-                    if (cost >= best) continue;
-                    best = cost;
-                    dx = x-projectedX;
-                    dy = y;
-                }
-                if (std::abs(dx) > 50) pad = stick(sign(dx)*80,0);
-                if (s.body.jumps && canStart(s) && p.vy <= 0 && dy > 7*p.vy-120 &&
-                    (std::abs(dx) > 180 || dy > 0)) pad |= C;
-            }
+            const uint32_t pad = homePad(s,stage);
             if (i >= line.koFrame) inputs.push_back({});
             inputs[i].player = gentle ? steer(inputs,i,pad) : pad;
             game.step(inputs[i]);
@@ -510,6 +529,115 @@ struct Search
         return result;
     }
 
+    // Try the defender's own remaining jumps and special from the first
+    // interrupt, not from the end of a neutral fall. The original clip
+    // stays intact; none of these speculative inputs count as a true KO.
+    void testRecovery(Line& line, const Arena& arena)
+    {
+        const auto start = game.read();
+        const auto character = start.d.character;
+        const bool multi = character == 8 || character == 10;
+        const bool noLift = character == 6 || character == 10;
+        enum RecoveryPath { JumpNow, DriftFirst, Vertical, SpecialFirst, Reach, Deep, Quick, Rising, LongDrift };
+        std::set<std::vector<uint32_t>> losses;
+        int lateSpecial = -1;
+        for (auto path : {JumpNow,DriftFirst,Vertical,SpecialFirst,Reach,Deep,Quick,Rising,LongDrift})
+        {
+            if (noLift && path >= SpecialFirst) continue;
+            if (path == LongDrift && (lateSpecial < 0 || character >= 11)) continue;
+            // Low recoveries can require using up-B on the way up,
+            // well before the double jump peaks. Test two such timings
+            // when the defender still has a regular double jump.
+            const int jumpCancel = path == Quick ? 6 : path == Rising ? 12 : 0;
+            if (jumpCancel && (multi || !start.victim.jumps || character >= 11)) continue;
+            // A high launch leaves time to drift closer. Try spending
+            // up-B about seven frames of free fall below the target floor.
+            const int delay = path == DriftFirst ? 6 : (path == Reach || path == Vertical) ? 12 : 0;
+            const float climb = path == Deep ? 7*start.victim.fall : path == DriftFirst ? 300.f : -60.f;
+            if (path != JumpNow) game.load(escape->state);
+            auto s = start;
+            int sinceJump = 999, special = -1;
+            std::vector<uint32_t> inputs;
+            ++checks;
+            for (int t = 0; t < 210; ++t)
+            {
+                const auto& d = s.d;
+                const auto& v = s.victim;
+                const auto [dx,dy] = nearestFloor(arena,d.x,d.y);
+                const int dir = sign(dx);
+                const float vy = d.vy+v.launchY;
+                uint32_t pad = std::abs(dx) > 35 ? stick(80*dir,0) : 0;
+                // Some characters benefit from carrying their launch
+                // higher before spending a jump, others need one now.
+                const bool jump = v.jumps > 0 && path != SpecialFirst && sinceJump >= (multi ? 12 : 6) &&
+                    (!delay || (vy <= 0 && t >= delay) || dy > 280) &&
+                    (sinceJump > 90 || vy <= 0);
+                const bool reachedHeight = dy > climb || (path == Reach && std::abs(dx) > 650);
+                const bool specialReady = jumpCancel ? sinceJump == jumpCancel :
+                    sinceJump > 6 && vy <= 0 && reachedHeight;
+                const bool useSpecial = path == LongDrift ? t == lateSpecial :
+                                        path == SpecialFirst || (!v.jumps && specialReady);
+                if (special >= 0)
+                {
+                    // Aim Fire Fox after charging and give Quick Attack
+                    // a neutral followed by a second direction.
+                    const int age = t-special;
+                    if (character == 1)
+                        pad = dy > std::abs(dx) ? stick(24*dir,80) :
+                              dy > -180 ? stick(63*dir,55) : stick(80*dir,0);
+                    if (character == 9)
+                        pad = age < 9 ? stick(46*dir,70) : age < 14 ? 0 : stick(80*dir,0);
+                }
+                else if (jump && t%2 == 0)
+                {
+                    pad |= C;
+                    sinceJump = 0;
+                }
+                else if (character == 10 && path == Vertical && !v.jumps && t%42 == 0)
+                    pad |= B; // Pound can extend Jigglypuff's horizontal reach.
+                else if (!noLift && useSpecial)
+                {
+                    pad = B | stick(dir*(path == Vertical ? 18 : 48),75);
+                    special = t;
+                    // A few more drift frames can make the difference
+                    // between landing and passing under the platform.
+                    // Time this from the first low attempt, as the nearest
+                    // floor can change abruptly during the descent.
+                    if (path == Deep) lateSpecial = t+3;
+                }
+                ++sinceJump;
+                inputs.push_back(pad);
+                game.step({homePad(s,arena),pad});
+                s = game.read();
+                if (!s.d.present || !s.p.present || s.d.damage > start.d.damage || s.d.hits > start.d.hits)
+                    return;
+                if (s.p.action <= 9 || s.p.stocks < start.p.stocks)
+                {
+                    // This route lost the attacking stock before we could
+                    // evaluate the defender's return. Don't credit a kill.
+                    line.attackerAtRisk = true;
+                    return;
+                }
+                if (s.d.action <= 3 || s.d.stocks < start.d.stocks)
+                {
+                    if (losses.insert(std::move(inputs)).second) ++line.attempts;
+                    break;
+                }
+                if (!s.d.air || s.d.action == 0x54 || s.d.action == 0x55)
+                {
+                    ++line.attempts;
+                    line.recovery = Recovery::Recovered;
+                    return;
+                }
+                if (t == 209) return; // a timeout is inconclusive
+            }
+        }
+        // PK Thunder needs a steered loop. Unknown Remix specials and
+        // characters with unusual recoveries must not get a false verdict.
+        if (character < 11 && (line.attempts >= 2 || (character == 6 && !start.victim.jumps)))
+            line.recovery = Recovery::Failed;
+    }
+
     // Rewind to the user's original checkpoint, not a trial checkpoint.
     // The exact two tracks sent to the viewer must reproduce each hit and
     // each selected tech. Refuse a line with gaps or late excess multihits.
@@ -524,11 +652,37 @@ struct Search
         const int start = std::max(line.hits.back().frame,
             line.techFrame < 0 ? 0 : line.techFrame+opt.reaction);
         bool saved = false;
+        bool measured = false, probe = false;
+        Arena finishStage;
+        auto measure = [&](int frame) {
+            if (measured || frame < line.hits.back().frame || ko ||
+                (locked(prev.d) && landed(prev.d) == Tech::Recorded)) return;
+            measured = true;
+            finishStage = game.sampler.arena(ram,length);
+            result.distance = stageDistance(finishStage,prev.d.x,prev.d.y);
+            if (!prev.d.air || landed(prev.d) != Tech::Recorded) result.distance = std::min(0,result.distance);
+            // Keep recovery checks independent of the combo beam. A
+            // failed return can take nine complete trajectories. Leave
+            // room to test later routes even after several such launches.
+            if (result.distance > 0 && recoveryFrames < 24000)
+            {
+                if (!escape) escape = std::make_unique<Checkpoint>();
+                game.save(*escape);
+                probe = true;
+            }
+        };
+        result = line;
+        result.distance = 0;
+        // A plan drifts after contact to set up a possible next move.
+        // When ending the route here, steer back instead. Only change the
+        // suffix after the last hit and the shared tech reaction window.
+        const bool guide = !line.ko && n.line.distance > 0 && !possibleKO(n.s,stage);
         Window strictest = Window::Open;
         int cue = 0;
         Motion motion;
         for (int i = 0; i < n.time(); ++i)
         {
+            measure(i);
             if (i == start && prev.p.air && (line.ko || possibleKO(n.s,stage)))
             {
                 if (!lastHit) lastHit = std::make_unique<Checkpoint>();
@@ -556,7 +710,8 @@ struct Search
                     if (strictest == Window::Exact) break;
                 }
             }
-            game.step(line.inputs[i]);
+            if (guide && i >= start) result.inputs[i].player = steer(result.inputs,i,homePad(prev,stage));
+            game.step(result.inputs[i]);
             const auto now = game.read();
             motion.observe(prev,now,i+1);
             if (!now.p.present || !now.d.present || now.p.action <= 9 || now.p.damage > prev.p.damage)
@@ -594,16 +749,18 @@ struct Search
             prev = now;
         }
         if (next != line.hits.size() || ko != line.ko || sawTech != (line.tech != Tech::Recorded)) return false;
-        result = line;
         result.conditional = conditional;
         // See the last launch in the viewer. The result stops counting at
         // the first escape. Don't turn a later fall or missed tech into a KO.
         bool free = false;
         for (int j = 0; !ko && j < 110 && result.inputs.size() < maxLength; ++j)
         {
+            measure(int(result.inputs.size()));
             if (!locked(prev.d) || landed(prev.d) != Tech::Recorded) free = true;
             if (free && j >= 24) break;
-            game.step({});
+            const int at = int(result.inputs.size());
+            const auto pad = guide && at >= start ? steer(result.inputs,at,homePad(prev,stage)) : 0u;
+            game.step({pad,0});
             const auto now = game.read();
             if (!now.d.present || !now.p.present || now.p.action <= 9 ||
                 now.p.stocks < prev.p.stocks || now.p.damage > prev.p.damage) break;
@@ -615,12 +772,24 @@ struct Search
                         n.guard.uses[k].count >= opt.limit) return false;
                 break;
             }
-            result.inputs.push_back({});
+            result.inputs.push_back({pad,0});
             ko = now.d.action <= 3 || now.d.stocks < prev.d.stocks;
             if (ko && !free) result.ko = true;
             prev = now;
         }
-        if (result.ko) recover(result,prev,start,saved,practical || simplified);
+        if (result.ko)
+        {
+            result.distance = 0;
+            recover(result,prev,start,saved,practical || simplified);
+        }
+        else if (probe)
+        {
+            const int before = game.frames;
+            game.load(escape->state);
+            testRecovery(result,finishStage);
+            recoveryFrames += game.frames-before;
+            checkFrames += game.frames-before;
+        }
         rating = controls(result,motion.execution);
         return true;
     }
@@ -651,15 +820,34 @@ struct Search
         const auto key = sequence(n);
         // Once a sequence gets back safely, spend time on new routes or
         // materially faster finishes instead of near-identical timings.
-        const int potential = checkKO ? 3000000 - n.time()*1000 + n.damage() : n.value();
+        const int potential = checkKO ? Line::koScore(true,n.time()) : n.value();
         const auto it = printed.find(key);
         const int last = n.line.hits.back().frame;
         const bool beaten = it != printed.end() && it->second.back().beats(potential,last);
-        if (beaten && (!practical || it->second[int(n.level)].beats(potential,last))) return;
+        if (beaten && !practical)
+        {
+            // A faster KO can demand impossible inputs. Preserve distinct
+            // setups for the same finish so we can relax them independently.
+            auto found = examples.find(key);
+            if (checkKO && found != examples.end() && found->second.line.returned &&
+                found->second.best > Difficulty::Medium && found->second.timings.size() < 4)
+            {
+                auto& ex = found->second;
+                const auto sameSetup = [&](const Line& other) {
+                    return other.hits.size() == n.line.hits.size() &&
+                        std::equal(other.hits.begin(),other.hits.end()-1,n.line.hits.begin(),
+                            [](const Hit& a,const Hit& b){ return a.frame == b.frame; });
+                };
+                if (!sameSetup(ex.line) && std::none_of(ex.timings.begin(),ex.timings.end(),sameSetup))
+                    ex.timings.push_back(n.line);
+            }
+            return;
+        }
+        if (beaten && it->second[int(n.level)].beats(potential,last)) return;
         // Keep the leader visible as the search progresses. Verifying
         // every weaker permutation immediately would replay the same
         // long prefix hundreds of times before getting to later moves.
-        if (!flush && (beaten || (!checkKO && n.damage() <= bestDamage)))
+        if (!flush && (beaten || (!checkKO && n.value() <= bestPosition)))
         {
             auto& other = alternatives[{key,n.level}];
             if (!other.time() || n.value() > other.value()) other = n;
@@ -684,13 +872,25 @@ struct Search
             n.effort = prefix.effort();
         }
         if (!improves(key,rating.level(),line.score(),line.returned ? last : 0)) return;
-        bestDamage = std::max(n.damage(),bestDamage);
+        bestPosition = std::max(n.value(),bestPosition);
         send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
-        if (!practical && rating.level() >= Difficulty::Hard && n.moves() > 1)
+        if (!practical && n.moves() > 1)
         {
-            if (line.ko) simplify(line,rating,7500);
-            else examples[key] = {std::move(line),rating};
+            if (rating.level() <= Difficulty::Medium) examples.erase(key);
+            else
+            {
+                auto& example = examples[key];
+                example = {std::move(line),rating,rating.level(),{}};
+                if (example.line.returned) simplify(example,example.line,10500);
+            }
         }
+    }
+
+    // When the opener is fixed, diversity starts at the first free
+    // follow-up. Keep the best exits and leave room for other approaches.
+    std::string family(const std::string& key) const
+    {
+        return key.substr(0,opt.first == Any ? 1 : opt.second == Any ? 2 : 3);
     }
 
     void finishResults()
@@ -698,24 +898,49 @@ struct Search
         Nodes finals;
         for (auto& pair : alternatives) finals.push_back(std::move(pair.second));
         std::stable_sort(finals.begin(),finals.end(),[](const auto& x,const auto& y){ return x.value() > y.value(); });
-        for (auto& n : finals)
+        std::map<std::string,int> starts, setups;
+        auto count = [&](const std::string& key) {
+            ++starts[family(key)];
+            ++setups[key.substr(0,key.size()-1)];
+        };
+        for (const auto& [key,ranks] : printed) count(key);
+        // Start with the strongest launches, capping minor variations
+        // of the very same setup. Reserve places for other starts, then
+        // fill any unused slots with the best remaining candidates.
+        constexpr size_t limit = 28;
+        for (int pass = 0; pass < 3; ++pass)
         {
-            if (printed.size() >= 18 && (!practical || !printed.count(sequence(n)))) continue;
-            publish(n,true);
-            progress();
+            for (auto& n : finals)
+            {
+                if (!n.time()) continue;
+                const auto key = sequence(n);
+                const bool fresh = !printed.count(key);
+                if (fresh)
+                {
+                    if (printed.size() >= limit) continue;
+                    if (pass == 0 && (printed.size() >= 20 || setups[key.substr(0,key.size()-1)] >= 3)) continue;
+                    if (pass == 1 && starts[family(key)] >= 2) continue;
+                }
+                publish(n,true);
+                n = {};
+                if (fresh && printed.count(key)) count(key);
+                progress();
+            }
         }
-        // Spend the remaining simplification budget on the strongest
-        // nonlethal strings. Keep the normal and tech search budgets intact.
-        std::vector<const Example*> ranked;
-        for (const auto& [key,example] : examples)
-            if (printed.at(key).back().score < 1000000) ranked.push_back(&example);
+        // Recheck a slower setup if the fastest one still needs a TAS
+        // input. Only publish a replacement after reproducing the same
+        // outcome from the player's original handoff.
+        std::vector<Example*> ranked;
+        for (auto& [key,example] : examples) ranked.push_back(&example);
         std::stable_sort(ranked.begin(),ranked.end(),[](const auto* a,const auto* b) {
             return a->line.score() > b->line.score();
         });
-        for (const auto* example : ranked)
+        for (auto* example : ranked)
         {
-            if (practiceFrames >= 10500) break;
-            simplify(example->line,example->rating,10500);
+            if (practiceFrames >= 15500) break;
+            if (!example->triedOriginal) simplify(*example,example->line,15500);
+            for (const auto& timing : example->timings)
+                if (example->best > Difficulty::Medium) simplify(*example,timing,15500);
         }
     }
 
@@ -776,6 +1001,7 @@ struct Search
             if (n.level == Difficulty::TAS) return;
             n.effort = rating.effort();
         }
+        n.line.distance = projectedDistance(n.s,stage);
         const bool extend = n.moves() < maxMoves && !n.line.ko && canStart(n.s) && locked(n.s.d) &&
                             landed(n.s.d) == Tech::Recorded && n.time() < maxLength-4;
         if (extend)
@@ -817,13 +1043,12 @@ struct Search
     // Follow the same moves from the actual handoff. Recreate the
     // defender's DI at each new contact, even when its frame or launch
     // direction changes. The old controller track is just a proposal.
-    bool replayInputs(const Line& model, const std::vector<uint32_t>& pads, Line& line, Execution& rating)
+    bool replayInputs(const Line& model, int last, const std::vector<uint32_t>& pads, Line& line, Execution& rating)
     {
         Node n = origin;
         game.load(game.root.state);
         bool cancelled = false;
         ++trials;
-        const int last = model.hits.back().frame;
         while (n.time() < std::min(maxLength,last+10) && n.line.hits.size() < model.hits.size())
         {
             if (n.moves() && !locked(n.s.d)) return false;
@@ -850,38 +1075,37 @@ struct Search
         // Finish the last hit's DI before testing the launch and return.
         while (!n.line.ko && n.s.d.hitlag > 1)
             if (!step(n,0) || n.line.hits.size() != model.hits.size()) return false;
+        n.line.distance = projectedDistance(n.s,stage);
         if (!verify(n,line,rating,true)) return false;
         if (model.returned) return line.returned;
         if (model.ko) return line.ko;
-        return line.ko || line.hits.back().damage >= model.hits.back().damage;
+        return line.placement() >= model.placement() - 50;
     }
 
-    void simplify(const Line& model, const Execution& original, int budget)
+    void simplify(Example& example, const Line& source, int budget)
     {
         if (practiceFrames >= budget) return;
-        std::string key;
-        for (const auto& h : model.hits) key += h.newMove ? char(h.move) : '+';
-        if (!retried.insert(key).second) return;
-        auto best = original.level();
-        const int earlier = original.times(Execution::QuickCancel) ? 3 : 0;
+        const bool alternate = &source != &example.line;
+        if (!alternate) example.triedOriginal = true;
+        const int earlier = alternate || example.rating.times(Execution::QuickCancel) ? 3 : 0;
         std::vector<uint32_t> previous;
         for (const auto [coast,lead] : {std::pair{4,earlier}, {4,0}, {2,earlier}, {2,0}})
         {
             if (practiceFrames >= budget) break;
-            auto pads = practiceInputs(model,coast,lead);
+            auto pads = practiceInputs(source,coast,lead);
             if (pads == previous) continue;
             previous = std::move(pads);
             const int start = game.frames, before = spent();
             Line line;
             Execution rating;
-            const bool valid = replayInputs(model,previous,line,rating);
+            const bool valid = replayInputs(example.line,source.hits.back().frame,previous,line,rating);
             practiceFrames += game.frames-start;
             checkFrames += spent()-before;
             progress();
-            if (!valid || rating.level() >= best) continue;
+            if (!valid || rating.level() >= example.best) continue;
             send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
-            best = rating.level();
-            if (best <= Difficulty::Medium) break;
+            example.best = rating.level();
+            if (alternate || example.best <= Difficulty::Medium) break;
         }
     }
 
@@ -987,6 +1211,8 @@ struct Search
         int window;
     };
 
+    std::vector<Batch> closers;
+
     void attempt(const Node& start, const Checkpoint& checkpoint, const std::vector<Plan>& plans,
                  int window, Nodes& next, Nodes* results)
     {
@@ -1000,11 +1226,13 @@ struct Search
         }
     }
 
-    void expand(const Node& root, Nodes& next, Nodes* results, int count, bool current = false,
+    enum class Pass { Follow, Finisher, Punish };
+    void expand(const Node& root, Nodes& next, Nodes* results, int count, Pass pass,
                 std::vector<Batch>* reserve = nullptr)
     {
         const bool opening = !root.moves() && !locked(root.s.d);
-        if (!current) restore(root);
+        // The punish starts in the live state after the shared reaction.
+        if (pass != Pass::Punish) restore(root);
         bestInBatch = nullptr;
         Checkpoint here;
         game.save(here);
@@ -1016,10 +1244,28 @@ struct Search
         // Store only unused controller plans. Widening the search later
         // should not project and count the same timings a second time.
         const int extra = reserve ? (root.moves() ? 16 : 34) : 0;
-        auto plans = propose(root.s,path,required,opt.finish,count+extra,opening,stage,&projected,opt.limit,practical);
+        const int more = pass == Pass::Follow && !chasing && root.moves() ? 24 : 0;
+        auto plans = propose(root.s,path,required,opt.finish,count+extra+more,opening,stage,&projected,opt.limit,practical);
         if (practical)
             for (auto& plan : plans) prepareStick(plan.pads);
         const int window = int(path.size())-1;
+        if (int(plans.size()) > count+extra)
+        {
+            // Keep the normal setup search intact. Save high-pressure
+            // attacks that lost out on frame advantage for a closing pass.
+            auto first = plans.begin()+count+extra;
+            std::stable_sort(first,plans.end(),[](const auto& a,const auto& b){ return a.pressure > b.pressure; });
+            std::vector<Plan> finish;
+            for (auto i = first; i != plans.end(); ++i)
+            {
+                if (i->pressure <= 0 || finish.size() >= 3) break;
+                if (!matches(opt.finish,i->move)) continue;
+                if (std::any_of(finish.begin(),finish.end(),[&](const auto& p){ return p.move == i->move; })) continue;
+                finish.push_back(std::move(*i));
+            }
+            if (!finish.empty()) closers.push_back({root,std::move(finish),window});
+            plans.resize(count+extra);
+        }
         if (reserve && int(plans.size()) > count)
         {
             reserve->push_back({root,{plans.begin()+count,plans.end()},window});
@@ -1059,6 +1305,49 @@ struct Search
                 break;
             }
             if (!tapped || !specific) break;
+        }
+    }
+
+    void tryFinishers()
+    {
+        if (closers.empty()) return;
+        std::stable_sort(closers.begin(),closers.end(),[](const auto& a,const auto& b) {
+            return a.plans.front().pressure > b.plans.front().pressure;
+        });
+        stopAt = spent() + (practical ? 2800 : 4500);
+        std::set<std::string> seen;
+        Nodes launches;
+        for (const auto& batch : closers)
+        {
+            if (outOfTime()) break;
+            const auto key = sequence(batch.root);
+            if (!seen.insert(key).second) continue;
+            std::vector<Plan> unused;
+            for (const auto& plan : batch.plans)
+            {
+                auto found = printed.find(key+char(plan.move));
+                if (found == printed.end() || !found->second.back().safeAt) unused.push_back(plan);
+            }
+            if (unused.empty()) continue;
+            restore(batch.root);
+            bestInBatch = nullptr;
+            Checkpoint here;
+            game.save(here);
+            stage = game.sampler.arena(ram,length);
+            Nodes next;
+            attempt(batch.root,here,unused,batch.window,next,nullptr);
+            for (auto& n : next)
+                if (n.line.distance > 0) launches.push_back(std::move(n));
+        }
+        // A strong launch can leave enough stun for one more hit in
+        // open space. Try a few different setups before settling for
+        // the edgeguard, without scheduling a second round of closers.
+        stopAt = spent() + (practical ? 1100 : 1700);
+        for (const auto& n : beam(launches,5))
+        {
+            if (outOfTime()) break;
+            Nodes next;
+            expand(n,next,nullptr,10,Pass::Finisher);
         }
     }
 
@@ -1108,12 +1397,12 @@ struct Search
                     if (!tried[depth].insert(bucket(n)).second) continue;
                     const bool fixed = opt.first != Any && opt.first != Continue;
                     const bool direct = fixed && opt.first < Nair && opt.first != Dash && !n.s.p.air;
-                    int count = chasing ? 6 : 8;
+                    int count = chasing ? 6 : 10;
                     if (depth == 0) count = direct ? 1 : fixed ? 6 : 15;
                     if (depth == 1 && opt.second != Any) count = 14;
                     else if (depth == 1 && !chasing && opt.first != Any) count = 15;
                     const bool save = !chasing && tried[depth].size() <= 3 && (!depth || n.s.d.stun >= 7);
-                    expand(n,next,results,count,false,save ? &retry : nullptr);
+                    expand(n,next,results,count,Pass::Follow,save ? &retry : nullptr);
                 }
                 worked = true;
                 for (auto& child : next)
@@ -1148,7 +1437,7 @@ struct Search
         progress();
         game.seek(opt.first == Continue);
         stage = game.sampler.arena(ram,length);
-        stopAt = practical ? 20000 : 30000;
+        stopAt = practical ? 24000 : 37000;
         Node root;
         root.s = game.read();
         startDamage = root.s.d.damage;
@@ -1176,6 +1465,7 @@ struct Search
             }
         }
         follow(beam(starts,5),nullptr);
+        tryFinishers();
         finishResults();
         chase();
         if (printed.empty() && fallback.time())
@@ -1246,7 +1536,7 @@ void Search::punish(Node n, const Checkpoint& saved, const std::vector<uint32_t>
     if (caught)
         collect(n,answer.links,&answer.results);
     else if (landed(n.s.d) != Tech::Recorded && canStart(n.s))
-        expand(n,answer.links,&answer.results,opt.reaction < 10 ? 40 : 24,true);
+        expand(n,answer.links,&answer.results,opt.reaction < 10 ? 40 : 24,Pass::Punish);
 }
 
 bool Search::bundle(std::array<Answer,4>& answers)
@@ -1302,8 +1592,12 @@ void Search::chase()
     progress();
     // Try to close the gap to the platform before the reaction. Aim near
     // the middle: a plan that only covers one roll is not a result.
-    auto rank = [](const Node& n) {
-        return n.damage()*10 - int(std::abs(n.s.d.x-n.s.p.x)+std::abs(n.s.d.y-n.s.p.y)) / 2;
+    auto rank = [&](const Node& n) {
+        const int gap = int(std::abs(n.s.d.x-n.s.p.x)+std::abs(n.s.d.y-n.s.p.y));
+        // Give longer setups a chance to turn a forced landing into a
+        // finish. Reserve room for a follow-up after the first punish.
+        const int edge = stageDistance(stage,n.s.d.x,n.s.d.y);
+        return std::min(n.moves(),maxMoves-2)*60 + edge/5 - gap/2;
     };
     std::stable_sort(landings.begin(),landings.end(),[&](const auto& a, const auto& b){ return rank(a)>rank(b); });
     const int end = spent() + (printed.empty() ? 16000 : 10500);

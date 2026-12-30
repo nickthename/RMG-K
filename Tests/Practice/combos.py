@@ -17,9 +17,10 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "Examples"
-UP_TILT, UP_SMASH, NAIR, FAIR, BAIR, UAIR, DAIR, F_THROW = 4, 7, 9, 10, 11, 12, 13, 14
+F_TILT, UP_TILT, UP_SMASH, NAIR, FAIR, BAIR, UAIR, DAIR, F_THROW = 3, 4, 7, 9, 10, 11, 12, 13, 14
 LEFT, RIGHT, IN_PLACE, MISSED = 2, 3, 4, 5
 EASY, MEDIUM, HARD, TAS = range(4)
+UNKNOWN, RECOVERED, FAILED = range(3)
 
 
 def pads(branch):
@@ -81,17 +82,21 @@ def yoshi_falcon():
     return krec
 
 
-def frames(archive, opponent, include_air=False):
+def fighter_states(archive, opponent):
     # Independent read of the practice RMGR's trailing frame index.
     raw = archive.read_bytes()
     length, count = struct.unpack_from("<ii", raw, len(raw) - 8)
     index = zlib.decompress(raw[-length - 4:-8])
     fighter = struct.Struct("<BBbbHifffIIHIB")
     stride = 24 + 4 * fighter.size
-    result = {}
     for i in range(count):
         record, = struct.unpack_from("<i", index, i * stride + 8)
-        target = fighter.unpack_from(index, i * stride + 24 + opponent * fighter.size)
+        yield record, fighter.unpack_from(index, i * stride + 24 + opponent * fighter.size)
+
+
+def frames(archive, opponent, include_air=False):
+    result = {}
+    for record, target in fighter_states(archive, opponent):
         fields = (target[4], target[5], target[9])  # action, facing, damage
         result[record] = fields + (bool(target[-1]),) if include_air else fields
     return result
@@ -106,9 +111,9 @@ class Check:
                         XDG_CONFIG_HOME=folder, XDG_CACHE_HOME=folder)
         self.env.pop("RMG_PRACTICE_GROWING", None)
 
-    def run(self, source, *options):
+    def run(self, source, *options, timeout=240):
         proc = subprocess.run([self.exe, "--export-krec", source, "--export-rom", self.rom, *options],
-                              cwd=self.exe.parent, env=self.env, text=True, capture_output=True, timeout=240)
+                              cwd=self.exe.parent, env=self.env, text=True, capture_output=True, timeout=timeout)
         if proc.returncode:
             raise RuntimeError(proc.stderr[-1500:])
         # A replay worker must use its temporary data directory and the
@@ -121,7 +126,10 @@ class Check:
         source = self.folder / (name + ".krec")
         archive = self.folder / (name + ".rmgr")
         source.write_bytes(data)
-        self.run(source, "--export-practice", "--export-output", archive)
+        # Full recordings can include minutes of menus and multiple games.
+        # Allow software rendering at 15 fps (11 bytes per two-player poll).
+        self.run(source, "--export-practice", "--export-output", archive,
+                 timeout=max(240, len(data) // (11 * 15)))
         assert source.read_bytes() == data
         return archive
 
@@ -154,7 +162,18 @@ class Check:
                         assert branch["difficulty"] == TAS
                     assert all(a[1] < b[1] for a, b in zip(hits, hits[1:]))
                     assert sum(h[3] for h in hits) <= 9
+                    assert branch["recovery"] in (UNKNOWN, RECOVERED, FAILED)
+                    # Five basic returns, two low and two rising up-B timings.
+                    assert 0 <= branch["attempts"] <= 9
+                    if branch["recovery"] != UNKNOWN:
+                        assert branch["distance"] > 0 and branch["attempts"]
+                        assert not branch["attackerAtRisk"]
+                    if branch["attackerAtRisk"]:
+                        assert branch["distance"] > 0
+                    if branch["distance"] <= 0:
+                        assert not branch["attempts"]
                     if branch["ko"]:
+                        assert branch["distance"] == 0
                         assert hits[-1][1] <= branch["koFrame"] <= len(inputs)
                     else:
                         assert not branch["returned"] and branch["koFrame"] == 0
@@ -234,6 +253,8 @@ def check_corner(check):
         assert len(sequences) >= 5, (frame, sequences)
         safe = [b for b in winners if b["returned"]]
         assert len({moves(b) for b in safe}) >= 5
+        # Distinct KO routes should include different follow-ups to up tilt.
+        assert len({moves(b)[:2] for b in safe}) >= 3
         assert check.stats["projected"] > check.stats["trials"] > 0
         assert check.stats["checks"] > 0
         assert any(b["difficulty"] == TAS and b["hits"][-1][2] + timeline[frame][2] >= 90 for b in safe)
@@ -292,7 +313,30 @@ def check_center(check):
     best = max(direct, key=lambda b: b["hits"][-1][2])
     assert best["hits"][-1][2] >= 70
     assert max(sum(h[3] for h in b["hits"]) for b in direct) >= 6
-    print("Mario / Falcon from neutral", best["hits"][-1][2], "damage", flush=True)
+    assert len({b["hits"][0][0] for b in direct}) >= 3
+    assert any(b["recovery"] == RECOVERED for b in direct)
+    # A low spike still lets Falcon jump immediately and up-B six
+    # frames later. Waiting until his jump peaks loses the stock.
+    low = [b for b in direct if tuple(h[0] for h in b["hits"] if h[3]) ==
+           (FAIR, DAIR, NAIR, FAIR, DAIR) and b["hits"][-1][1] == 209]
+    assert low and all(b["recovery"] == RECOVERED for b in low)
+    stranded = [b for b in direct if b["recovery"] == FAILED]
+    assert stranded and all(b["attempts"] >= 2 for b in stranded)
+    # Replay a failed-recovery finish with the actual demonstration pads.
+    # Falcon must still be alive and actionable beyond the edge. A KO after
+    # he could act must never be presented as a guaranteed kill.
+    far = max(stranded, key=lambda b: b["distance"])
+    modified = bytearray(recording)
+    for i, (player, target) in enumerate(pads(far)):
+        write_input(modified, 1230 + i, player, target)
+    rendered = check.convert("offstage", modified)
+    states = dict(fighter_states(rendered, 1))
+    last = 1230 + far["hits"][-1][1]
+    assert states[last][9] == far["hits"][-1][2]
+    interrupt = next(states[t] for t in range(last, 1231 + len(pads(far)))
+                     if states[t][11] <= 1 and states[t][12] <= 1)
+    assert interrupt[4] > 9 and interrupt[-1] and (abs(interrupt[6]) > 2300 or interrupt[7] < 0)
+    print("Mario / Falcon from neutral, varied openers and offstage finishes passed", flush=True)
 
     # A landing cancel too early in a falling aerial can expire during
     # hitlag. Keep the easier pass capable of continuing after contact.
@@ -301,6 +345,38 @@ def check_center(check):
     assert max(b["hits"][-1][2] for b in direct if b["difficulty"] <= MEDIUM) >= 45
     assert max(b["hits"][-1][2] for b in direct if b["difficulty"] <= HARD) >= 60
     print("Mario / Falcon practical follow-ups after landing passed", flush=True)
+
+
+def check_delayed_recovery(check, archive, recording):
+    # Several early finishes here cost a full set of failed recovery
+    # attempts. A later forward tilt looks lethal, but Link has a short
+    # window to reach the platform by delaying up-B.
+    routes = check.search(archive, 1008, first=0, practical=True)
+    direct = [r[0] for r in routes if len(r) == 1]
+    assert any(b["recovery"] == FAILED for b in direct)
+    finish = next(b for b in direct if b["hits"][-1] == [F_TILT, 343, 80, True])
+    assert finish["recovery"] == RECOVERED and finish["distance"] > 2900
+
+    # Reproduce the return with ordinary replay inputs. Jump on the first
+    # actionable tick, drift left, then up-B and jump back toward center.
+    modified = bytearray(recording)
+    escape = 407
+    for i, (player, target) in enumerate(pads(finish)[:escape]):
+        write_input(modified, 1008 + i, player, target)
+    start = 1008 + escape
+    for t in range(248):
+        pad = 0xb000 if t < 169 else 0
+        if t in (0, 112, 117, 122):
+            pad |= 0x00080000
+        if t == 49:
+            pad = 0x4000d04b
+        write_input(modified, start + t, 0, pad)
+    states = dict(fighter_states(check.convert("link-recovery", modified), 1))
+    assert states[start][11] == 1 and states[start][-1]
+    assert not states[start + 96][-1]
+    end = states[start + 240]
+    assert end[4] == 0xa and abs(end[6]) < 1000 and end[9] == 80 and not end[-1]
+    print("Mario / Link, delayed recovery after a long launch passed", flush=True)
 
 
 def check_us(check):
@@ -368,6 +444,8 @@ def check_us(check):
     taps = [d for _, d in pads(options[0][0])[hit[1]:hit[1]+4]]
     assert taps in ([0x5000, 0, 0x5000, 0], [0xb000, 0, 0xb000, 0]), taps
     print("Opening move, route goals and relative max DI passed", flush=True)
+
+    check_delayed_recovery(check, archive, original)
 
     for cap in (1, 3, 0):
         routes = check.search(archive, 1008, first=DAIR, limit=cap)

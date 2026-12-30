@@ -63,7 +63,7 @@ Tech Defender::chooseTech()
     return Tech::Miss;
 }
 
-uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t recorded)
+uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t recorded, uint32_t asFound)
 {
     const Fighter before = previous;
     previous = f;
@@ -104,10 +104,16 @@ uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t record
     }
     if (down) return settings.escape == Escape::Recorded ? ordinary : 0;
     if (!damaged(a)) pendingTech = false;
-    if (f.hitlag && damaged(a))
+    // The search track and replay are distinct. Override each response
+    // independently, so changing a roll keeps the solver's DI and vice versa.
+    // The solver switches to the tech buffer on the last hitlag tick.
+    // Its horizontal roll input isn't an extra DI tap.
+    const bool searchTiming = choice == Tech::AsFound || di == DI::AsFound;
+    if (damaged(a) && f.hitlag > (searchTiming ? 1u : 0u))
     {
         // R is a grab macro (A+Z). Preserve its tech press without the attack.
         const auto techPress = choice == Tech::Recorded && (recorded & (Z | R)) ? Z : 0u;
+        if (di == DI::AsFound) return (asFound & 0xffffu) | techPress;
         const bool early = int(std::max(1u, f.hits)) < settings.firstHit;
         if (di == DI::Recorded || (settings.playback && di != DI::None && early))
         {
@@ -150,6 +156,7 @@ uint32_t Defender::input(const Fighter& f, const Fighter& other, uint32_t record
         {
             // Keep a fresh press in the game's tech buffer through descent.
             // Only advance the sequence when the game actually enters a tech/bounce.
+            if (choice == Tech::AsFound) return asFound;
             if (choice == Tech::Miss) return 0;
             int x = choice == Tech::Left ? -80 : choice == Tech::Right ? 80 :
                     choice == Tech::Forward ? (f.facing > 0 ? 80 : -80) :

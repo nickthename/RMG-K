@@ -31,7 +31,14 @@ Click **Find combos**. The viewer selects the best result as the search runs. On
 
 Use **Difficulty** above the results to filter instantly, even during a search. Try **Up to Medium** for practice or **Up to Hard** to include demanding links. **Easy only** and **TAS only** isolate the ends of the scale. **All levels** is the default. You see one version of each move sequence at a time. When two recordings of the same moves both KO and get back safely, the list favors the easier one. **TAS only** can reveal the original high-precision recording. Hover over a result for the reasons and example frames.
 
-An amber **KO** replaces the damage total for lethal routes. Click **KO** under **Jump to hit** to see the finish. The demo can continue until the attacker lands. The list favors a demonstrated return, then lower difficulty and quicker finishes. **Return unconfirmed** means the opponent was KO’d but the solver couldn’t demonstrate getting back onstage. Other combos rank by damage added.
+Results are ranked by where the opponent ends up. Damage is still shown for reference.
+
+1. **KO** in amber means the opponent lost a stock before they could escape. A demonstrated return for the attacker comes first, then easier and quicker finishes. Click **KO** under **Jump to hit** to see it.
+2. **Likely KO** means the opponent could act but lost the stock in every recovery tested. Other recovery inputs may work.
+3. **Offstage** routes are ordered by distance to the nearest floor when the opponent can first act. A launch below the stage includes the climb back up. Hover over the result to see the distance and whether the opponent reached the stage or grabbed the ledge.
+4. For onstage endings the finder favors landing closer to an edge.
+
+**Return unconfirmed** refers to your own recovery. The finder couldn’t show a safe landing after a KO, or you lost your stock while it tested the opponent’s return. It favors safer routes within each outcome.
 
 **Tech chase** rows appear in the same list. A partial KO count such as **2/4 KO** tells you how many responses led to a KO. The difficulty reflects the hardest branch. Pick **In place**, **Roll left**, **Roll right** or **Missed tech** to see each response, its rating and its inputs. The highlighted interval on the timeline shows the shared inputs. **React** marks the first frame that actually calls for a different input, which can be later than the minimum you set. Each branch can continue for several moves. **If they land** means the opponent can act just before touching down, so a jump could avoid the chase. A tech chase always depends on the landing and the player's response.
 
@@ -40,12 +47,15 @@ Choose **Practice combo** to take over at frame 0 after up to 45 frames of lead-
 | Control | During combo practice |
 | --- | --- |
 | D-pad right | Watch the selected route from the start, then return to a fresh attempt |
+| D-pad up | Watch the next visible combo or tech response, wrapping at the end |
 | D-pad down | Cycle demo speed through 1×, 0.5× and 0.25×. Live attempts run at normal speed |
 | D-pad left | Retry immediately, including during a demo |
-| Start | See the shortcuts and current watch speed, change loop length or music, or return to the viewer |
-| Escape | Return to the same results and selected branch |
+| Start | Open the same practice settings as a normal takeover |
+| Escape | Return to the viewer with the current combo and branch selected |
 
-During play the Training Mode meter shows the target's live combo count and damage, including a hit already in progress. The last values linger for 90 game frames after the counters clear, or until a new hit or retry. The display reads its graphics from your local ROM and uses text if they’re unavailable. Only **Watch** shows controller inputs and speed. On a live attempt the partner uses the chosen DI and tech response. If your timing changes, the partner responds to the hits you actually land. Automatic retries wait at least until the end of the selected route. **Moments** returns to the original replay.
+On the **Combo** row, use left and right to browse the filtered results. Each covered tech option is a separate demonstration. Press **A** to watch or **Start** to practice the selected route. Changing combos keeps your settings. Automatic retries wait at least until the end of the selected route.
+
+**As found** uses the search’s DI or the selected tech response. Change either setting independently, including during an attempt. If your timing changes, the partner responds to actual contact. **Recorded** uses the original replay. **Watch** always shows the inputs verified by the finder, even if you’ve changed the partner settings. Only Watch shows the controller inputs and demo speed.
 
 To try the US example, open `Examples/us-tech-right.krec`, select P1 and pause on frame 30. Try **Neutral air** with **Forward throw** second and **Forward air** as the finisher. Look for at least 42% damage. The solver can insert other moves before the finisher. Clear the goals and try **Any opener** to compare other routes.
 
@@ -59,14 +69,18 @@ For follow-ups the emulator shifts a jump, attack or stick change and the inputs
 
 ### How the search works
 
-Two local emulator workers restore the same frame and check both fighters. One pursues the strongest routes. The other has its own budget to try simpler approaches, leave time to move the stick and favor more forgiving follow-ups. The first worker also spends a separate, limited budget retrying demanding direct combos, starting with KOs. It can start a double jump earlier, give the stick time to turn and replace repeated Z taps with a single landing input. The emulator checks the new inputs against the same moves and DI settings. Hit timings can change. A confirmed safe KO has to stay a safe KO. The solver can still miss easier versions, especially for tech chases.
+Two local emulator workers restore the same frame and check both fighters. One pursues the strongest routes. The other has its own budget to try simpler approaches, leave time to move the stick and favor more forgiving follow-ups. The first worker also spends a separate, limited budget retrying demanding direct combos, starting with KOs. It checks alternate timings of the same moves even after finding a fast KO. It can start a double jump earlier, give the stick time to turn and replace repeated Z taps with a single landing input. The emulator checks the new inputs against the same moves and DI settings. Hit timings can change. A confirmed safe KO has to stay a safe KO. The solver can still miss easier versions, especially for tech chases.
 
 Both workers run together so changing difficulty does not restart the search. The two counters sum work across both passes. Hover over them to see the additional timing and stick checks.
 
 - **Screened** counts attack timings considered along projected approaches, jumps and drifts. The solver uses Launch Lab’s US move measurements, the players’ motion, the stage floors and the opponent’s path in the game to prioritize likely contacts.
 - **In-game** counts controller sequences tried from the selected frame or a later point in a route. Each attempt runs the ROM to check contact, damage, recovery and any opportunity to escape or tech. A single trial can span dozens of frames. Neither counter converts directly to the trial count in Launch Lab.
 
+When extending a route, the search balances the opponent’s projected launch with time and reach for another hit. It reserves trials for finishers that send the opponent outward even when there’s little time for another attack. It also makes room for different openers or follow-ups. For a four-way tech chase, the weakest covered response determines the placement, then the other responses break ties.
+
 Before listing a route, the solver replays both input tracks from the original checkpoint. The preview and practice demo use those same inputs. Results and temporary checkpoints stay in memory and leave the recording unchanged.
+
+For offstage launches the finder can fork from the opponent’s first escape and try different jump timings, drift and recovery specials in the emulator. It never counts a stock lost after that escape as a confirmed KO. A timeout, an interrupted test or an unsupported recovery can leave the outcome open. The tests have their own limited budget and don’t change the demonstration.
 
 The search considers up to nine connected moves within a fixed emulation budget. It can miss routes, particularly unusual specials, projectile setups and moves unique to Remix. The target takes no new defensive action before the first hit. The search tests the selected DI, stops at an escape window and considers one four-way tech chase per route. It does not guarantee the opener or cover other DI choices. **Opener only** means no linked follow-up was found. In games with more than two ports, the other ports keep their recorded inputs.
 
@@ -80,6 +94,8 @@ Each file in `Data/Practice/Situations` contains a preview, the selected player 
 
 Set **Start control** to the cursor or a few frames earlier, then click **Take over**. Up to 45 frames of recorded play lead into each attempt. Physical controller 1 takes over your chosen port. Both selected slots must be human. The opponent follows the original inputs by default.
 
+In both types of practice the small VS combo counter appears above the opponent’s percent starting with the second hit. Remix draws its own counter if enabled. Otherwise the emulator reads the artwork from the local Remix ROM or uses a text counter when unavailable. The controls are in the Start menu.
+
 The match clock is hidden and cannot time you out during practice. The separate loop timer defaults to four seconds after handoff. If you’re still landing hits when it runs out, practice waits until the opponent has been clear of hitlag, hitstun, grabs and throws for half a second. Each new hit restarts that grace period. After a KO, you get at least one second from the start of the opponent’s KO animation before the loop restarts. Press **D-pad left** to retry sooner.
 
 | Controller 1 | Action |
@@ -90,7 +106,7 @@ The match clock is hidden and cannot time you out during practice. The separate 
 | B | Back out of the choices without changing the value, or resume from the main settings list |
 | Start while paused | Resume with confirmed changes |
 | D-pad left outside menu | Retry immediately |
-| D-pad right outside menu | Next saved situation in the current list |
+| D-pad right in saved situations | Next saved situation in the current list |
 
 In the options grid, the dot marks your current choice. Use the stick or D-pad to move the highlight. Hold a direction to scroll.
 
@@ -118,8 +134,8 @@ The memory readers come from [RMGR recorder PR #310](https://github.com/Jay-Day/
 
 ## Checks
 
-Run `Tests/Practice/run.sh` for search, controller planning, execution ratings, legacy RMGR parsing and defense. After a Linux release build, `Tests/Practice/integration.sh` checks rollback, stock icon decoding, controller behavior, demo playback and retries with a simulated match.
+Run `Tests/Practice/run.sh` for search, controller planning, execution ratings, legacy RMGR parsing and defense. After a Linux release build, `Tests/Practice/integration.sh` checks rollback, stock icon decoding, the VS counter, defense settings, demo playback, switching routes and retries with a simulated match.
 
-For a full check, run `python3 Tests/Practice/combos.py --us "/path/to/US.z64" --remix "/path/to/Remix.z64"` with a working OpenGL display. The Remix argument is optional. The test uses the example recordings and generates controller inputs for Dream Land, including Yoshi’s up tilt against Falcon at 0% near the side platform. It checks the opener and continuation separately, then plays selected routes and tech branches through the regular replay renderer to check damage, KOs and landings. No ROM is included.
+For a full check, run `python3 Tests/Practice/combos.py --us "/path/to/US.z64" --remix "/path/to/Remix.z64"` with a working OpenGL display. The Remix argument is optional. The test uses the example recordings and generates controller inputs for Dream Land, including Yoshi’s up tilt against Falcon at 0% near the side platform. It checks varied follow-ups from that opener and from an attack already in progress. Recovery checks include a low spike where Falcon can grab the ledge with an early up-B and a long launch where Link can land by delaying up-B. The test also plays selected routes and tech branches through the regular replay renderer to check offstage positions, damage, KOs and landings. No ROM is included.
 
 To check the side-platform Yoshi ditto with a local copy of the recording, run `python3 Tests/Practice/combos.py --remix "/path/to/Remix.z64" --yoshi-ditto "/path/to/replay.krec"`. This separate check uses game 1, frame 1882. It looks for two controller recordings of **Up tilt → Up air → Up air → Back air → Forward air** that KO and return safely, including one rated Medium or easier. The replay stays local.
