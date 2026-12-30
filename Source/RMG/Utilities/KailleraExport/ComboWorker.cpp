@@ -258,7 +258,7 @@ struct Search
     Nodes landings;
     Node fallback, origin;
     int stopAt = 0;
-    int practiceFrames = 0;
+    int practiceFrames = 0, aerialFrames = 0;
     struct Example
     {
         Line line;
@@ -266,6 +266,7 @@ struct Search
         Difficulty best;
         std::vector<Line> timings;
         bool triedOriginal = false;
+        bool triedAerial = false;
     };
     std::map<std::string,Example> examples;
 
@@ -881,7 +882,13 @@ struct Search
             {
                 auto& example = examples[key];
                 example = {std::move(line),rating,rating.level(),{}};
-                if (example.line.returned) simplify(example,example.line,10500);
+                if (example.line.returned)
+                {
+                    simplify(example,example.line,10500);
+                    // Try one release or falling aerial while this KO is
+                    // fresh. Save individual edits for the ranked pass.
+                    simplifyAerials(example,true);
+                }
             }
         }
     }
@@ -927,14 +934,16 @@ struct Search
                 progress();
             }
         }
-        // Recheck a slower setup if the fastest one still needs a TAS
-        // input. Only publish a replacement after reproducing the same
-        // outcome from the player's original handoff.
+        // Retest the recorded moves from the original handoff. Keep
+        // different executions when both actually produce the finish.
         std::vector<Example*> ranked;
         for (auto& [key,example] : examples) ranked.push_back(&example);
         std::stable_sort(ranked.begin(),ranked.end(),[](const auto* a,const auto* b) {
             return a->line.score() > b->line.score();
         });
+        // Budget the alternative aerials separately. A very precise
+        // first KO shouldn't displace easier routes from the deep beam.
+        for (auto* example : ranked) simplifyAerials(*example,false);
         for (auto* example : ranked)
         {
             if (practiceFrames >= 15500) break;
@@ -1043,23 +1052,27 @@ struct Search
     // Follow the same moves from the actual handoff. Recreate the
     // defender's DI at each new contact, even when its frame or launch
     // direction changes. The old controller track is just a proposal.
-    bool replayInputs(const Line& model, int last, const std::vector<uint32_t>& pads, Line& line, Execution& rating)
+    bool replayInputs(const Line& model, int last, const std::vector<uint32_t>& pads,
+                      Line& line, Execution& rating, bool retime)
     {
         Node n = origin;
         game.load(game.root.state);
-        bool cancelled = false;
+        bool cancelled = false, connected = false;
         ++trials;
         while (n.time() < std::min(maxLength,last+10) && n.line.hits.size() < model.hits.size())
         {
             if (n.moves() && !locked(n.s.d)) return false;
             const auto& p = n.s.p;
             auto pad = n.time() < last ? pads[n.time()] : 0u;
-            // Replace repeated Z taps with one press near the landing.
-            if (!p.air || (pad & A)) cancelled = false;
+            // A falling aerial can land several frames earlier. Delay
+            // its single landing cancel until after impact so hitlag
+            // can't consume it. Discard old Z taps even after landing.
+            if (retime) pad &= ~Z;
+            if (!p.air || (pad & A)) cancelled = connected = false;
             if (p.air && p.action >= 0xd1 && p.action <= 0xd5)
             {
                 pad &= ~Z;
-                if (!cancelled && p.vy < 0 && p.hitlag <= 1 && nearFloor(n.s))
+                if (!cancelled && (!retime || connected) && p.vy < 0 && p.hitlag <= 1 && nearFloor(n.s))
                 {
                     pad |= Z;
                     cancelled = true;
@@ -1067,8 +1080,12 @@ struct Search
             }
             const auto hit = n.line.hits.size();
             if (!step(n,pad)) return false;
-            if (hit < n.line.hits.size() && (model.hits[hit].move != n.line.hits[hit].move ||
-                model.hits[hit].newMove != n.line.hits[hit].newMove)) return false;
+            if (hit < n.line.hits.size())
+            {
+                if (model.hits[hit].move != n.line.hits[hit].move ||
+                    model.hits[hit].newMove != n.line.hits[hit].newMove) return false;
+                connected = true;
+            }
             if (n.line.ko) break;
         }
         if (n.line.hits.size() != model.hits.size() || !goals(n)) return false;
@@ -1080,6 +1097,35 @@ struct Search
         if (model.returned) return line.returned;
         if (model.ko) return line.ko;
         return line.placement() >= model.placement() - 50;
+    }
+
+    int retry(Example& example, const Line& source, const std::vector<uint32_t>& pads, bool retime)
+    {
+        const int start = game.frames, before = spent();
+        Line line;
+        Execution rating;
+        const bool valid = replayInputs(example.line,source.hits.back().frame,pads,line,rating,retime);
+        checkFrames += spent()-before;
+        progress();
+        if (valid && rating.level() < example.best)
+        {
+            send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
+            example.best = rating.level();
+        }
+        return game.frames-start;
+    }
+
+    void simplifyAerials(Example& example, bool firstOnly)
+    {
+        constexpr int budget = 5500;
+        if (example.best <= Difficulty::Medium || aerialFrames >= budget) return;
+        auto options = aerialAlternatives(example.line);
+        for (size_t i = example.triedAerial ? 1 : 0; i < options.size(); ++i)
+        {
+            aerialFrames += retry(example,example.line,options[i],true);
+            example.triedAerial = true;
+            if (firstOnly || aerialFrames >= budget || example.best <= Difficulty::Medium) break;
+        }
     }
 
     void simplify(Example& example, const Line& source, int budget)
@@ -1095,17 +1141,9 @@ struct Search
             auto pads = practiceInputs(source,coast,lead);
             if (pads == previous) continue;
             previous = std::move(pads);
-            const int start = game.frames, before = spent();
-            Line line;
-            Execution rating;
-            const bool valid = replayInputs(example.line,source.hits.back().frame,previous,line,rating);
-            practiceFrames += game.frames-start;
-            checkFrames += spent()-before;
-            progress();
-            if (!valid || rating.level() >= example.best) continue;
-            send("COMBO",{{"branches",QJsonArray{encode(line,rating)}}});
-            example.best = rating.level();
-            if (alternate || example.best <= Difficulty::Medium) break;
+            const auto best = example.best;
+            practiceFrames += retry(example,source,previous,false);
+            if (example.best <= Difficulty::Medium || (alternate && example.best < best)) break;
         }
     }
 
@@ -1339,9 +1377,13 @@ struct Search
             for (auto& n : next)
                 if (n.line.distance > 0) launches.push_back(std::move(n));
         }
-        // A strong launch can leave enough stun for one more hit in
-        // open space. Try a few different setups before settling for
-        // the edgeguard, without scheduling a second round of closers.
+        tryOffstage(launches);
+    }
+
+    // A strong launch can leave enough stun for one more hit in open
+    // space. Try a few distinct setups without scheduling more closers.
+    void tryOffstage(Nodes& launches)
+    {
         stopAt = spent() + (practical ? 1100 : 1700);
         for (const auto& n : beam(launches,5))
         {
@@ -1416,6 +1458,17 @@ struct Search
             }
             if (!worked) break;
         }
+        if (results) return;
+        // Multihits and long juggles can exhaust the beam while a
+        // launch is one attack away from a KO. Reserve a few attempts
+        // for grounded takeoffs against opponents already offstage.
+        Nodes launches;
+        for (auto& tier : pending)
+            for (auto& n : tier)
+                if (!n.s.p.air && n.s.d.air && n.line.distance > 0 && n.s.d.stun >= 8 &&
+                    stageDistance(stage,n.s.d.x,n.s.d.y) > 0 && !tried[n.moves()].count(bucket(n)))
+                    launches.push_back(std::move(n));
+        tryOffstage(launches);
     }
 
     struct Answer

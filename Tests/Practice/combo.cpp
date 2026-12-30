@@ -78,6 +78,30 @@ static void difficultyTests()
     const auto costs = controls(alternative);
     assert(!costs.times(E::Reversal) && !costs.times(E::Whip) && !costs.times(E::Switchback));
 
+    // Drift, countersteer briefly to brake, then double jump into an
+    // aerial. The suggested release must preserve the actual attack,
+    // including a directional input, with variants retaining the jump.
+    for (int direction : {-1,1})
+    {
+        Line air;
+        const auto drift = stick(direction*80,0);
+        const auto brake = stick(-direction*80,0);
+        air.inputs.resize(30,{drift,0});
+        for (int i = 10; i < 14; ++i) air.inputs[i].player = brake;
+        air.inputs[14].player = C;
+        air.inputs[15].player = 0;
+        air.inputs[16].player = A|up;
+        air.hits = {{Bair,0,0,true},{Uair,21,13,true}};
+        const auto choices = aerialAlternatives(air);
+        assert(choices.size() >= 3);
+        assert(choices.front()[16] == (A|up));
+        for (int i = 10; i < 16; ++i) assert(!choices.front()[i]);
+        assert(std::any_of(choices.begin(),choices.end(),[](const auto& pads){ return pads[14] == C; }));
+        assert(air.inputs[14].player == C && air.inputs[10].player == brake);
+        air.hits[1].move = USmash;
+        assert(aerialAlternatives(air).empty()); // no changes to ground attacks
+    }
+
     // Actual jump expenditure into an aerial, not the presence of a
     // jump button, distinguishes Yoshi's cancel from a normal aerial.
     auto jumpToAir = [](int character,int interval,bool fall = false) {

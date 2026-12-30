@@ -98,6 +98,64 @@ std::vector<uint32_t> practiceInputs(const Line& line, int coast, int earlier)
     return pads;
 }
 
+std::vector<std::vector<uint32_t>> aerialAlternatives(const Line& line)
+{
+    // Work backwards from actual aerial hits. A short burst against
+    // the drift often serves only to brake. Keep the stick direction
+    // on every attack, including back airs and up airs.
+    struct Edit { int from, end; uint32_t mask; };
+    std::vector<Edit> edits;
+    auto pad = [&](int i) { return line.inputs[i].player; };
+    int previous = 0;
+    for (const auto& hit : line.hits)
+    {
+        const int start = previous;
+        previous = hit.frame;
+        if (!hit.newMove || hit.move < Nair || hit.move > Dair || hit.frame <= start) continue;
+        int press = hit.frame-1;
+        while (press >= start && !(pad(press) & A)) --press;
+        if (press < start) continue;
+        for (int i = press-1; i >= std::max(start,press-6); --i)
+        {
+            if (pad(i) & (A|B|R)) break;
+            if ((pad(i) & C) && (!i || !(pad(i-1) & C)))
+            {
+                edits.push_back({i,press,C});
+                break;
+            }
+        }
+        for (int i = std::max(1,start); i < press; ++i)
+        {
+            if ((pad(i-1) | pad(i)) & (A|B|R) || y(pad(i)) || !opposed(pad(i-1),pad(i))) continue;
+            int end = i+1;
+            while (end < press && x(pad(i))*x(pad(end)) > 0 && !y(pad(end)) &&
+                   !(pad(end) & (A|B|R))) ++end;
+            // Delay a sustained direction change. Release entirely on
+            // short corrections that end before or at the next attack.
+            edits.push_back({i,end-i > 8 ? i+3 : end,0xff00});
+            i = end-1;
+        }
+    }
+    std::vector<std::vector<uint32_t>> options;
+    if (edits.empty()) return options;
+    auto propose = [&](int coast, const Edit* only) {
+        auto pads = practiceInputs(line,coast,0);
+        for (const auto& edit : edits)
+            if (!only || only == &edit)
+                for (int i = edit.from; i < edit.end; ++i) pads[i] &= ~edit.mask;
+        if (std::find(options.begin(),options.end(),pads) == options.end())
+            options.push_back(std::move(pads));
+    };
+    for (int coast : {4,2})
+    {
+        propose(coast,nullptr);
+        // A later jump can be essential even if an earlier one isn't.
+        if (edits.size() > 1)
+            for (const auto& edit : edits) propose(coast,&edit);
+    }
+    return options;
+}
+
 void Motion::observe(const Position& before, const Position& after, int frame)
 {
     const auto& p = after.p;

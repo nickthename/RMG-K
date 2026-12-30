@@ -56,4 +56,7 @@ uint32_t steer(const std::vector<Pads>& inputs, int at, uint32_t desired);
 // Propose a more forgiving controller track for a known sequence.
 // Its hits, DI, ending and difficulty must all be measured again.
 std::vector<uint32_t> practiceInputs(const Line& line, int coast, int earlier);
+// Try coasting instead of countersteering and attacking on the way
+// down instead of spending another jump just before an aerial.
+std::vector<std::vector<uint32_t>> aerialAlternatives(const Line& line);
 }
