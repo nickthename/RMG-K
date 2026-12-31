@@ -1,5 +1,6 @@
 #include "ComboFinder.hpp"
 #include "PracticeWorker.hpp"
+#include "Utilities/KailleraExport/ComboRoutes.hpp"
 #include "Utilities/KailleraExport/ComboWire.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyTheme.hpp"
 #include "UserInterface/Dialog/Lobby/LobbyWidgets.hpp"
@@ -203,7 +204,7 @@ struct Item final : QListWidgetItem
     Difficulty difficulty = Difficulty::Easy;
     KailleraExport::Combo::RouteRank rank;
     bool opener, practical, deferred = false;
-    int time, knockouts = 0;
+    int time, knockouts = 0, order = -1;
     QString key, stats, damage;
     QStringList title;
     Item(Route lines,std::vector<Execution> ratings,bool single,bool practice)
@@ -295,10 +296,7 @@ struct Item final : QListWidgetItem
     }
     bool operator<(const QListWidgetItem& b) const override
     {
-        const auto& other = static_cast<const Item&>(b);
-        if (opener != other.opener) return opener;
-        if (deferred != other.deferred) return deferred;
-        return weakerThan(other);
+        return order < static_cast<const Item&>(b).order;
     }
     bool weakerThan(const Item& other) const
     {
@@ -817,20 +815,43 @@ void ComboFinder::filter()
         const auto* row = static_cast<Item*>(routes->item(i));
         safeKO = row->rank.allKO() && !row->rank.unconfirmed && visibleCandidate(row);
     }
+    std::vector<Item*> candidates;
     for (int i = 0; i < routes->count(); ++i)
     {
         auto* row = static_cast<Item*>(routes->item(i));
+        row->order = routes->count();
         row->deferred = row->rank.defer(safeKO);
+        if (visibleCandidate(row)) candidates.push_back(row);
     }
-    routes->sortItems(Qt::DescendingOrder);
+    std::sort(candidates.begin(),candidates.end(),[](const Item* a,const Item* b){
+        if (a->deferred != b->deferred) return !a->deferred;
+        if (a->weakerThan(*b)) return false;
+        if (b->weakerThan(*a)) return true;
+        return a->key < b->key;
+    });
+    // Apply variety after merging the two workers and filtering difficulty.
+    // Keep the other finishes around in case the filter or selection changes.
+    std::set<QString> seen;
+    std::vector<KailleraExport::Combo::RouteChoice> choices;
+    std::vector<Item*> resultsByQuality;
+    size_t keep = candidates.size();
+    for (auto* row : candidates)
+    {
+        if (!seen.insert(row->key).second) continue;
+        if (row == pinned) keep = choices.size();
+        choices.emplace_back(row->route,row->rank,row->difficulty,row->deferred);
+        resultsByQuality.push_back(row);
+    }
+    const auto order = KailleraExport::Combo::variedOrder(choices,options.fixedPrefix(),keep);
+    for (size_t i = 0; i < order.size(); ++i) resultsByQuality[order[i]]->order = int(i);
+    routes->sortItems(Qt::AscendingOrder);
     Item* best = nullptr;
     Item* alternative = nullptr;
-    std::set<QString> seen;
     visible = 0;
     for (int i = 0; i < routes->count(); ++i)
     {
         auto* row = static_cast<Item*>(routes->item(i));
-        const bool show = visibleCandidate(row) && seen.insert(row->key).second;
+        const bool show = row->order < int(order.size());
         if (row->isHidden() == show)
         {
             row->setFlags(show ? Qt::ItemIsSelectable|Qt::ItemIsEnabled : Qt::NoItemFlags);

@@ -119,13 +119,38 @@ bool possibleKO(const Position& s, const Arena& arena)
            v.peak+s.d.y > arena.top-180 || v.dy+s.d.y < arena.bottom+180;
 }
 
+// Earliest contact, not the frame damage is awarded. A command grab
+// can keep the target locked through a much longer throw animation.
+// Use the faster of the air and ground starts. Zero means we don't
+// have a useful bound (copies, charged projectiles, extra fighters).
+static int specialStart(int character, Move move)
+{
+    struct Starts { int up, neutral, down; };
+    static constexpr Starts starts[] = {
+        {2,0,1},  // Mario
+        {0,0,1},  // Fox
+        {3,10,0}, // Donkey Kong
+        {4,0,0},  // Samus
+        {2,0,1},  // Luigi
+        {},       // Link
+        {20,18,24}, // Yoshi (egg, tongue grab, airborne pound)
+        {dive.first,42,12},
+        {},       // Kirby
+        {},       // Pikachu
+        {28,12,1} // Jigglypuff
+    };
+    if (character < 0 || size_t(character) >= std::size(starts)) return 0;
+    const auto& s = starts[character];
+    return move == UpB ? s.up : move == NeutralB ? s.neutral : move == DownB ? s.down : 0;
+}
+
 int startup(int character, Move m)
 {
     if ((m >= Jab && m <= Dair) || isThrow(m))
         return windows[profile(character,m).offset].first;
-    if (m == NeutralB) return character == 7 ? 42 : 16;
-    if (m == DownB) return character == 7 ? 12 : 3;
-    if (m == UpB && character == 7) return dive.first;
+    if (const int first = specialStart(character,m)) return first;
+    if (m == NeutralB) return 16;
+    if (m == DownB) return 3;
     return 4;
 }
 
@@ -1207,11 +1232,18 @@ std::vector<Plan> Planner::select(int count, bool practical)
             for (Move move : {UpB,DownB,NeutralB})
             {
                 if (!matches(required,move)) continue;
-                if (s.p.character == 7 && required == Any && finish != move &&
-                    (delay+startup(s.p.character,move) > last || (move == UpB && delay))) continue;
+                const bool fallback = required == Any && finish != move;
+                if (fallback && (delay+specialStart(s.p.character,move) > last ||
+                    (s.p.character == 7 && move == UpB && delay))) continue;
                 for (int x : {dir*80,0,-dir*80})
+                {
+                    // The precise moving grab test above and requested
+                    // moves keep their steering options. For blind guesses
+                    // try all three directions now, then vary the delay.
+                    if (fallback && delay && x) continue;
                     append(make({move,{s.p.air ? Air : Ground,0,0,0,x},delay+1,
                                  s.p.facing,x,0,0,0}));
+                }
             }
         }
     }

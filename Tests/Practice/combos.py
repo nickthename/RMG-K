@@ -627,6 +627,14 @@ def check_platform_chase(check, archive):
     rendered = set()
     for cap in (3, 1):
         routes = check.search(archive, record, limit=cap)
+        if cap == 3:
+            # The default search used to send every playable KO through
+            # the same Bair -> Nair link. Check actual choices after the
+            # fixed opener, ignoring later hits of a single attack.
+            starts = {tuple(m for m, _, _, fresh in r[0]["hits"] if fresh)[:2]
+                      for r in routes if len(r) == 1 and r[0]["ko"] and r[0]["returned"]
+                      and r[0]["difficulty"] <= HARD}
+            assert len({path[1] for path in starts if len(path) > 1}) >= 2, starts
         winners = [r[0] for r in routes if len(r) == 1 and r[0]["ko"] and r[0]["returned"] and
                    [h[0] for h in r[0]["hits"]] == sequence]
         original = next(b for b in winners if b["difficulty"] == TAS and any(c[0] == 7 for c in b["cues"]))

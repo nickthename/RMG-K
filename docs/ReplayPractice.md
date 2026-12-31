@@ -31,12 +31,14 @@ Click **Find combos**. The viewer selects the best result as the search runs. On
 
 Use **Difficulty** above the results to filter instantly, even during a search. Try **Up to Medium** for practice or **Up to Hard** to include demanding links. **Easy only** and **TAS only** isolate the ends of the scale. **All levels** is the default. You see one version of each direct move sequence at a time. A single chase and a longer chain can appear separately under the same opener. When two recordings of the same moves both KO and get back safely, the list favors the easier one. **TAS only** can reveal the original high-precision recording. Hover over a result for the reasons and example frames.
 
-Results are ranked by where the opponent ends up. Damage is still shown for reference.
+Results are grouped by where the opponent ends up. Damage is still shown for reference.
 
 1. **KO** in amber means the opponent lost a stock before they could escape. The finder favors a safe return, then easier and quicker finishes. Winning the match while still airborne counts as safe. Click **KO** under **Jump to hit** to see it.
 2. **Likely KO** means the opponent could act but lost the stock in every recovery tested. Other recovery inputs may work.
-3. **Offstage** routes are ordered by distance to the nearest floor when the opponent can first act. A launch below the stage includes the climb back up. Hover over the result to see the distance and whether the opponent reached the stage or grabbed the ledge.
+3. **Offstage** routes favor distance to the nearest floor when the opponent can first act. A launch below the stage includes the climb back up. Hover over the result to see the distance and whether the opponent reached the stage or grabbed the ledge.
 4. For onstage endings the finder favors landing closer to an edge.
+
+Within each group the list spreads out routes that share an opening or repeat the same link. Different setups can still use the same finisher, such as Up air → Up B. If two direct combos of three or more moves differ only in the last move, the list hides a weaker non-KO ending when a safe, equally easy or easier finish is available. It keeps alternate kills, easier endings and the lesson you’re watching. Changing **Difficulty** compares the eligible recordings again.
 
 **Return unconfirmed** refers to your own recovery. The finder couldn’t show a safe landing after a KO, or you lost your stock while it tested the opponent’s return. Those routes go to the bottom of the list. If the only KOs in your difficulty filter have unconfirmed returns, those KOs stay at the top.
 
@@ -86,7 +88,11 @@ Both workers run together so changing difficulty does not restart the search. Th
 - **Screened** counts attack timings considered along projected approaches, jumps and drifts. The solver uses Launch Lab’s US move measurements, the players’ motion, the stage floors and the opponent’s path in the game to prioritize likely contacts.
 - **In-game** counts controller sequences tried from the selected frame or a later point in a route. Each attempt runs the ROM to check contact, damage, recovery and any opportunity to escape or tech. A single trial can span dozens of frames. Neither counter converts directly to the trial count in Launch Lab.
 
-When extending a route, the search balances the opponent’s projected launch with time and reach for another hit. It reserves trials for finishers that send the opponent outward even when there’s little time for another attack. It also makes room for different openers or follow-ups. When a hit forces a landing, the search reserves time for each response, tries links after the punish and can repeat the process after later hits. It only lists a chase when every choice has a verified punish, including any required second move and finisher. The weakest outcome sets the placement. Ties give each choice equal weight at its own landing, so adding a second chase on one roll doesn’t make that roll count four times as much.
+When extending a route, the search balances the opponent’s projected launch with time and reach for another hit. It reserves trials for finishers that send the opponent outward even when there’s little time for another attack. In an open search the practical worker remembers which first moves and follow-ups it has already tried at each combo length. The other worker concentrates on finding a safe KO first, then looks for other ways to start one. If only one setup looks promising, both workers can keep refining it.
+
+The solver skips speculative specials that take too long to connect where it knows the startup time. It can reuse an earlier checkpoint when testing an input edit if both controller tracks match up to that point. If the fixed stick inputs already require TAS precision, the unrestricted search can skip extra timing probes. It evaluates each edited recording independently.
+
+When a hit forces a landing, the search reserves time for each response, tries links after the punish and can repeat the process after later hits. It only lists a chase when every choice has a verified punish, including any required second move and finisher. The weakest outcome sets the placement. Ties give each choice equal weight at its own landing, so adding a second chase on one roll doesn’t make that roll count four times as much.
 
 For grounded follow-ups the finder compares when you can act after a normal fall and after a fast fall. Reaching the platform earlier can still cost time because a heavy landing takes four extra frames. The finder checks the aerial’s current landing lag and any recent Z press. It can also test skipping the cancel when the landing itself can hit.
 

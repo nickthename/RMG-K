@@ -1,5 +1,6 @@
 #include "ComboWorker.hpp"
 #include "ComboPlanner.hpp"
+#include "ComboRoutes.hpp"
 #include "ComboWire.hpp"
 #include "PifReplay.hpp"
 #include "PracticeArchive.hpp"
@@ -264,7 +265,7 @@ struct Search
     using Rankings = std::array<Best,int(Difficulty::TAS)+1>;
     std::map<std::string,Rankings> printed;
     std::map<std::pair<std::string,Difficulty>,Node> alternatives;
-    bool safeFinish = false;
+    std::set<std::string> winningStarts;
     int bestPosition = -1, recoveryFrames = 0;
     Arena stage;
     Nodes landings;
@@ -290,7 +291,7 @@ struct Search
     struct SavedPrefix
     {
         std::unique_ptr<Checkpoint> checkpoint;
-        std::vector<Pads> inputs;
+        Node node;
         int used = 0, score = 0;
     };
     std::array<SavedPrefix,8> recent;
@@ -311,7 +312,7 @@ struct Search
         auto& best = *bestInBatch;
         best.used = ++generation;
         best.score = score;
-        best.inputs = n.line.inputs;
+        best.node = n;
         if (!best.checkpoint) best.checkpoint = std::make_unique<Checkpoint>();
         game.save(*best.checkpoint);
     }
@@ -323,7 +324,7 @@ struct Search
         SavedPrefix* match = nullptr;
         for (auto& entry : recent)
         {
-            const auto& prefix = entry.inputs;
+            const auto& prefix = entry.node.line.inputs;
             if (prefix.size() > start && prefix.size() <= end &&
                 std::equal(prefix.begin(),prefix.end(),n.line.inputs.begin()))
             {
@@ -673,6 +674,14 @@ struct Search
             line.recovery = Recovery::Failed;
     }
 
+    // Timing penalties can only add to the difficulty of the fixed
+    // inputs. Leave one sample for the held-turn test and ignore the
+    // suffix that recovery may change.
+    static bool fixedTAS(const Line& line, int end)
+    {
+        return controls(line,{},end-1).level() == Difficulty::TAS;
+    }
+
     // Rewind to the user's original checkpoint, not a trial checkpoint.
     // The exact two tracks sent to the viewer must reproduce each hit and
     // each selected tech. Refuse a line with gaps or late excess multihits.
@@ -716,6 +725,10 @@ struct Search
         Window strictest = Window::Open;
         int cue = 0;
         Motion motion;
+        // Practical nodes use the window measurements to choose future
+        // links. In the open search only the rating needs them. A changed
+        // controller track is always assessed independently.
+        const bool measureTiming = practical || !fixedTAS(line,line.hits.back().frame);
         for (int i = 0; i < n.time(); ++i)
         {
             measure(i);
@@ -729,7 +742,7 @@ struct Search
             // Test attacks, jumps and directional changes between two
             // contacts. Count only the tightest window per new move.
             // Don't retime a recorded opener or an extra hit of a drill.
-            if (next > 0 && next < line.hits.size() && line.hits[next].newMove &&
+            if (measureTiming && next > 0 && next < line.hits.size() && line.hits[next].newMove &&
                 i+1 < line.hits[next].frame && strictest != Window::Exact && locked(d) &&
                 (chase == line.chases.size() || line.hits[next].frame < line.chases[chase].frame))
             {
@@ -842,7 +855,7 @@ struct Search
             it->score = std::max(it->score,score);
             if (safeAt && (!it->safeAt || safeAt < it->safeAt)) it->safeAt = safeAt;
         }
-        safeFinish |= safeAt > 0;
+        if (safeAt) winningStarts.insert(key.substr(0,opt.fixedPrefix()+1));
         return true;
     }
 
@@ -931,13 +944,6 @@ struct Search
         }
     }
 
-    // When the opener is fixed, diversity starts at the first free
-    // follow-up. Keep the best exits and leave room for other approaches.
-    std::string family(const std::string& key) const
-    {
-        return key.substr(0,opt.first == Any ? 1 : opt.second == Any ? 2 : 3);
-    }
-
     void finishResults()
     {
         Nodes finals;
@@ -945,16 +951,21 @@ struct Search
         // A short spike below the ledge may be harder to recover than
         // a much longer horizontal launch. Test both before the cap.
         std::stable_sort(finals.begin(),finals.end(),[](const auto& x,const auto& y){ return x.priority() > y.priority(); });
-        std::map<std::string,int> starts, setups;
+        RouteHistory history;
+        std::map<std::string,int> setups;
         auto count = [&](const std::string& key) {
-            ++starts[family(key)];
+            history.record(key,opt.fixedPrefix());
             ++setups[key.substr(0,key.size()-1)];
         };
         for (const auto& [key,ranks] : printed) count(key);
-        // Start with the strongest launches, capping minor variations
-        // of the very same setup. Reserve places for other starts, then
-        // fill any unused slots with the best remaining candidates.
-        constexpr size_t limit = 28;
+        // Spend replay checks on distinct continuations first. A different
+        // last hit alone isn't a new approach. Immediate KO candidates
+        // have already had their own checks in publish().
+        const bool open = opt.second == Any && opt.finish == Any;
+        // Even a crowded list of immediate KOs can share a single
+        // awkward setup. Leave room for up to eight other approaches.
+        const size_t limit = open ? std::clamp<size_t>(printed.size()+8,24,28) : 28;
+        int leaders = 0;
         for (int pass = 0; pass < 3; ++pass)
         {
             for (auto& n : finals)
@@ -965,12 +976,25 @@ struct Search
                 if (fresh)
                 {
                     if (printed.size() >= limit) continue;
-                    if (pass == 0 && (printed.size() >= 20 || setups[key.substr(0,key.size()-1)] >= 3)) continue;
-                    if (pass == 1 && starts[family(key)] >= 2) continue;
+                    const auto [starts,pairs] = history.counts(key,opt.fixedPrefix());
+                    const int endings = setups[key.substr(0,key.size()-1)];
+                    if (open && key.size() >= 3 && endings >= 3) continue;
+                    // From neutral, lots of two-hit starts can displace
+                    // nearly every long continuation. Reserve the first
+                    // two thirds for strength in that case. Always test
+                    // the most extreme launches before weaker siblings.
+                    const bool mix = opt.first != Any || printed.size() >= 16;
+                    if (pass == 0 && mix && leaders >= 2 && n.priority() < Line::offstage+5000 &&
+                        (starts >= 2 || pairs)) continue;
+                    if (pass == 1 && endings && key.size() >= 3) continue;
                 }
                 publish(n,true);
                 n = {};
-                if (fresh && printed.count(key)) count(key);
+                if (fresh && printed.count(key))
+                {
+                    count(key);
+                    ++leaders;
+                }
                 progress();
             }
         }
@@ -987,6 +1011,8 @@ struct Search
         for (auto* example : ranked)
         {
             if (practiceFrames >= 15500) break;
+            if (!winningStarts.empty() && !example->line.ko && example->line.recovery != Recovery::Failed &&
+                practiceFrames >= 6500) continue;
             if (!example->triedOriginal) simplify(*example,example->line,15500);
             for (const auto& timing : example->timings)
                 if (example->best > Difficulty::Medium) simplify(*example,timing,15500);
@@ -1103,12 +1129,32 @@ struct Search
     // defender's DI at each new contact, even when its frame or launch
     // direction changes. The old controller track is just a proposal.
     bool replayInputs(const Line& model, int last, const std::vector<uint32_t>& pads,
-                      Line& line, Execution& rating)
+                      Line& line, Execution& rating, int& reused, bool needEasier = false)
     {
         Node n = origin;
         n.line.chases = model.chases;
         const int shared = model.chases.empty() ? 0 : model.lastLanding()+opt.reaction;
-        game.load(game.root.state);
+        // The first edit can be several moves into a combo. Resume at
+        // an exact, already simulated prefix, including DI and guard
+        // history. Never shortcut a fork or the final verification.
+        const SavedPrefix* match = nullptr;
+        if (model.chases.empty())
+        {
+            for (const auto& entry : recent)
+            {
+                const auto& prefix = entry.node.line;
+                const auto end = prefix.inputs.size();
+                if (end <= size_t(reused) || end >= size_t(last) || end > model.inputs.size() ||
+                    end > pads.size() || !prefix.chases.empty() || prefix.hits.size() >= model.hits.size()) continue;
+                if (!std::equal(prefix.inputs.begin(),prefix.inputs.end(),model.inputs.begin()) ||
+                    !std::equal(prefix.inputs.begin(),prefix.inputs.end(),pads.begin(),
+                        [](const Pads& a,uint32_t b){ return a.player == b; })) continue;
+                match = &entry;
+                reused = int(end);
+            }
+        }
+        if (match) n = match->node;
+        game.load(match ? match->checkpoint->state : game.root.state);
         ++trials;
         while (n.time() < std::min(maxLength,last+10) && n.line.hits.size() < model.hits.size())
         {
@@ -1124,6 +1170,14 @@ struct Search
             // controllers through that landing, then recompute hitlag
             // DI on the new contacts. Verification checks every fork.
             if (!step(n,pad,prefix ? &model.inputs[n.time()] : nullptr,retime)) return false;
+            // A retry needs a strictly lower rating. Stop once a fixed
+            // gesture has already ruled that out. Charge the rest of this
+            // proposal to the edit allowance, not the exploration budget.
+            if (needEasier && n.time()%24 == 0 && fixedTAS(n.line,n.time()))
+            {
+                reused += std::max(0,last-n.time());
+                return false;
+            }
             if (hit < n.line.hits.size())
             {
                 if (model.hits[hit].move != n.line.hits[hit].move ||
@@ -1132,6 +1186,7 @@ struct Search
             if (n.line.ko) break;
         }
         if (n.line.hits.size() != model.hits.size() || !goals(n)) return false;
+        if (needEasier && fixedTAS(n.line,n.line.hits.back().frame)) return false;
         // Finish the last hit's DI before testing the launch and return.
         while (!n.line.ko && n.s.d.hitlag > 1)
             if (!step(n,0) || n.line.hits.size() != model.hits.size()) return false;
@@ -1147,6 +1202,7 @@ struct Search
     // the air, and after a tech decision. Never change a shared prefix.
     void relaxStick(Line& model, Execution& original)
     {
+        if (original.level() == Difficulty::Easy) return;
         const bool turn = original.times(Execution::Reversal) || original.times(Execution::Whip) ||
                           original.times(Execution::Turn);
         auto& used = turn ? turnFrames : releaseFrames;
@@ -1157,8 +1213,9 @@ struct Search
             Line line;
             Execution rating;
             const int delay = int(pads.size())-int(model.inputs.size());
-            const bool valid = replayInputs(model,model.hits.back().frame+delay,pads,line,rating);
-            frames += game.frames-start;
+            int reused = 0;
+            const bool valid = replayInputs(model,model.hits.back().frame+delay,pads,line,rating,reused);
+            frames += game.frames-start+reused;
             recoveryFrames = recovery;
             checkFrames += spent()-before;
             const int improvement = original.effort()-rating.effort();
@@ -1188,9 +1245,10 @@ struct Search
         const int start = game.frames, before = spent();
         Line line;
         Execution rating;
-        const bool valid = replayInputs(example.line,source.hits.back().frame,pads,line,rating);
+        int reused = 0;
+        const bool valid = replayInputs(example.line,source.hits.back().frame,pads,line,rating,reused,true);
         checkFrames += spent()-before;
-        const int frames = game.frames-start;
+        const int frames = game.frames-start+reused;
         progress();
         if (valid && rating.level() < example.best)
         {
@@ -1553,6 +1611,7 @@ struct Search
         std::array<Nodes,maxMoves> pending;
         std::array<std::vector<Batch>,maxMoves> wider;
         std::array<std::set<decltype(bucket(Node{}))>,maxMoves> tried;
+        std::array<RouteHistory,maxMoves> visits;
         for (auto& n : roots)
             if (n.moves() < maxMoves) pending[n.moves()].push_back(std::move(n));
         while (!outOfTime())
@@ -1564,7 +1623,7 @@ struct Search
                 auto& retry = wider[depth];
                 // A good contact with no deep child is worth refining
                 // before searching less promising starts at this depth.
-                const bool refine = depth > 0 && depth+2 < maxMoves && !retry.empty() && !safeFinish &&
+                const bool refine = depth > 0 && depth+2 < maxMoves && !retry.empty() && winningStarts.empty() &&
                     tried[depth].size() == 1 && pending[depth+2].empty() && tried[depth+2].empty();
                 const bool again = tier.empty() || refine;
                 if (again && retry.empty()) continue;
@@ -1585,9 +1644,34 @@ struct Search
                 }
                 else
                 {
-                    Node n = std::move(tier.front());
-                    tier.erase(tier.begin());
+                    auto choice = tier.begin();
+                    // The beam only sees pending states. Count the choices
+                    // explored at this depth even when a new timing puts
+                    // the same setup back at the front. Keep the open
+                    // worker's strongest path until it proves a kill.
+                    // Once several different starts kill, focus on
+                    // improving them within the remaining budget.
+                    const bool open = !chasing && opt.finish == Any && opt.second == Any && depth >= 2;
+                    auto& seen = visits[depth];
+                    const auto wins = winningStarts.size();
+                    // With an unfixed opener the first layer already tries
+                    // many starts. Let the best of them develop a finish
+                    // before steering either pass towards other families.
+                    const bool vary = practical ? wins < 2 && (opt.first != Any || wins > 0)
+                                                : wins > 0 && wins < 3;
+                    if (open && vary)
+                    {
+                        int best = std::numeric_limits<int>::min();
+                        for (auto it = tier.begin(); it != tier.end(); ++it)
+                        {
+                            const int score = promise(*it) - seen.penalty(sequence(*it),opt.fixedPrefix(),practical);
+                            if (score > best) { choice = it; best = score; }
+                        }
+                    }
+                    Node n = std::move(*choice);
+                    tier.erase(choice);
                     if (!tried[depth].insert(bucket(n)).second) continue;
+                    if (open) seen.record(sequence(n),opt.fixedPrefix());
                     const bool fixed = opt.first != Any && opt.first != Continue;
                     const bool direct = fixed && opt.first < Nair && opt.first != Dash && !n.s.p.air;
                     int count = chasing ? 6 : 10;

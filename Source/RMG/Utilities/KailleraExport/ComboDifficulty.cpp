@@ -361,7 +361,7 @@ void Motion::observe(const Position& before, const Position& after, int frame)
     if (p.action != 0x18 && p.action != 0x19) jump = -1;
 }
 
-Execution controls(const Line& line, Execution cost)
+Execution controls(const Line& line, Execution cost, int samples)
 {
     using E = Execution;
     int lastTurn = -10, lastFlick = -10;
@@ -373,6 +373,7 @@ Execution controls(const Line& line, Execution cost)
     int frame = 0;
     for (auto pair : line.inputs)
     {
+        if (frame >= samples) break;
         ++frame;
         const auto pad = pair.player;
         // The joystick has a radius of 80. A single direction press

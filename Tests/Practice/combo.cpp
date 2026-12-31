@@ -1,4 +1,5 @@
 #include "RMG/Utilities/KailleraExport/ComboDifficulty.hpp"
+#include "RMG/Utilities/KailleraExport/ComboRoutes.hpp"
 #include "RMG/Utilities/KailleraExport/KrecParser.hpp"
 #include "RMG-Core/Practice/ComboMeter.hpp"
 #include <cassert>
@@ -22,6 +23,19 @@ static void difficultyTests()
     assert(rate({A,0,A}).times(E::RapidTap) == 1);
     assert(rate({down,down|A,down}).level() == Difficulty::Easy);
     assert(rate({down,up|A}).level() == Difficulty::TAS);
+    {
+        // A prefix can prove a floor on execution demands only while
+        // its last turn has an immutable following sample. Steering
+        // home after a hit can still change the rest of the recording.
+        Line turns;
+        turns.inputs = {{left,0},{left,0},{right,0},{right,0},{left|A,0}};
+        assert(controls(turns,{},0).level() == Difficulty::Easy);
+        assert(controls(turns,{},3).level() == Difficulty::Hard);
+        assert(controls(turns,{},4).level() == Difficulty::Hard);
+        assert(controls(turns).level() == Difficulty::TAS);
+        turns.inputs[3].player = 0;
+        assert(controls(turns,{},3).level() == Difficulty::TAS);
+    }
     assert(rate({down,0,up|A}).level() == Difficulty::Hard);
     assert(rate({down,0,0,up|A}).level() == Difficulty::Medium);
     assert(rate({down,0,0,0,up|A}).level() == Difficulty::Easy);
@@ -450,6 +464,85 @@ static void landingTests()
     assert(landingAttack(10,Dair) && !landingAttack(7,Fair) && !landingAttack(7,Uair));
 }
 
+static void routeTests()
+{
+    using namespace KailleraExport::Combo;
+    using D = Difficulty;
+    Options options;
+    assert(options.fixedPrefix() == 1);
+    options.second = Fair;
+    assert(options.fixedPrefix() == 2);
+    options.first = Any;
+    assert(options.fixedPrefix() == 0);
+    RouteHistory visits;
+    const std::string start{FThrow,Uair};
+    const auto setup = start+char(FTilt);
+    visits.record(setup+char(Uair),1);
+    assert(visits.penalty({FThrow,Fair,FTilt},1) == 0);
+    assert(visits.penalty(start+char(Nair),1) < visits.penalty(setup,1));
+    assert(visits.penalty(setup,1,true) == 0);
+    assert(visits.penalty(setup+char(UpB),1) == visits.penalty(setup+char(Dair),1));
+    RouteHistory shortRoutes;
+    shortRoutes.record(start,1);
+    assert(shortRoutes.counts(start,1) == std::make_pair(1,1));
+    for (int i = 0; i < 10; ++i) visits.record(setup,1);
+    const int capped = visits.penalty(setup,1);
+    assert(visits.penalty(setup,1,true) > 0);
+    visits.record(setup,1);
+    assert(visits.penalty(setup,1) == capped);
+    auto result = [](std::initializer_list<Move> moves, Difficulty level, int distance = 0) {
+        Line line;
+        for (auto m : moves) line.hits.push_back({m,int(line.hits.size())*20,0,true});
+        line.ko = line.returned = !distance;
+        line.distance = distance;
+        Route route{line};
+        return RouteChoice(route,RouteRank(route),level,false);
+    };
+    auto dive = result({FThrow,Fair,Uair,UpB},D::Hard);
+    auto kick = result({FThrow,Fair,Uair,Bair},D::Hard,2000);
+    auto spike = result({FThrow,Fair,Uair,Dair},D::Hard);
+    auto grab = result({FThrow,Fair,FThrow,Uair,Dair},D::Hard);
+    auto other = result({FThrow,Nair,Uair,UpB},D::Hard);
+    // Another kill or easier execution still has value. A common
+    // Uair -> Up B finish shouldn't hide a completely different start.
+    assert(kick.redundant(dive) && !spike.redundant(dive));
+    assert(other.overlap(dive,1) == 0 && spike.overlap(dive,1) > grab.overlap(dive,1));
+    assert(variedOrder({dive,spike,grab,other,kick},1,5) == std::vector<size_t>({0,3,2,1}));
+    assert(variedOrder({dive,kick},1,1).size() == 2); // currently playing
+    kick.level = D::Medium;
+    assert(!kick.redundant(dive));
+    assert(!result({UTilt,Fair},D::Hard,60).redundant(result({UTilt,Uair},D::Easy)));
+    // A repeated link in the middle should count even when a different
+    // opener masks it. Two distinct approaches to Uair -> Up B are fine.
+    auto left = result({Jab,FTilt,Dair,Nair,Fair},D::Hard);
+    auto right = result({FThrow,Uair,Dair,Nair,UpB},D::Hard);
+    assert(left.overlap(right,0) > 0 && !left.sameSetup(right));
+    assert(dive.overlap(grab,2) == 0);
+    auto risky = dive;
+    risky.risky = risky.deferred = true;
+    assert(!result({FThrow,Fair,Uair,Bair},D::TAS,60).redundant(risky));
+    assert(variedOrder({risky,kick},1,2) == std::vector<size_t>({1,0}));
+    risky.deferred = false; // the only confirmed hit that takes a stock
+    assert(variedOrder({risky,kick},1,2) == std::vector<size_t>({0,1}));
+    auto likely = result({UTilt,Uair,Fair},D::Hard,1000);
+    likely.placement += Line::likelyKO - Line::offstage;
+    assert(variedOrder({dive,likely,kick},1,3) == std::vector<size_t>({0,1,2}));
+    // A recurring internal link matters even with a different start.
+    assert(dive.overlap(result({FThrow,Nair,Fair,Uair,FSmash},D::Hard),1) > 0);
+    assert(dive.overlap(grab,2) == 0); // fixed second move
+    Route tree;
+    for (auto option : techChoices)
+    {
+        Line line;
+        line.hits = {{FThrow,0,0,true},{Fair,20,8,true},{Fair,24,12,false},{Uair,50,23,true}};
+        line.chases.push_back({option,40});
+        tree.push_back(line);
+    }
+    const RouteChoice chase(tree,RouteRank(tree),D::Hard,false);
+    assert(chase.moves == std::vector<Move>({FThrow,Fair}));
+    assert(!chase.redundant(dive) && !dive.sameSetup(chase));
+}
+
 static void followUpTests()
 {
     using namespace KailleraExport::Combo;
@@ -492,6 +585,28 @@ static void followUpTests()
     s.d.y = 1300;
     assert(!reserved(find(Any,9),FThrow));
     assert(startup(7,UpB) == 13 && startup(7,NeutralB) == 42 && startup(7,DownB) == 12);
+    {
+        auto air = s;
+        air.p.character = 6;
+        air.p.air = true;
+        air.p.y = 300;
+        air.d.x = 3000;
+        auto count = [&](Move move, int window, Move goal = Any, Move finish = Any){
+            std::vector<practice::Fighter> path(window+1,air.d);
+            auto plans = propose(air,path,goal,finish,100,false,arena);
+            return std::count_if(plans.begin(),plans.end(),[&](const Plan& p){ return p.move == move; });
+        };
+        // The press itself is frame one. Don't spend an emulator load
+        // when even the faster airborne hitbox cannot come out in time.
+        assert(count(DownB,23) == 0 && count(DownB,24) == 3);
+        assert(count(NeutralB,17) == 0 && count(NeutralB,18) == 3);
+        assert(count(DownB,26) < count(DownB,26,DownB));
+        assert(count(DownB,26) < count(DownB,26,Any,DownB));
+        air.p.character = 10;
+        assert(count(DownB,1) > 0); // Rest
+        air.p.character = 29;
+        assert(count(DownB,2) > 0); // no startup bound for a custom fighter
+    }
     s.d.damage = 110;
     s.victim.gravity = 3;
     s.victim.fall = 65;
@@ -578,6 +693,7 @@ static void followUpTests()
 void comboTests()
 {
     difficultyTests();
+    routeTests();
     excerptTests();
     landingTests();
     followUpTests();

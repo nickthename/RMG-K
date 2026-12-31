@@ -103,6 +103,9 @@ struct Options
     int reaction = 18;
     int direction = -1; // -1 is neutral; otherwise a practice::Direction
     int after = 0, strength = 80, taps = 1; // 0 taps means every possible tap
+
+    // A move already in progress is just as fixed as a requested one.
+    size_t fixedPrefix() const { return first == Any ? 0 : second == Any ? 1 : 2; }
 };
 
 // Used by the search and by the sparring partner during a live attempt.
@@ -222,6 +225,8 @@ struct Line
     bool safeKO() const { return ko && (returned || won); }
     bool returnUnconfirmed() const { return (ko && !safeKO()) || attackerAtRisk; }
     static constexpr int onstage = 65536;
+    static constexpr int offstage = 200000;
+    static constexpr int likelyKO = 400000;
 
     // Keep the outcome tiers disjoint. A KO takes at most 900 frames,
     // and measured stage distances are bounded to 65535 game units.
@@ -236,7 +241,7 @@ struct Line
         if (distance > 0)
         {
             if (attackerAtRisk) return 130000 + distance;
-            return (recovery == Recovery::Failed ? 400000 : 200000) + distance;
+            return (recovery == Recovery::Failed ? likelyKO : offstage) + distance;
         }
         return onstage + distance;
     }

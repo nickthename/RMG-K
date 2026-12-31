@@ -42,7 +42,9 @@ struct Motion
 
 // Add demands from the attacker track to the observed movement and
 // any timing windows measured by the emulator.
-Execution controls(const Line& line, Execution cost = {});
+// A prefix check can look one sample ahead to distinguish a held turn
+// from a reversal. It never counts demands after the specified sample.
+Execution controls(const Line& line, Execution cost = {}, int samples = maxLength);
 
 // A direct KO or a KO against every tech is the exception to deferring
 // risky returns, and only if no safer KO is visible at this difficulty.
