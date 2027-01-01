@@ -1314,6 +1314,20 @@ struct Search
             const auto previousHits = n.line.hits.size();
             const bool canEscape = !locked(before) && (!opening || connected);
             if (canEscape && !before.stun) break;
+            // A follow-up jab can be buffered while the first punch is
+            // still in hitlag. Waiting for canStart() loses this window.
+            // Release A first, including when continuing a held replay
+            // input. Keep the original path for waiting, grabs and tilts.
+            if (connected && !canEscape && action(p.action) == Jab && n.last() == Jab &&
+                n.line.hits.back().newMove && n.line.hits.back().frame == n.time() &&
+                n.moves() < maxMoves && (n.moves() != 1 || matches(opt.second,Jab)) &&
+                (n.moves()+1 < maxMoves || matches(opt.finish,Jab)) && !outOfTime())
+            {
+                Checkpoint punch;
+                game.save(punch);
+                trial(n,{Jab,{0,A},0,false},next,answer,false);
+                game.load(punch.state);
+            }
             uint32_t pad = 0;
             if (p.action == 0xa8)
             {
@@ -1489,8 +1503,6 @@ struct Search
         if (room)
             count += std::count_if(plans.begin(),plans.end(),[](const Plan& p){ return p.kind != Plan::Ordinary; });
         if (chasing && int(plans.size()) > count) plans.resize(count);
-        if (practical)
-            for (auto& plan : plans) prepareStick(plan.pads);
         const int window = int(path.size())-1;
         if (int(plans.size()) > count+extra)
         {
@@ -1543,11 +1555,11 @@ struct Search
                 if (ground.s.p.air || !canStart(ground.s)) continue;
                 Checkpoint landed;
                 game.save(landed);
-                const int width = specific ? std::min(48,count) : std::min(32,count/2);
+                // Give the practical worker the odd slot for a walking
+                // approach after landing. The other pass favors aerials.
+                const int width = specific ? std::min(48,count) : std::min(32,(count+int(practical))/2);
                 auto attacks = propose(ground.s,{path.begin()+wait,path.end()},required,opt.finish,
                                              width,opening,stage,&projected,opt.limit,practical);
-                if (practical)
-                    for (auto& plan : attacks) prepareStick(plan.pads);
                 attempt(ground,landed,attacks,window-int(wait),next,answer);
                 break;
             }

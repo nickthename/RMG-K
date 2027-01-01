@@ -543,6 +543,166 @@ static void routeTests()
     assert(!chase.redundant(dive) && !dive.sameSetup(chase));
 }
 
+// Model the same approaches in both directions. These are approximate
+// opponent trajectories, with no controller recording or ROM dependency.
+static void approachTests()
+{
+    using namespace KailleraExport::Combo;
+    Arena stage;
+    stage.floors = {{-2800,2800,0,0}};
+    stage.left = -5000;
+    stage.right = stage.top = 5000;
+    for (int side : {-1,1})
+    {
+        Position s{};
+        s.p.character = 7;
+        s.p.facing = side;
+        s.body.squat = 4;
+        s.body.jumpX = .31f;
+        s.body.jumpMul = 1;
+        s.body.jumpBase = 24;
+        s.body.doubleX = .35f;
+        s.body.doubleY = .9f;
+        s.body.drift = 31;
+        s.body.accel = .04f;
+        s.body.friction = .2f;
+        s.body.gravity = 3.4f;
+        s.body.fall = 66;
+        s.body.fast = 100;
+        s.body.dashSpeed = 80;
+        s.body.runSpeed = 75;
+        s.body.brake = 6;
+        s.victim.gravity = 2.8f;
+        s.victim.fall = 58;
+        s.d.air = true;
+        s.d.facing = -side;
+        s.d.action = 0x36;
+        auto trajectory = [&](int length, float x, float vx, float ax, float y, float vy, float ay) {
+            s.d.stun = length+1;
+            s.d.x = x*side;
+            s.d.y = y;
+            std::vector<practice::Fighter> path;
+            for (int i = 0; i <= length; ++i)
+            {
+                auto f = s.d;
+                f.x += side*i*(vx-ax*i);
+                f.y += i*(vy-ay*i);
+                f.stun -= i;
+                path.push_back(f);
+            }
+            return path;
+        };
+
+        // The target rises above a standing or drifting Falcon Dive.
+        // The jump must happen before the grab, while one is available.
+        s.p.x = 1575*side;
+        s.p.y = 1460;
+        s.p.vy = -10;
+        s.p.air = true;
+        s.body.vx = 25*side;
+        s.d.character = 6;
+        s.d.damage = 113;
+        auto high = trajectory(56,1980,20,.15f,3240,52,.84f);
+        auto rising = [&](Move required, bool practical) {
+            auto plans = propose(s,high,required,Any,12,false,stage,nullptr,3,practical);
+            return std::any_of(plans.begin(),plans.end(),[](const Plan& p) {
+                return p.move == UpB && p.pads.size() > 1 && (p.pads.front() & C) &&
+                       p.pads.back() == (B | stick(0,80));
+            });
+        };
+        s.body.jumps = 1;
+        assert(rising(Any,true) && !rising(Any,false));
+        assert(rising(UpB,true) && rising(UpB,false) && !rising(Uair,true));
+        s.body.jumps = 0;
+        assert(!rising(Any,true) && !rising(UpB,false));
+
+        // A low-percent throw can reach both swings of forward air by
+        // aiming the first one later than the strongest single contact.
+        s.p.air = false;
+        s.p.y = s.p.vy = s.body.vx = 0;
+        s.body.jumps = 2;
+        s.d.character = 9;
+        s.d.damage = 12;
+        auto falling = trajectory(35,2740,25,.29f,1330,16,.8f);
+        for (int cap : {1,3})
+        {
+            auto plans = propose(s,falling,Any,Any,12,false,stage,nullptr,cap,true);
+            bool later = std::any_of(plans.begin(),plans.end(),[&](const Plan& p) {
+                return p.kind == Plan::Link && p.move == Fair && p.drift == 80*side &&
+                       p.pads.size() > 16 && p.pads.back() == (A | stick(72*side,0));
+            });
+            assert(later == (cap != 1));
+        }
+
+        // A slow walk stops short. A dash prevents the forward tilt.
+        s.p.character = 6;
+        s.p.x = 0;
+        s.body.dashSpeed = 40;
+        s.body.runSpeed = 50;
+        s.body.brake = 1.5f;
+        s.body.traction = 1.6f;
+        s.body.walk = .38f;
+        s.d.character = 8;
+        s.d.damage = 42;
+        auto away = trajectory(19,870,14,.27f,610,-9,.77f);
+        auto plans = propose(s,away,FTilt,Any,15,false,stage);
+        assert(std::any_of(plans.begin(),plans.end(),[&](const Plan& p) {
+            return p.move == FTilt && p.pads.size() >= 9 &&
+                   p.pads.front() == stick(44*side,0) && p.pads[2] == stick(80*side,0) &&
+                   (p.pads.back() & A);
+        }));
+
+        // At the start of a dash, forward+A still gives forward
+        // smash. After a turnaround the dash starts one tick later.
+        for (bool turn : {false,true})
+        {
+            s.p.facing = turn ? -side : side;
+            auto dash = propose(s,away,Dash,Any,30,false,stage,nullptr,3,true);
+            assert(!dash.empty());
+            for (const auto& p : dash)
+            {
+                assert(p.move == Dash);
+                assert(p.pads.size() >= (turn ? 7u : 6u));
+                assert(p.pads.front() == stick(80*side,0));
+            }
+        }
+        s.p.facing = side;
+
+        // Compare actual controller commands after practical releases.
+        auto descent = trajectory(43,630,7,.1f,1340,-4,.8f);
+        plans = propose(s,descent,Any,Any,64,false,stage,nullptr,3,true);
+        for (size_t i = 0; i < plans.size(); ++i)
+            for (size_t j = 0; j < i; ++j)
+            {
+                const auto& a = plans[i];
+                const auto& b = plans[j];
+                assert(a.move != b.move || a.drift != b.drift || a.fast != b.fast || a.pads != b.pads);
+            }
+
+        // Fox can reach a low target in a dash, but pressing up+A on
+        // the same tick would give dash attack. Include the jump cancel.
+        s.p.character = 1;
+        s.body.dashSpeed = 81;
+        s.body.runSpeed = 60;
+        s.body.brake = 10;
+        s.d.character = 6;
+        s.d.damage = 100;
+        s.d.action = 0x27;
+        auto low = trajectory(15,965,11,.35f,290,-10,2);
+        for (auto& f : low)
+        {
+            f.y = std::max(0.f,f.y);
+            f.air = f.y > 0;
+        }
+        auto chase = propose(s,low,Any,Any,16,false,stage,nullptr,3,true);
+        assert(std::any_of(chase.begin(),chase.end(),[&](const Plan& p) {
+            return p.move == USmash && p.pads.size() >= 3 &&
+                   p.pads.front() == stick(80*side,0) && int8_t(p.pads[p.pads.size()-2]) > 60 &&
+                   p.pads.back() == (A | stick(0,80));
+        }));
+    }
+}
+
 static void followUpTests()
 {
     using namespace KailleraExport::Combo;
@@ -593,18 +753,23 @@ static void followUpTests()
         air.d.x = 3000;
         auto count = [&](Move move, int window, Move goal = Any, Move finish = Any){
             std::vector<practice::Fighter> path(window+1,air.d);
-            auto plans = propose(air,path,goal,finish,100,false,arena);
+            auto plans = propose(air,path,goal,finish,1000,false,arena);
             return std::count_if(plans.begin(),plans.end(),[&](const Plan& p){ return p.move == move; });
         };
-        // The press itself is frame one. Don't spend an emulator load
-        // when even the faster airborne hitbox cannot come out in time.
-        assert(count(DownB,23) == 0 && count(DownB,24) == 3);
-        assert(count(NeutralB,17) == 0 && count(NeutralB,18) == 3);
-        assert(count(DownB,26) < count(DownB,26,DownB));
-        assert(count(DownB,26) < count(DownB,26,Any,DownB));
+        // Across the stage a speculative air special would miss.
+        // Keep steering and retiming when the player requests it.
+        assert(count(DownB,26) == 0 && count(NeutralB,24) == 0);
+        assert(count(DownB,26,DownB) > 1 && count(DownB,26,Any,DownB) > 1);
+        // The press itself is frame one. Even up close, the fastest
+        // airborne hitbox still has to come out before escape.
+        air.d.x = 250;
+        air.d.y = air.p.y;
+        assert(count(DownB,23) == 0 && count(DownB,24) == 1);
+        assert(count(NeutralB,17) == 0 && count(NeutralB,18) == 1);
         air.p.character = 10;
         assert(count(DownB,1) > 0); // Rest
         air.p.character = 29;
+        air.d.x = 3000;
         assert(count(DownB,2) > 0); // no startup bound for a custom fighter
     }
     s.d.damage = 110;
@@ -697,6 +862,7 @@ void comboTests()
     excerptTests();
     landingTests();
     followUpTests();
+    approachTests();
     using namespace KailleraExport::Combo;
     using practice::Direction;
     using practice::Tech;

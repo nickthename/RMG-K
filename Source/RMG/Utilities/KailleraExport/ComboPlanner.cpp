@@ -1,4 +1,5 @@
 #include "ComboPlanner.hpp"
+#include "ComboDifficulty.hpp"
 
 #include <cmath>
 #include <iterator>
@@ -202,6 +203,7 @@ struct Arc
     int launch = 0, drift = 0;
     int jump = 0, after = 0; // optional double jump (one-based), new stick
     bool fast = false;
+    bool fullWalk = false; // accelerate after two frames below the dash threshold
 };
 
 struct Trial
@@ -252,9 +254,9 @@ struct Physics
         return drag(std::clamp(vx+x*accel,-speed,speed),friction);
     }
 
-    void ground(Point& p, int t, int x) const
+    void ground(Point& p, int t, int x, bool walking = false) const
     {
-        if (std::abs(x) > 55)
+        if (!walking && std::abs(x) > 55)
         {
             if (t >= runAt) p.vx = direction(x)*run;
             else if (t == 1) p.vx = direction(x)*dash;
@@ -355,25 +357,25 @@ struct Planner
     const Physics physics;
     const Move required, finish;
     const int last, dir, limit;
-    const bool opening, chase;
+    const bool opening, chase, practical;
     std::array<Goal,horizon+1> goals{};
     struct Effect { float stun; Launch travel; };
     std::array<Effect,std::size(windows)> effects{};
     std::vector<Trial> pool;
     std::array<std::optional<Trial>,2> catches;
     std::array<std::optional<Trial>,2> landEarly;
-    std::optional<Trial> followHit;
+    std::optional<Trial> followHit, firstHit;
     std::optional<Trial> lateGround;
     std::array<std::optional<Trial>,2> rise;
     float left = 32767, right = -32768;
     int projected = 0;
 
     Planner(const Position& start, const std::vector<practice::Fighter>& path,
-            Move move, Move end, bool first, const Arena& stage, int cap)
+            Move move, Move end, bool first, const Arena& stage, int cap, bool preferSimple)
         : s(start), arena(stage), floors(stage.floors), physics(s), required(move), finish(end),
           last(std::min(int(path.size())-1,horizon)),
           dir(direction(path[last].x-s.p.x)), limit(cap), opening(first),
-          chase(tech(s.d.action) || miss(s.d.action))
+          chase(tech(s.d.action) || miss(s.d.action)), practical(preferSimple)
     {
         for (const auto& f : floors)
         {
@@ -467,37 +469,71 @@ struct Planner
     void grounded();
     void flight(const Arc&);
     void aerials();
-    std::optional<Trial> lateSpike(bool practical);
+    std::optional<Trial> lateSpike();
     std::optional<Trial> falconDive();
+    float specialGap(Move move, const Point& p, int contact) const;
+    int specialDelay(Move move) const;
     Plan make(const Trial&) const;
-    std::vector<Plan> select(int count, bool practical);
+    std::vector<Plan> select(int count);
 };
 
 void Planner::grounded()
 {
     if (s.p.air || aerial(required)) return;
     const bool running = s.p.action == 0x0f || s.p.action == 0x10;
-    auto attempt = [&](int t, int run, int input, const Point& at)
+    // Split the two workers' approaches. Keep the unrestricted search
+    // free to try slides and short stops. For practice or a requested
+    // move, prefer a walk that keeps the normal attack available.
+    const bool walking = (practical || required != Any) && !running && !opening &&
+                         !chase && s.p.character < 12 && s.body.walk > 0;
+    auto attempt = [&](int t, int run, int input, const Point& at, bool walk = false)
     {
         const int face = input ? direction(input) : s.p.facing;
-        const bool dash = std::abs(input) > 55 && t == run;
+        const bool fromDash = !walk && std::abs(input) > 55;
+        const bool dash = fromDash && t == run;
         for (int id = Jab; id <= DownB; ++id)
         {
             auto m = Move(id);
             if (!matches(required,m) || aerial(m)) continue;
-            if (dash && m != Dash && !isThrow(m) && m != USmash && m < UpB) continue;
+            if (walk && m > DSmash) continue;
+            if (t > run && !fromDash && m != FSmash) continue;
             if (m == Dash && !running && !dash) continue;
+            if (walking && run && m <= DSmash)
+            {
+                const bool turn = face != s.p.facing;
+                if (dash)
+                {
+                    // The first few ticks allow forward smash. After
+                    // a turn, dashing starts on the next tick.
+                    if (m == Dash && t < (turn ? 6 : 5)) continue;
+                    if (m == USmash && (t < 2 || (turn && t < 5))) continue;
+                    if (m != Dash && m != USmash && !(m == FSmash && t <= 4)) continue;
+                }
+                else
+                {
+                    // Two neutral inputs during a dash can still
+                    // produce dash attack. A turn also takes time.
+                    if (fromDash || (turn && t < 5)) continue;
+                    // A held walk turns forward smash into forward
+                    // tilt. Release the stick before smashing again.
+                    if (t == run && run > 1 && m == FSmash) continue;
+                }
+            }
+            else if (dash && m != Dash && !isThrow(m) && m != USmash && m < UpB) continue;
             if (id >= UpB && t && required == Any && t%4) continue;
             int look = m == FSmash && dir != face && !input ? dir : face;
             const int start = startup(s.p.character,m);
             if (t+start > last && required == Any && s.p.character < 12) continue;
             if (!input && t > 5 && !chase && t%4 && t+start != last) continue;
             ++projected;
-            const Arc arc{Ground,run,input};
+            Arc arc{Ground,run,input};
+            arc.fullWalk = walk;
             const int family = !run ? 0 : dash ? 1 : t == run ? 2 : 3;
             if (id >= UpB)
             {
                 int i = std::min(t+start,last);
+                if (required == Any && m != finish && !opening && !chase && s.p.character < 12 &&
+                    specialGap(m,at,i) > 1) continue;
                 const float x = at.x+face*(m == NeutralB ? 460 : 125);
                 const float y = at.y+(m == UpB ? 460 : 200);
                 float cost = (std::abs(x-goals[i].x)+std::abs(y-goals[i].y))/300 + .55f+t*.014f;
@@ -566,23 +602,30 @@ void Planner::grounded()
                 pool.push_back({m,arc,t+1,look,0,contact,best,family,launch});
         }
     };
-    for (int input : {0,44*dir,80*dir})
+    auto approach = [&](int input, bool walk)
     {
         Point p{s.p.x,s.p.y,s.body.vx,0};
-        for (int t = 0; t < std::min(54,last); ++t)
+        const bool dash = !walk && std::abs(input) > 55;
+        const bool turn = walking && input && direction(input) != s.p.facing;
+        // Turning allows an attack before walking speed kicks in.
+        // These are motion estimates. The game resolves each input.
+        const int delay = turn ? (dash ? 5 : 11) : 0;
+        for (int t = input ? 1 : 0; t < std::min(54,last); ++t)
         {
-            if (t) physics.ground(p,t,input);
-            if (!t && input) continue;
-            attempt(t,t,input,p);
-            if (t > 0 && t+2 < last && std::abs(input) == 80)
-            {
-                Point stop = p;
-                physics.ground(stop,1,0);
-                physics.ground(stop,2,0);
-                attempt(t+2,t,input,stop);
-            }
+            if (t > delay) physics.ground(p,t-delay,walk && t <= 2 ? dir*44 : input,walk);
+            if (walk && t < 5) continue;
+            attempt(t,t,input,p,walk);
+            if (!input || t+2 >= last) continue;
+            if (!dash && (!walking || (required != Any && required != FSmash))) continue;
+            Point stop = p;
+            physics.ground(stop,1,0);
+            physics.ground(stop,2,0);
+            attempt(t+2,t,input,stop,walk);
         }
-    }
+    };
+    // After two ticks of walking we can accelerate without dashing.
+    if (walking && required <= DSmash) approach(80*dir,true);
+    for (int input : {0,44*dir,80*dir}) approach(input,false);
 }
 
 void Planner::flight(const Arc& a)
@@ -674,35 +717,39 @@ void Planner::flight(const Arc& a)
                     const float dist = dx*dx+dy*dy;
                     if (dist > 2.25f) continue;
                     const int lag = std::min(attack.duration-j,land-t+(a.fast ? 7 : 3));
-                    // Landing between distinct hits of an aerial can
-                    // turn the weak first hit into a grounded link.
-                    // A later, stronger hit tends to dominate both
-                    // the ordinary score and the deduplication key.
-                    if (!opening && !chase && !k && !a.jump && !a.fast && j == first &&
-                        attack.count > 1 && windows[attack.offset+1].first > b.last+1 &&
-                        land > t && land-at+1 < windows[attack.offset+1].first &&
-                        effects[attack.offset].stun >= lag+startup(s.p.character,FThrow))
-                    {
-                        auto& bestLink = landEarly[post != 0];
-                        const float cost = dist + .28f*lag;
-                        if (!bestLink || cost < bestLink->cost)
-                            bestLink = Trial{m,a,at,face,post,t,cost,family};
-                    }
                     float cost = dist + value(m,b,t,lag,p.x) + penalty;
-                    // The target forecast ends on the first hit. For a
-                    // delayed second swing, also follow the new launch
-                    // instead of continuing the approach through them.
-                    // Check both contacts in the emulator.
-                    if (!k && !opening && !chase && !a.jump && !a.run && limit != 1 &&
-                        d.air && attack.count > 1 && post)
+                    if (!k && !opening && !chase && !a.jump && attack.count > 1 &&
+                        windows[attack.offset+1].first > b.last+1)
                     {
                         const auto& next = windows[attack.offset+1];
-                        const int toward = direction(d.x-p.x-dv*j);
-                        if (next.first > b.last+1 && next.damage > b.damage &&
-                            land >= at+next.first-1 && post*toward < 0 &&
-                            effects[attack.offset].stun > next.first-j &&
-                            (!followHit || cost < followHit->cost))
-                            followHit = Trial{m,a,at,face,80*toward,t,cost,family};
+                        const auto stun = effects[attack.offset].stun;
+                        // Landing between swings can turn the weak hit
+                        // into a grounded link, even with multihits off.
+                        if (!a.fast && j == first && land > t && land-at+1 < next.first &&
+                            stun >= lag+startup(s.p.character,FThrow))
+                        {
+                            auto& bestLink = landEarly[post != 0];
+                            const float score = dist + .28f*lag;
+                            if (!bestLink || score < bestLink->cost)
+                                bestLink = Trial{m,a,at,face,post,t,score,family};
+                        }
+                        if (limit != 1 && d.air && land-at+1 >= next.first && stun > next.first-j)
+                        {
+                            // Aiming the strongest swing at the undisturbed
+                            // target can put every press too early. Also
+                            // intersect the first hit and keep drifting.
+                            const float error = dist+.005f*at;
+                            if ((practical || required != Any) && j == first && !a.fast && post == dir*80 &&
+                                (!firstHit || error < firstHit->cost))
+                                firstHit = Trial{m,a,at,face,post,t,error,family,pressure(b,t,p.x)};
+
+                            // A crossover can require following the new
+                            // launch in the opposite direction instead.
+                            const int toward = direction(d.x-p.x-dv*j);
+                            if (!a.run && next.damage > b.damage && post*toward < 0 &&
+                                (!followHit || cost < followHit->cost))
+                                followHit = Trial{m,a,at,face,80*toward,t,cost,family};
+                        }
                     }
                     // Keep a simple rising launcher under a high target.
                     // Stopping horizontal drift at takeoff can leave
@@ -798,7 +845,7 @@ void Planner::aerials()
 // as possible can send them into the floor or leave an easy recovery.
 // Try jumping straight up and starting outward drift after the attack.
 // Aim for the near side of the last reachable offstage position.
-std::optional<Trial> Planner::lateSpike(bool practical)
+std::optional<Trial> Planner::lateSpike()
 {
     if (opening || chase || s.p.air || !matches(required,Dair) || goals[0].off ||
         !goals[last].off || s.d.y <= s.p.y) return {};
@@ -855,10 +902,38 @@ std::optional<Trial> Planner::falconDive()
     if (s.p.character != 7 || !matches(required,UpB) || last < dive.first) return {};
     const auto v = effectOf(dive).travel;
     std::optional<Trial> best;
+    auto aim = [&](const Point& at, const Arc& arc, int delay, int steer, bool air, float delayCost)
+    {
+        const int face = steer ? direction(steer) : s.p.facing;
+        ++projected;
+        // The move resets momentum. Stick drift accumulates on
+        // top of the animation, with a turn on the first grab tick.
+        float x = at.x, vx = 0;
+        for (int age = 1; age <= std::min(dive.last,last-delay); ++age)
+        {
+            const float cap = .8f*physics.speed;
+            if (age > 1) vx = drag(std::clamp(vx+1.1f*physics.accel*steer,-cap,cap),physics.friction);
+            x += vx;
+            if (age < dive.first) continue;
+            const auto& box = diveReach[age-dive.first];
+            const auto& d = goals[delay+age];
+            const float dx = (d.x-x)*face-box[air ? 0 : 2];
+            const float dy = d.y-at.y-box[air ? 1 : 3];
+            float miss = dx*dx/(265*265) + dy*dy/(245*245);
+            if (age == dive.first && !d.air)
+                miss = std::min(miss,((dx-231)*(dx-231)+dy*dy)/(305*305));
+            if (miss > 1.8f) continue;
+            const float end = d.x+face*v.dx;
+            const bool lethal = end < arena.left || end > arena.right || d.y+v.peak > arena.top;
+            const float out = left >= right ? 0 : std::max({0.f,end-right,left-end});
+            const float cost = miss+delayCost*delay+.005f*age-(lethal ? 2 : std::min(1.f,out/6000));
+            if (!best || cost < best->cost)
+                best = Trial{UpB,arc,delay+1,face,steer,delay+age,cost,0,lethal ? 20000.f : out};
+        }
+    };
     const bool air = s.p.air;
     for (int steer : {dir*80,0,-dir*80})
     {
-        const int face = steer ? direction(steer) : s.p.facing;
         const Arc arc{air ? Air : Ground,0,0,0,steer};
         Point at{s.p.x,s.p.y,s.body.vx,s.p.vy};
         for (int delay = 0; delay <= std::min(18,last-dive.first); ++delay)
@@ -871,34 +946,88 @@ std::optional<Trial> Planner::falconDive()
                 if (air && crosses(at.x,before,at.y)) break;
             }
             if (delay > 3 && delay%3) continue;
-            ++projected;
-            // The move resets momentum. Stick drift accumulates on
-            // top of the animation, with a turn on the first grab tick.
-            float x = at.x, vx = 0;
-            for (int age = 1; age <= std::min(dive.last,last-delay); ++age)
-            {
-                const float cap = .8f*physics.speed;
-                if (age > 1) vx = drag(std::clamp(vx+1.1f*physics.accel*steer,-cap,cap),physics.friction);
-                x += vx;
-                if (age < dive.first) continue;
-                const auto& box = diveReach[age-dive.first];
-                const auto& d = goals[delay+age];
-                const float dx = (d.x-x)*face-box[air ? 0 : 2];
-                const float dy = d.y-at.y-box[air ? 1 : 3];
-                float miss = dx*dx/(265*265) + dy*dy/(245*245);
-                if (age == dive.first && !d.air)
-                    miss = std::min(miss,((dx-231)*(dx-231)+dy*dy)/(305*305));
-                if (miss > 1.8f) continue;
-                const float end = d.x+face*v.dx;
-                const bool lethal = end < arena.left || end > arena.right || d.y+v.peak > arena.top;
-                const float out = left >= right ? 0 : std::max({0.f,end-right,left-end});
-                const float cost = miss+.045f*delay+.005f*age-(lethal ? 2 : std::min(1.f,out/6000));
-                if (!best || cost < best->cost)
-                    best = Trial{UpB,arc,delay+1,face,steer,delay+age,cost,0,lethal ? 20000.f : out};
-            }
+            aim(at,arc,delay,steer,air,.045f);
         }
     }
+
+    // A launcher can send the opponent above the reach of an immediate
+    // grab. Gain height first. Steering into the jump and steering the
+    // grab are independent, especially when the target crosses overhead.
+    // Let the unrestricted worker keep extending juggles. A jump into
+    // the grab can end them early and crowd out alternative finishers.
+    if (!practical && required != UpB && finish != UpB) return best;
+    if (opening || chase || !s.d.air || !s.body.jumps ||
+        (best && (best->pressure > 0 || required == UpB || finish == UpB))) return best;
+    const int lift = air ? 0 : physics.knee+1;
+    auto riseToGrab = [&](int jump) {
+        if (std::max(lift,jump)+dive.first > last) return;
+        for (int x : {0,dir*80,-dir*80})
+        {
+            Arc arc{air ? Air : Full,0,0,x,x,jump,x};
+            Point at{s.p.x,s.p.y,s.body.vx,s.p.vy};
+            for (int t = 1; t+dive.first <= last; ++t)
+            {
+                if (t < lift)
+                {
+                    physics.ground(at,t,0);
+                    continue;
+                }
+                const float before = at.y;
+                physics.air(at,arc,lift,t,s.p.facing);
+                if (crosses(at.x,before,at.y)) break;
+                if (t < jump) continue;
+                if (at.vy < 0) break;
+                for (int steer : {dir*80,0,-dir*80}) aim(at,arc,t,steer,true,.012f);
+            }
+        }
+    };
+    riseToGrab(air ? 1 : 0);
+    if (!air && s.body.jumps >= 2)
+    {
+        riseToGrab(lift+3);
+        riseToGrab(lift+9);
+    }
     return best;
+}
+
+float Planner::specialGap(Move move, const Point& p, int contact) const
+{
+    const bool ranged = move == NeutralB || (move == UpB && s.p.character == 6) ||
+                        (move == DownB && s.p.character == 9);
+    const auto& d = goals[contact];
+    // Leave room for hurtbox size, momentum and projectiles, and
+    // for vertical travel during an up or down special.
+    const float dx = (d.x-p.x)/(ranged ? 2400 : 1100);
+    const float height = d.y-p.y-200;
+    const bool vertical = (move == UpB && height > 0) ||
+                          (move == DownB && (height < 0 || s.p.character == 9));
+    const float dy = height/(vertical ? 2200 : 900);
+    return dx*dx+dy*dy;
+}
+
+// Specials without a measured trajectory used to fill every spare
+// trial with the same few presses, even against a distant opponent.
+// For a free search, coast until the target is closest to the move's
+// approximate reach. The emulator still decides whether it connects.
+int Planner::specialDelay(Move move) const
+{
+    const int first = std::max(1,specialStart(s.p.character,move));
+    Point p{s.p.x,s.p.y,s.body.vx,s.p.vy};
+    float best = 1;
+    int delay = -1;
+    for (int t = 0; t+first <= last && t <= 32; ++t)
+    {
+        if (t)
+        {
+            if (s.p.character == 7 && move == UpB) break; // already aimed by falconDive
+            const float before = p.y;
+            physics.air(p,{Air},0,t,s.p.facing);
+            if (crosses(p.x,before,p.y)) break;
+        }
+        const float cost = specialGap(move,p,t+first)+.012f*t;
+        if (cost < best) { delay = t; best = cost; }
+    }
+    return delay;
 }
 
 Plan Planner::make(const Trial& t) const
@@ -909,7 +1038,7 @@ Plan Planner::make(const Trial& t) const
     for (int f = 1; f < t.at; ++f)
     {
         auto& pad = plan.pads[f-1];
-        if (f <= a.run) pad = stick(a.approach,0);
+        if (f <= a.run) pad = stick(a.fullWalk && f <= 2 ? 44*t.face : a.approach,0);
         else if (a.hop == Ground) continue;
         else if (a.hop == Drop && f == 1) pad = stick(0,-80);
         else if (a.hop != Air && a.hop != Drop && f <= lift)
@@ -926,7 +1055,16 @@ Plan Planner::make(const Trial& t) const
         else if (a.jump && f >= a.jump) pad = stick(a.after,0) | (f == a.jump ? C : 0);
         else pad = stick(a.drift,0);
     }
+    // Up+A directly out of a dash can become a dash attack. Roll
+    // the stick up one tick earlier, then cancel the jump squat with
+    // up smash. A walk or a deliberate stop needs no such input.
+    if (t.move == USmash && (practical || required == USmash) && a.hop == Ground &&
+        !a.fullWalk && a.run >= 2 && a.run+1 == t.at && std::abs(a.approach) > 55 &&
+        (t.face == s.p.facing || a.run > 5))
+        plan.pads[a.run-1] = stick(t.face*38,75);
     plan.pads.back() = press(t.move,t.face);
+    if (a.fullWalk && t.move == FTilt)
+        plan.pads.back() = A | stick(80*t.face,goals[t.contact].y > s.p.y+300 ? 30 : 0);
     if (a.hop != Air && a.hop != Ground && a.hop != Drop && t.at == lift)
     {
         plan.pads.back() = (plan.pads.back() & ~0xff00u) | stick(a.launch,0);
@@ -935,11 +1073,14 @@ Plan Planner::make(const Trial& t) const
     return plan;
 }
 
-std::vector<Plan> Planner::select(int count, bool practical)
+std::vector<Plan> Planner::select(int count)
 {
     std::vector<Plan> out;
     auto append = [&](Plan plan) {
         if (int(out.size()) == count) return;
+        // Two different approaches can become identical once the
+        // stick is released before the attack. Compare what will play.
+        if (practical) prepareStick(plan.pads);
         for (const auto& other : out)
             if (other.move == plan.move && plan.drift == other.drift &&
                 plan.fast == other.fast && plan.pads == other.pads) return;
@@ -1120,7 +1261,7 @@ std::vector<Plan> Planner::select(int count, bool practical)
     }
     if (required != Any) for (auto& plan : falling) append(std::move(plan));
     const auto ordinary = out.size();
-    if (auto spike = lateSpike(practical)) append(make(*spike));
+    if (auto spike = lateSpike()) append(make(*spike));
     if (auto special = falconDive(); special &&
         (special->pressure > 0 || required == UpB || finish == UpB)) append(make(*special));
     if (lateGround) append(make(*lateGround));
@@ -1129,6 +1270,7 @@ std::vector<Plan> Planner::select(int count, bool practical)
     for (const auto& t : catches) if (t) append(make(*t));
     for (const auto& t : landEarly) if (t) append(make(*t));
     if (followHit) append(make(*followHit));
+    if (firstHit) append(make(*firstHit));
     for (auto i = ordinary; i < out.size(); ++i)
         out[i].kind = i < links ? Plan::Variation : Plan::Link;
 
@@ -1175,15 +1317,27 @@ std::vector<Plan> Planner::select(int count, bool practical)
     }
     std::array<int,Other+1> moves{};
     int groups[Other+1][11]{};
+    int nearby[DSmash+1][horizon+2]{};
     std::set<std::tuple<int,int,int,int,int,int,int>> seen;
     std::vector<Trial> diverse;
     for (auto t : pool)
     {
         const int m = t.move;
         if (moves[m] >= std::max(20,count*2)) continue;
+        if (m >= UpB && required == Any && m != finish && !opening && !chase &&
+            s.p.character < 12 && moves[m] >= 3) continue;
         const auto& a = t.arc;
         if (!seen.emplace(m,t.family,t.contact/4,t.face,t.post,a.launch,a.run/5).second) continue;
         t.cost += .38f*moves[m]++ + .48f*groups[m][t.family]++;
+        if (practical && !chase && !opening && m <= DSmash)
+        {
+            // A dash and a dash release can reach almost exactly the
+            // same spot on the same frame. Give a different timing a
+            // chance before the trial budget fills up with both.
+            t.cost += .95f*nearby[m][t.at];
+            for (int f = std::max(1,t.at-2); f <= std::min(last,t.at+2); ++f)
+                ++nearby[m][f];
+        }
         diverse.push_back(t);
     }
     std::stable_sort(diverse.begin(),diverse.end(),[](const auto& a,const auto& b){ return a.cost < b.cost; });
@@ -1233,13 +1387,19 @@ std::vector<Plan> Planner::select(int count, bool practical)
             {
                 if (!matches(required,move)) continue;
                 const bool fallback = required == Any && finish != move;
+                if (fallback && !opening && !chase && s.p.character < 12)
+                {
+                    if (delay || int(out.size()) == count) continue;
+                    const int wait = specialDelay(move);
+                    if (wait >= 0) append(make({move,{Air},wait+1,s.p.facing,dir*80,0,0,0}));
+                    continue;
+                }
                 if (fallback && (delay+specialStart(s.p.character,move) > last ||
                     (s.p.character == 7 && move == UpB && delay))) continue;
                 for (int x : {dir*80,0,-dir*80})
                 {
-                    // The precise moving grab test above and requested
-                    // moves keep their steering options. For blind guesses
-                    // try all three directions now, then vary the delay.
+                    // Openers, chases and unmodelled fighters still get
+                    // all three directions at the first opportunity.
                     if (fallback && delay && x) continue;
                     append(make({move,{s.p.air ? Air : Ground,0,0,0,x},delay+1,
                                  s.p.facing,x,0,0,0}));
@@ -1282,10 +1442,10 @@ std::vector<Plan> propose(const Position& s, const std::vector<practice::Fighter
                           const Arena& arena, int* projected, int limit, bool practical)
 {
     if (target.size() < 2 || count < 1) return {};
-    Planner planner(s,target,required,finish,opening,arena,limit);
+    Planner planner(s,target,required,finish,opening,arena,limit,practical);
     planner.grounded();
     planner.aerials();
-    auto plans = planner.select(count,practical);
+    auto plans = planner.select(count);
     if (projected) *projected += planner.projected;
     return plans;
 }

@@ -18,7 +18,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "Examples"
-DASH, F_TILT, UP_TILT, UP_SMASH, NAIR, FAIR, BAIR, UAIR, DAIR, F_THROW = 2, 3, 4, 7, 9, 10, 11, 12, 13, 14
+JAB, DASH, F_TILT, UP_TILT, UP_SMASH, NAIR, FAIR, BAIR, UAIR, DAIR, F_THROW = 1, 2, 3, 4, 7, 9, 10, 11, 12, 13, 14
 B_THROW, UP_B = 15, 16
 LEFT, RIGHT, IN_PLACE, MISSED = 2, 3, 4, 5
 EASY, MEDIUM, HARD, TAS = range(4)
@@ -570,7 +570,22 @@ def check_yoshi_ditto(check, replay):
     print("Yoshi ditto, side platform, five-hit KO and safe return through Medium passed")
 
 
+def check_buffered_jabs(check, archive):
+    # Game 1, frame 3070. Yoshi can buffer the second jab in the
+    # first punch's hitlag. They are separate attacks even with
+    # multihits disabled. Replay the handoff from both sides of impact.
+    for handoff in (5530, 5531):
+        punches = check.search(archive, handoff, second=JAB, limit=1)
+        direct = [r[0] for r in punches if len(r) == 1]
+        assert direct and all([h[0] for h in b["hits"] if h[3]][:2] == [JAB, JAB] for b in direct)
+        assert any(b["hits"][:2] == [[JAB, 5531-handoff, 3 if handoff < 5531 else 0, True],
+                                     [JAB, 5543-handoff, 8 if handoff < 5531 else 5, True]]
+                   and b["difficulty"] == EASY for b in direct)
+
+
 def check_platform_chase(check, archive):
+    check_buffered_jabs(check, archive)
+
     # Game 1, Yoshi's up tilt on Falcon at the left side platform. The
     # moment on the next frame starts in hitlag. Check both handoffs.
     before, impact = 4759, 4760
