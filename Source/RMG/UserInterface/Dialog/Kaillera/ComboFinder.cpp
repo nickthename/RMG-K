@@ -18,7 +18,7 @@
 #include <QSpinBox>
 #include <QStyledItemDelegate>
 #include <QToolTip>
-#include <set>
+#include <map>
 
 namespace
 {
@@ -204,13 +204,13 @@ struct Item final : QListWidgetItem
     Difficulty difficulty = Difficulty::Easy;
     KailleraExport::Combo::RouteRank rank;
     bool opener, practical, deferred = false;
+    size_t hardest = 0;
     int time, knockouts = 0, order = -1;
     QString key, stats, damage;
     QStringList title;
     Item(Route lines,std::vector<Execution> ratings,bool single,bool practice)
         : route(std::move(lines)), execution(std::move(ratings)), rank(route), opener(single), practical(practice)
     {
-        size_t hardest = 0;
         for (size_t i = 0; i < execution.size(); ++i)
             if (execution[i].level() > execution[hardest].level() ||
                 (execution[i].level() == execution[hardest].level() && execution[i].effort() > execution[hardest].effort()))
@@ -298,12 +298,9 @@ struct Item final : QListWidgetItem
     {
         return order < static_cast<const Item&>(b).order;
     }
-    bool weakerThan(const Item& other) const
+    auto recordingScore() const
     {
-        if (rank.worst != other.rank.worst) return rank.worst < other.rank.worst;
-        if (rank.average != other.rank.average) return rank.average < other.rank.average;
-        if (difficulty != other.difficulty) return difficulty > other.difficulty;
-        return time > other.time;
+        return rank.recordingScore(execution[hardest],time,practical);
     }
 };
 
@@ -775,7 +772,7 @@ void ComboFinder::add(Route route,std::vector<Execution> execution,bool opener,b
         // A risky KO and a safe launch with the same moves can trade
         // places when a different KO enters or leaves the filter.
         if (old->rank.unconfirmed != item->rank.unconfirmed || old->rank.allKO() != item->rank.allKO()) continue;
-        if (!old->weakerThan(*item))
+        if (old->recordingScore() >= item->recordingScore())
         {
             delete item;
             return;
@@ -815,32 +812,37 @@ void ComboFinder::filter()
         const auto* row = static_cast<Item*>(routes->item(i));
         safeKO = row->rank.allKO() && !row->rank.unconfirmed && visibleCandidate(row);
     }
-    std::vector<Item*> candidates;
+    // Choose one recording before comparing different move sequences.
+    // This also resolves a tie left over after the user unpins a demo.
+    std::map<QString,Item*> byMoves;
     for (int i = 0; i < routes->count(); ++i)
     {
         auto* row = static_cast<Item*>(routes->item(i));
         row->order = routes->count();
         row->deferred = row->rank.defer(safeKO);
-        if (visibleCandidate(row)) candidates.push_back(row);
+        if (!visibleCandidate(row)) continue;
+        auto& best = byMoves[row->key];
+        if (!best || (row->deferred != best->deferred ? !row->deferred :
+                      row->recordingScore() > best->recordingScore()))
+            best = row;
     }
-    std::sort(candidates.begin(),candidates.end(),[](const Item* a,const Item* b){
+    std::vector<Item*> resultsByQuality;
+    for (const auto& entry : byMoves) resultsByQuality.push_back(entry.second);
+    std::sort(resultsByQuality.begin(),resultsByQuality.end(),[](const Item* a,const Item* b){
         if (a->deferred != b->deferred) return !a->deferred;
-        if (a->weakerThan(*b)) return false;
-        if (b->weakerThan(*a)) return true;
+        const auto left = a->rank.priority(a->difficulty), right = b->rank.priority(b->difficulty);
+        if (left != right) return left > right;
+        if (a->time != b->time) return a->time < b->time;
         return a->key < b->key;
     });
     // Apply variety after merging the two workers and filtering difficulty.
     // Keep the other finishes around in case the filter or selection changes.
-    std::set<QString> seen;
     std::vector<KailleraExport::Combo::RouteChoice> choices;
-    std::vector<Item*> resultsByQuality;
-    size_t keep = candidates.size();
-    for (auto* row : candidates)
+    size_t keep = resultsByQuality.size();
+    for (auto* row : resultsByQuality)
     {
-        if (!seen.insert(row->key).second) continue;
         if (row == pinned) keep = choices.size();
         choices.emplace_back(row->route,row->rank,row->difficulty,row->deferred);
-        resultsByQuality.push_back(row);
     }
     const auto order = KailleraExport::Combo::variedOrder(choices,options.fixedPrefix(),keep);
     for (size_t i = 0; i < order.size(); ++i) resultsByQuality[order[i]]->order = int(i);

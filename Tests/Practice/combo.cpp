@@ -317,6 +317,24 @@ static void difficultyTests()
     assert(!RouteRank({risky}).defer(false) && RouteRank({risky}).defer(true));
     assert(RouteRank({stranded}).defer(false) && RouteRank({stranded}).defer(true));
     assert(!RouteRank({edge}).defer(true) && !RouteRank({edge}).allKO());
+    {
+        // Two recordings with the same grade can have very different
+        // demands. Keep the easier KO even if it takes a little longer.
+        E flick, quick;
+        flick.note(E::Flick,28);
+        flick.note(E::Drift,28);
+        quick.note(E::TightLink,30);
+        quick.note(E::QuickCancel,31);
+        assert(flick.level() == Difficulty::Hard && quick.level() == flick.level());
+        const RouteRank win({safe});
+        const auto easier = win.recordingScore(flick,120,false);
+        assert(easier > win.recordingScore(quick,114,true));
+        assert(easier > win.recordingScore(flick,121,true));
+        assert(easier < win.recordingScore(flick,120,true));
+        assert(easier < win.recordingScore(Execution{},130,false));
+        assert(easier > RouteRank({edge}).recordingScore(Execution{},90,true));
+        assert(easier > RouteRank({risky}).recordingScore(Execution{},90,true));
+    }
     for (auto* line : {&safe,&risky,&edge}) line->chases.push_back({practice::Tech::Left,10});
     assert(RouteRank({safe,safe,risky,edge}).defer(false)); // partial coverage isn't a guaranteed KO
     assert(!RouteRank({safe,safe,risky,safe}).defer(false));

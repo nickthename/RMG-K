@@ -2,6 +2,8 @@
 
 #include "ComboPlanner.hpp"
 
+#include <tuple>
+
 namespace KailleraExport::Combo
 {
 using namespace practice::combo;
@@ -56,6 +58,19 @@ struct RouteRank
     bool unconfirmed = false;
     bool allKO() const { return worst >= Line::koScore(false); }
     bool defer(bool hasSafeKO) const { return unconfirmed && (hasSafeKO || !allKO()); }
+
+    auto priority(Difficulty level) const
+    {
+        return std::tuple{worst,average,-int(level)};
+    }
+
+    // For two performances of the same moves, prefer fewer demands on
+    // the stick and timing within a grade. Break an exact tie in favor
+    // of the practical worker, regardless of which worker finished first.
+    auto recordingScore(const Execution& hardest, int frame, bool practical) const
+    {
+        return std::tuple{priority(hardest.level()),-hardest.effort(),-frame,practical};
+    }
 };
 
 // Routes are the playable leaves in techChoices order, depth first.

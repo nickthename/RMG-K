@@ -87,7 +87,9 @@ It can start a double jump earlier, skip it and attack on the way down, or repla
 
 The practical search can also revisit a KO that needs a fast stick turn. Releasing the stick before an attack may leave you short of the next hit. If the route resumes the same drift, the finder tries holding it longer before the next jump or attack. It keeps the change only if the full combo still works and the controls get easier.
 
-Both workers run together so changing difficulty does not restart the search. The two counters sum work across both passes. Hover over them to see the additional timing and stick checks.
+Both workers run together so changing difficulty does not restart the search. If they find the same sequence with the same outcome and difficulty rating, the list favors the recording with fewer timing and stick demands, then the faster finish. An exact tie goes to the practical worker. The demo you are watching stays selected until you move on.
+
+The two counters sum work across both passes. Hover over them to see the additional timing and stick checks.
 
 - **Screened** counts attack timings considered along projected approaches, jumps and drifts. The solver uses Launch Lab’s US move measurements, the players’ motion, the stage floors and the opponent’s path in the game to prioritize likely contacts.
 - **In-game** counts controller sequences tried from the selected frame or a later point in a route. Each attempt runs the ROM to check contact, damage, recovery and any opportunity to escape or tech. A single trial can span dozens of frames. Neither counter converts directly to the trial count in Launch Lab.
