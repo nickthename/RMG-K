@@ -38,7 +38,9 @@ Results are grouped by where the opponent ends up. Damage is still shown for ref
 3. **Offstage** routes favor distance to the nearest floor when the opponent can first act. A launch below the stage includes the climb back up. Hover over the result to see the distance and whether the opponent reached the stage or grabbed the ledge.
 4. For onstage endings the finder favors landing closer to an edge.
 
-Within each group the list spreads out routes that share an opening or repeat the same link. Different setups can still use the same finisher, such as Up air → Up B. If two direct combos of three or more moves differ only in the last move, the list hides a weaker non-KO ending when a safe, equally easy or easier finish is available. It keeps alternate kills, easier endings and the lesson you’re watching. Changing **Difficulty** compares the eligible recordings again.
+Within each group the list spreads out routes that share an opening or repeat the same link. When several safe direct KOs of the same difficulty appear together, the list shows different setups sooner, even if they take longer. Different setups can still use the same finisher, such as Up air → Up B.
+
+If two direct combos of three or more moves differ only in the last move, the list hides a weaker non-KO ending when a safe, equally easy or easier finish is available. It keeps alternate kills, easier endings and the lesson you’re watching. Changing **Difficulty** compares the eligible recordings again.
 
 **Return unconfirmed** refers to your own recovery. The finder couldn’t show a safe landing after a KO, or you lost your stock while it tested the opponent’s return. Those routes go to the bottom of the list. If the only KOs in your difficulty filter have unconfirmed returns, those KOs stay at the top.
 

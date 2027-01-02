@@ -2,6 +2,7 @@
 
 #include "ComboDifficulty.hpp"
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <utility>
@@ -118,7 +119,10 @@ inline std::vector<size_t> variedOrder(const std::vector<RouteChoice>& rows, siz
             return rows[i].redundant(rows[j]);
         })) pending.push_back(i);
 
-    std::vector<int> cost(rows.size());
+    const auto directKO = [&](size_t i) {
+        return rows[i].ko() && !rows[i].risky && !rows[i].chase;
+    };
+    std::vector<int> cost(rows.size()), closest(rows.size());
     for (size_t i = 0; i < pending.size(); ++i)
     {
         const auto j = pending[i];
@@ -138,7 +142,28 @@ inline std::vector<size_t> variedOrder(const std::vector<RouteChoice>& rows, siz
         const size_t best = *winner;
         order.push_back(best);
         pending.erase(winner);
-        for (auto i : pending) cost[i] += rows[i].overlap(rows[best],fixed);
+        for (auto i : pending)
+        {
+            const int overlap = rows[i].overlap(rows[best],fixed);
+            cost[i] += overlap;
+            if (directKO(best)) closest[i] = std::max(closest[i],overlap);
+        }
+    }
+    // A cluster of quick KOs can still push a different opening down
+    // the list. Within a run of equally difficult, safe direct KOs,
+    // show the least repeated setups first. Score against earlier
+    // picks only, so the first example of each setup keeps priority.
+    for (auto first = order.begin(); first != order.end(); )
+    {
+        auto last = first+1;
+        if (directKO(*first))
+        {
+            while (last != order.end() && directKO(*last) && rows[*last].level == rows[*first].level)
+                ++last;
+            if (last != first+1)
+                std::stable_sort(first,last,[&](size_t a,size_t b){ return closest[a] < closest[b]; });
+        }
+        first = last;
     }
     return order;
 }

@@ -527,6 +527,30 @@ static void routeTests()
     assert(other.overlap(dive,1) == 0 && spike.overlap(dive,1) > grab.overlap(dive,1));
     assert(variedOrder({dive,spike,grab,other,kick},1,5) == std::vector<size_t>({0,3,2,1}));
     assert(variedOrder({dive,kick},1,1).size() == 2); // currently playing
+    // A run of fast kills from the same first link can otherwise bury
+    // the only different opening. Keep the best one first, then show
+    // the alternative while it is equally safe and equally difficult.
+    std::vector<RouteChoice> kills;
+    for (Move link : {Nair,Uair,FTilt,UTilt})
+        kills.push_back(result({Fair,Dair,link,Fair},D::Medium));
+    kills.push_back(result({Fair,Nair,Fair},D::Medium));
+    assert(variedOrder(kills,1,kills.size()) == std::vector<size_t>({0,4,1,2,3}));
+    kills.back().level = D::Hard;
+    assert(variedOrder(kills,1,kills.size()) == std::vector<size_t>({0,1,4,2,3}));
+    kills.back().level = D::TAS;
+    assert(variedOrder(kills,1,kills.size()) == std::vector<size_t>({0,1,2,3,4}));
+    kills.back().level = D::Medium;
+    kills.back().risky = kills.back().deferred = true;
+    assert(variedOrder(kills,1,kills.size()) == std::vector<size_t>({0,1,2,3,4}));
+    // With two moves fixed the next decision is the third attack.
+    for (auto& row : kills) row.moves.insert(row.moves.begin(),UTilt);
+    kills.back().risky = kills.back().deferred = false;
+    assert(variedOrder(kills,2,kills.size()) == std::vector<size_t>({0,4,1,2,3}));
+    kills.back().chase = true;
+    assert(variedOrder(kills,2,kills.size()) == std::vector<size_t>({0,1,4,2,3}));
+    kills.back().chase = false;
+    for (auto& row : kills) row.placement = Line::offstage+1500;
+    assert(variedOrder(kills,2,kills.size()) == std::vector<size_t>({0,1,4,2,3}));
     kick.level = D::Medium;
     assert(!kick.redundant(dive));
     assert(!result({UTilt,Fair},D::Hard,60).redundant(result({UTilt,Uair},D::Easy)));
