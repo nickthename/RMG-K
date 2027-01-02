@@ -27,6 +27,7 @@ struct Plan
     // Keep a little room for distinct timings. Links (such as a
     // regrab) also get their own continuation beam in an open search.
     enum Kind { Ordinary, Variation, Link } kind = Ordinary;
+    bool driftOnHit = false; // release the stick after the press, then follow on contact
 };
 
 int startup(int character, Move m);

@@ -1304,7 +1304,7 @@ struct Search
         bool grabbed = captured(n.s.d.action);
         bool fast = false, triedLanding = tryLandingHit, triedThrow = false;
         const int press = int(plan.pads.size())-1;
-        int until = continuing ? 106 : press + startup(n.s.p.character,plan.move) +
+        const int until = continuing ? 106 : press + startup(n.s.p.character,plan.move) +
                     (plan.move >= UpB ? 54 : plan.move == Dair || plan.move == Nair ? 21 : 11);
         for (int t = 0; t < 200 && n.time() < maxLength; ++t)
         {
@@ -1358,7 +1358,7 @@ struct Search
             }
             else if (p.air)
             {
-                pad = stick(plan.drift,0);
+                pad = stick(plan.driftOnHit && !connected ? 0 : plan.drift,0);
                 if (p.vy < 0 && p.hitlag <= 1)
                 {
                     // Before impact the fast fall may be what reaches
@@ -1431,7 +1431,9 @@ struct Search
                 }
                 if (t > press+1 && plan.move != NeutralB) return;
             }
-            if (!connected && !grabbed && t >= until) return;
+            // An early press can stay active past the usual startup
+            // allowance. The escape window above still applies.
+            if (!connected && !grabbed && !plan.driftOnHit && t >= until) return;
         }
         if (!tryLandingHit && connected && (continuing || n.line.hits.size() > root.line.hits.size()) &&
             (!answer || n.line.hits.back().frame > n.line.lastLanding()))

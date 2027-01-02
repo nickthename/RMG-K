@@ -703,6 +703,98 @@ static void approachTests()
     }
 }
 
+// The defender falls into reach high above a side platform. A full hop
+// can meet them with either phase of the same aerial, even with the
+// multihit cap set to one. The two launches need different follow-ups.
+static void lateAerialTests()
+{
+    using namespace KailleraExport::Combo;
+    Arena stage;
+    stage.floors = {{-2500,2500,0,0},{-2300,-950,907,0},{950,2300,907,0}};
+    for (int side : {-1,1})
+    {
+        Position s{};
+        s.p.character = 6;
+        s.p.facing = side;
+        s.p.x = 1325*side;
+        s.body.squat = 5;
+        s.body.jumpX = .35f;
+        s.body.jumpMul = .7f;
+        s.body.jumpBase = 27.5f;
+        s.body.jumps = 2;
+        s.body.drift = 44;
+        s.body.accel = .04f;
+        s.body.friction = .4f;
+        s.body.gravity = 2.8f;
+        s.body.fall = 58;
+        s.body.fast = 88;
+        s.d.character = 10;
+        s.d.action = 0x34;
+        s.d.facing = -side;
+        s.d.air = true;
+        s.d.damage = 45;
+        std::vector<practice::Fighter> path;
+        for (int t = 0; t <= 40; ++t)
+        {
+            auto f = s.d;
+            f.stun = 41-t;
+            f.x = side*(1210+t*(6.5f-.095f*t));
+            f.y = 1741-.86f*(t-12)*(t-12);
+            path.push_back(f);
+        }
+        s.d = path.front();
+        for (bool practical : {false,true})
+        {
+            auto plans = propose(s,path,Any,Any,16,false,stage,nullptr,1,practical);
+            bool weak = false, clean = false;
+            for (const auto& p : plans)
+            {
+                if (p.move != Nair) continue;
+                if (!p.driftOnHit)
+                {
+                    clean |= p.pads.size() >= 26;
+                    continue;
+                }
+                assert(p.kind == Plan::Variation && p.drift*side > 0);
+                assert(p.pads.size() > 6 && p.pads.size() <= 21 && p.pads.back() == A);
+                for (size_t i = 0; i < p.pads.size(); ++i) assert(bool(p.pads[i] & C) == (i < 6));
+                weak = true;
+            }
+            assert(weak && clean);
+        }
+        auto forced = [&](Move move, int length) {
+            auto plans = propose(s,{path.begin(),path.begin()+length},move,Any,16,false,stage);
+            for (const auto& p : plans) assert(p.move == move);
+            return std::any_of(plans.begin(),plans.end(),[](const auto& p){ return p.driftOnHit; });
+        };
+        assert(forced(Nair,41) && !forced(Nair,14));
+        assert(!forced(Uair,41)); // only one hit strength
+        assert(forced(Bair,41));
+        s.p.character = 1; // Fox has a late forward air, too
+        assert(forced(Fair,41));
+        assert(!forced(Uair,41)); // separate hits, not a fading single swing
+
+        // Picking the replay up during the same jump should still work.
+        s.p.character = 6;
+        s.p.air = true;
+        s.p.x = 1286*side;
+        s.p.y = 607;
+        s.p.vy = 56;
+        s.body.vx = -10*side;
+        path.erase(path.begin(),path.begin()+14);
+        s.d = path.front();
+        assert(forced(Nair,int(path.size())));
+
+        // If the opponent is already touching us, the fresh hit
+        // connects first. We cannot aim through it for a late hit.
+        s.p.vy = s.body.vx = 0;
+        s.d.x = s.p.x+80*side;
+        s.d.y = s.p.y;
+        path.assign(18,s.d);
+        assert(!forced(Nair,18));
+    }
+}
+
 static void followUpTests()
 {
     using namespace KailleraExport::Combo;
@@ -863,6 +955,7 @@ void comboTests()
     landingTests();
     followUpTests();
     approachTests();
+    lateAerialTests();
     using namespace KailleraExport::Combo;
     using practice::Direction;
     using practice::Tech;

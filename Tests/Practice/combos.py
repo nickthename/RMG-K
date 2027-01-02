@@ -2,8 +2,8 @@
 
 Pass --us PATH [--remix PATH] after a release build. The conversion pass
 needs a working OpenGL display, e.g. xvfb-run on a headless Linux machine.
-With --remix PATH, use --yoshi-ditto KREC, --platform-chase RMGR or
---falcon KREC [KREC ...] to check local replays instead of the full suite.
+With --remix PATH, use --yoshi-ditto KREC, --platform-chase RMGR,
+--late-aerial KREC or --falcon KREC [KREC ...] to check local replays.
 """
 import argparse
 import base64
@@ -676,6 +676,61 @@ def check_platform_chase(check, archive):
     print("Remix falling Nair, five-hit KO and return passed", flush=True)
 
 
+def render_debug_route(check, name, data, record, player, branch):
+    # The new controller track can outlast the original debug export.
+    # These two-player clips contain one uncompressed sync per poll.
+    split = 400 + 11*record
+    assert data[268] == 2 and all(data[i:i+3] == b"\x12\x08\0" for i in range(400, split, 11))
+    modified = bytearray(data[:split])
+    for p, d in pads(branch) + [(0, 0)]*30:
+        modified += b"\x12\x08\0" + struct.pack("<II", d if player else p, p if player else d)
+    modified += b"\x14\0" + data[264:268]
+    archive = check.convert(name, modified)
+    verify_branch(archive, record, branch, player, 1-player)
+    return archive
+
+
+def check_late_aerial(check, replay):
+    from combo_debug import report
+    data = replay.read_bytes()
+    info = report(data)
+    record = info["request"]["record"]
+    assert (info["game"], info["frame"], info["request"]["player"]) == (1, 7030, 0)
+    archive = check.convert("late-aerial", data)
+    assert frames(archive, 1)[record][2] == 45
+    lines = [r[0] for practical in (False, True)
+             for r in check.search(archive, record, practical=practical) if len(r) == 1]
+    # Keep both the existing drill routes and a clean Nair. The late
+    # hit must turn up in an open search, without forcing either move.
+    followups = [b for b in lines if len(b["hits"]) >= 2]
+    assert any(b["ko"] and b["returned"] and b["hits"][1][0] == DAIR for b in followups)
+    assert any(b["hits"][1][0] == NAIR and b["hits"][1][2] == 14 for b in followups)
+
+    def weak_ko(b):
+        return (b["ko"] and b["returned"] and b["difficulty"] <= MEDIUM and
+                [h[0] for h in b["hits"]] == [FAIR, NAIR, FAIR] and b["hits"][1][2] == 11)
+
+    branch = min((b for b in lines if weak_ko(b)), key=lambda b: (b["difficulty"], b["koFrame"]))
+    rendered = render_debug_route(check, "weak-nair", data, record, 0, branch)
+    player = dict(fighter_states(rendered, 0))
+    target = dict(fighter_states(rendered, 1))
+    nair, fair = (record+h[1] for h in branch["hits"][1:])
+    # Full jump through the platform, one uninterrupted Nair through
+    # the weak phase (frame 9 onward), then land and jump for Fair.
+    takeoff = next(t for t in range(record, nair) if player[t][4] in (0x16, 0x17))
+    assert player[takeoff][8] > 70  # vertical speed of a full hop
+    assert not any(player[t][4] in (0x18, 0x19) for t in range(record, nair+1))
+    assert all(player[t][4] == 0xd1 for t in range(nair-8, nair+1))
+    assert any(not player[t][-1] and player[t][7] > 800 for t in range(nair, fair))
+    assert player[fair][4] == 0xd2 and target[fair-1][11] > 1
+    assert target[nair-1][11] > 1 and target[nair][9:11] == (56, 2) and target[fair][10] == 3
+    end = player[record+len(pads(branch))]
+    assert end[4] > 9 and not end[-1]
+    forced = check.search(archive, record, practical=True, second=NAIR, finish=FAIR, limit=1)
+    assert any(len(r) == 1 and weak_ko(r[0]) for r in forced)
+    print("Full-hop weak Nair into Fair, safe KO and distinct drill follow-ups passed", flush=True)
+
+
 def check_falcon(check, replay):
     # The two debug recordings start from the same match but have
     # different controller tracks after the first handoff.
@@ -687,9 +742,6 @@ def check_falcon(check, replay):
     assert info["game"] == 1 and info["frame"] in (4103, 4535)
     assert request["player"] == 1 and request["opponent"] == 0
     assert request["first"] == 20 and request["second"] == request["finish"] == 0
-    assert data[268] == 2
-    split = 400 + 11*record
-    assert all(data[i:i+3] == b"\x12\x08\0" for i in range(400, split, 11))
     archive = check.convert("falcon", data)
     lines = []
     for practical in (False, True):
@@ -702,14 +754,7 @@ def check_falcon(check, replay):
                       (b["won"] or (spike and b["recovery"] == FAILED and not b["attackerAtRisk"]))]
         assert candidates, (info["frame"], moves)
         branch = min(candidates, key=lambda b: (b["difficulty"], b["koFrame"]))
-        # A new combo can outlast the original clip. Rebuild its suffix,
-        # including the final inputs past the old end marker.
-        modified = bytearray(data[:split])
-        for player, target in pads(branch) + [(0, 0)]*30:
-            modified += b"\x12\x08\0" + struct.pack("<II", target, player)
-        modified += b"\x14\0" + data[264:268]
-        path = check.convert(name, modified)
-        verify_branch(path, record, branch, 1, 0)
+        path = render_debug_route(check, name, data, record, 1, branch)
         player = frames(path, 1)
         victim = dict(fighter_states(path, 0))
         for _, t, _, _ in branch["hits"]:
@@ -756,10 +801,17 @@ def main():
     parser.add_argument("--remix", type=Path)
     parser.add_argument("--yoshi-ditto", type=Path, metavar="KREC")
     parser.add_argument("--platform-chase", type=Path, metavar="RMGR")
+    parser.add_argument("--late-aerial", type=Path, metavar="KREC",
+                        help="Yoshi vs Jigglypuff debug export at game 1 frame 7030")
     parser.add_argument("--falcon", type=Path, nargs="+", metavar="KREC",
                         help="Falcon debug exports for game 1 at frame 4103 or 4535")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="combo-test-") as directory:
+        if args.late_aerial:
+            if not args.remix:
+                parser.error("--late-aerial requires --remix")
+            check_late_aerial(Check(args.exe, args.remix, directory), args.late_aerial)
+            return
         if args.falcon:
             if not args.remix:
                 parser.error("--falcon requires --remix")
@@ -777,7 +829,7 @@ def main():
             check_yoshi_ditto(Check(args.exe, args.remix, directory), args.yoshi_ditto)
             return
         if not args.us:
-            parser.error("provide --us or use --remix with --yoshi-ditto / --platform-chase / --falcon")
+            parser.error("provide --us or use --remix with --yoshi-ditto / --platform-chase / --late-aerial / --falcon")
         check_us(Check(args.exe, args.us, directory))
         if args.remix:
             check = Check(args.exe, args.remix, directory)

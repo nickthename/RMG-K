@@ -469,6 +469,8 @@ struct Planner
     void grounded();
     void flight(const Arc&);
     void aerials();
+    std::optional<Trial> lateContact(Move, const Arc&, Point, int at, int weak, int end) const;
+    std::optional<Trial> lateAerial();
     std::optional<Trial> lateSpike();
     std::optional<Trial> falconDive();
     float specialGap(Move move, const Point& p, int contact) const;
@@ -841,6 +843,110 @@ void Planner::aerials()
     }
 }
 
+// Follow a single swing until the first plausible contact. Scoring
+// every intersecting frame would let a clean hit pass through the
+// defender so we could claim a weaker hit later in the same swing.
+std::optional<Trial> Planner::lateContact(Move m, const Arc& arc, Point p, int at, int weak, int end) const
+{
+    const auto& attack = profile(s.p.character,m);
+    const int face = s.p.facing;
+    const int axis = int8_t(press(m,face) >> 8);
+    int k = attack.offset;
+    const int through = std::min(windows[end].last,last-at+1);
+    for (int age = 1; age <= through; ++age)
+    {
+        const int t = at+age-1;
+        const float y = p.y;
+        physics.air(p,{Air,0,0,0,age == 1 ? axis : 0},0,t,face);
+        if (crosses(p.x,y,p.y)) return {};
+        while (k < end && age > windows[k].last) ++k;
+        const auto& box = windows[k];
+        if (age < box.first) continue;
+        const float gap = goals[t].x-p.x;
+        const float dx = (gap-face*box.x)/(box.rx+165.f);
+        const float dy = (goals[t].y-p.y-box.y)/(box.ry+150.f);
+        if (dx*dx+dy*dy > 1.25f) continue;
+        const auto& effect = effects[k];
+        if (age < weak || effect.stun >= effects[attack.offset].stun) return {};
+
+        // Check whether we can still catch up after the attack ends
+        // or a platform lets us land and move again. A long launch
+        // alone is already covered by the ordinary finishing trials.
+        const int side = direction(gap);
+        const int follow = side*80;
+        int lag = attack.duration-age;
+        float speed = physics.speed;
+        for (int f = 1; f <= lag; ++f)
+        {
+            const float prev = p.y;
+            physics.air(p,{Air,0,0,0,follow},0,t+f,face);
+            if (!crosses(p.x,prev,p.y)) continue;
+            lag = f+3;
+            speed = std::max(physics.run,physics.speed);
+            break;
+        }
+        const float margin = effect.stun-lag;
+        const float distance = std::abs(goals[t].x+side*effect.travel.dx-p.x);
+        if (margin < 5 || distance > speed*margin+420) return {};
+
+        // Leave room for error on both the crossover and the timing
+        // of the weak hit. Prefer a follow-up that needs no turnaround.
+        const float offset = std::abs(gap)/(box.rx+165.f);
+        const float cost = std::abs(offset-.4f) + .3f*std::abs(dx)
+            + (follow*face < 0 ? .2f : 0) - .025f*std::min(24.f,margin)
+            + .1f*std::max(0,3-(last-t)) + .1f*std::max(0,weak+2-age);
+        return Trial{m,arc,at,face,follow,t,cost,0};
+    }
+    return {};
+}
+
+// A lingering aerial can meet the same target on the same frame as a
+// fresh one, but leave a much shorter chase. Intercept with the weak
+// part of a single swing. Drift into position, release for the attack,
+// then follow the launch only once the hit actually connects.
+std::optional<Trial> Planner::lateAerial()
+{
+    if (opening || chase || !s.d.air || s.p.character >= 12) return {};
+    const int lift = s.p.air ? 0 : physics.knee+1;
+    const int hold = practical ? 40 : 80;
+    std::optional<Trial> best;
+    for (Move m : {Nair,Fair,Bair,Uair,Dair})
+    {
+        if (!matches(required,m)) continue;
+        const auto& attack = profile(s.p.character,m);
+        const int first = attack.offset;
+        int weak = 0, end = first;
+        for (int k = first+1; k < first+attack.count; ++k)
+        {
+            if (windows[k].first > windows[k-1].last+1) break; // separate swing
+            if (!weak && effects[k].stun < effects[first].stun) weak = windows[k].first;
+            end = k;
+        }
+        if (!weak || lift+weak > last) continue;
+        for (Hop hop : {Air,Short,Full})
+        {
+            if ((hop == Air) != s.p.air) continue;
+            for (int x : {0,hold,-hold})
+            {
+                const Arc arc{hop,0,0,0,x};
+                Point before{s.p.x,s.p.y,s.body.vx,s.p.vy};
+                for (int t = 1; t < lift; ++t) physics.ground(before,t,0);
+                if (lift) physics.air(before,arc,lift,lift,s.p.facing);
+                for (int at = lift+1; at+weak-1 <= last; ++at)
+                {
+                    ++projected;
+                    auto hit = lateContact(m,arc,before,at,weak,end);
+                    if (hit && (!best || hit->cost < best->cost)) best = hit;
+                    const float y = before.y;
+                    physics.air(before,arc,lift,at,s.p.facing);
+                    if (crosses(before.x,y,before.y)) break;
+                }
+            }
+        }
+    }
+    return best;
+}
+
 // When the target is drifting over the ledge, meeting them as early
 // as possible can send them into the floor or leave an easy recovery.
 // Try jumping straight up and starting outward drift after the attack.
@@ -1083,7 +1189,8 @@ std::vector<Plan> Planner::select(int count)
         if (practical) prepareStick(plan.pads);
         for (const auto& other : out)
             if (other.move == plan.move && plan.drift == other.drift &&
-                plan.fast == other.fast && plan.pads == other.pads) return;
+                plan.fast == other.fast && plan.driftOnHit == other.driftOnHit &&
+                plan.pads == other.pads) return;
         out.push_back(std::move(plan));
     };
     if (!s.p.air && chase)
@@ -1273,6 +1380,16 @@ std::vector<Plan> Planner::select(int count)
     if (firstHit) append(make(*firstHit));
     for (auto i = ordinary; i < out.size(); ++i)
         out[i].kind = i < links ? Plan::Variation : Plan::Link;
+
+    // Keep one weak contact alongside the fresh attacks. Let its
+    // follow-ups compete immediately in the ordinary search.
+    if (auto late = lateAerial())
+    {
+        auto plan = make(*late);
+        plan.driftOnHit = true;
+        plan.kind = Plan::Variation;
+        append(std::move(plan));
+    }
 
     // In the second search, favor contact away from the end of stun
     // and simple approaches before similar arcs get deduplicated. The
