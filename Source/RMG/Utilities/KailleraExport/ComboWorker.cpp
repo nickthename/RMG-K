@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -219,10 +220,12 @@ auto bucket(const Node& n)
         bin(s.p.x,160),bin(s.p.y,160)};
 }
 
-Nodes beam(Nodes& all, size_t width)
+// Two nearby contacts can share a bucket while leaving different
+// windows for the next attack. Keep at most one runner-up per depth.
+Nodes beam(Nodes& all, size_t width, std::optional<Node>* spare = nullptr)
 {
     std::stable_sort(all.begin(),all.end(),[](const auto& a,const auto& b){ return promise(a) > promise(b); });
-    std::set<decltype(bucket(Node{}))> seen;
+    std::map<decltype(bucket(Node{})),const Node*> seen;
     std::map<std::string,int> counts;
     Nodes result;
     for (int quota : {1,2,4,8})
@@ -230,7 +233,17 @@ Nodes beam(Nodes& all, size_t width)
         {
             if (result.size() >= width) return result;
             auto key = sequence(n);
-            if (counts[key] >= quota || !seen.emplace(bucket(n)).second) continue;
+            if (counts[key] >= quota) continue;
+            const auto [it,inserted] = seen.try_emplace(bucket(n),&n);
+            if (!inserted)
+            {
+                const auto& kept = *it->second;
+                if (spare && n.s.d.stun >= 7 && kept.time() != n.time() &&
+                    (kept.s.d.stun != n.s.d.stun || kept.s.d.x != n.s.d.x || kept.s.d.y != n.s.d.y) &&
+                    (!*spare || promise(n) > promise(**spare)))
+                    *spare = n;
+                continue;
+            }
             ++counts[key];
             result.push_back(n);
         }
@@ -1668,6 +1681,9 @@ struct Search
         // line a chance to reach move nine on the very first pass.
         const size_t width = chasing ? 5 : 28;
         std::array<Nodes,maxMoves> pending;
+        std::array<std::optional<Node>,maxMoves> alternates;
+        const bool keepTimings = !practical && !answer && deferLinks;
+        bool retryTiming = false;
         std::array<std::vector<Batch>,maxMoves> wider;
         std::array<std::set<decltype(bucket(Node{}))>,maxMoves> tried;
         std::array<RouteHistory,maxMoves> visits;
@@ -1680,6 +1696,16 @@ struct Search
             {
                 auto& tier = pending[depth];
                 auto& retry = wider[depth];
+                // Put the saved contact first only when its turn arrives.
+                // A new child at the previous depth could otherwise replace
+                // it in the same bucket before it gets a single attempt.
+                if (retryTiming && alternates[depth])
+                {
+                    auto& other = alternates[depth];
+                    tried[depth].erase(bucket(*other));
+                    tier.insert(tier.begin(),std::move(*other));
+                    other.reset();
+                }
                 // A good contact with no deep child is worth refining
                 // before searching less promising starts at this depth.
                 const bool refine = depth > 0 && depth+2 < maxMoves && !retry.empty() && winningStarts.empty() &&
@@ -1748,9 +1774,15 @@ struct Search
                         pending[moves].push_back(std::move(child));
                 }
                 if (depth+1 < maxMoves && !next.empty())
-                    pending[depth+1] = beam(pending[depth+1],width);
+                    pending[depth+1] = beam(pending[depth+1],width,
+                        keepTimings && !retryTiming && winningStarts.empty() ? &alternates[depth+1] : nullptr);
             }
-            if (!worked) break;
+            if (worked) continue;
+            if (!keepTimings || retryTiming || !winningStarts.empty()) break;
+            // The main queue ran dry before finding a safe kill. Nearby
+            // contacts in one bucket can give different platform landings.
+            // Spend only the leftover frames on one more timing per depth.
+            retryTiming = true;
         }
         if (answer) return;
         // Multihits and long juggles can exhaust the beam while a

@@ -3,7 +3,8 @@
 Pass --us PATH [--remix PATH] after a release build. The conversion pass
 needs a working OpenGL display, e.g. xvfb-run on a headless Linux machine.
 With --remix PATH, use --yoshi-ditto KREC, --platform-chase RMGR,
---late-aerial KREC or --falcon KREC [KREC ...] to check local replays.
+--late-aerial KREC, --nearby-timing KREC or --falcon KREC [KREC ...]
+to check local replays.
 """
 import argparse
 import base64
@@ -547,10 +548,44 @@ def check_us(check):
             print("Continuation from hit two of a drill passed", flush=True)
 
 
+def replay_prefix(data, record):
+    # Recorded matches can contain chat between controller polls.
+    from controller_samples import controllers
+    first, second = controllers(data)
+    assert min(len(first), len(second)) >= record
+    prefix = bytearray(data[:400])
+    for (x, y, buttons), (tx, ty, target) in zip(first[:record], second[:record]):
+        prefix += b"\x12\x08\0" + struct.pack("<bbHbbH", y, x, buttons, ty, tx, target)
+    return prefix
+
+
+def check_nearby_timing(check, replay):
+    # Game 1 at frame 888. Two Nairs one frame apart leave Yoshi
+    # on the same platform. The later timing leads to two finishes.
+    record = 2498
+    data = replay.read_bytes()
+    prefix = replay_prefix(data, record+1)
+    archive = check.convert("nearby", prefix + b"\x14\0" + data[264:268])
+    assert frames(archive, 1)[record] == (0xc7, -1, 15)
+    assert frames(archive, 0)[record] == (0x36, 1, 23)
+    routes = check.search(archive, record, player=1)
+    winners = {}
+    for route in routes:
+        if len(route) != 1:
+            continue
+        b = route[0]
+        moves = tuple(m for m, _, _, new in b["hits"] if new)
+        if b["ko"] and b["returned"] and len(moves) > 3 and moves[:3] == (UP_TILT, UAIR, NAIR):
+            winners.setdefault(moves[3], b)
+    assert NAIR in winners and DAIR in winners
+    for follow in (NAIR, DAIR):
+        render_debug_route(check, "timing-" + str(follow), prefix, record, 1, winners[follow])
+    print("Yoshi vs Ness, nearby timings and two distinct aerial follow-ups passed", flush=True)
+
+
 def check_yoshi_ditto(check, replay):
     # Game 1, frame 1882 in the viewer. Record numbers include menus
     # and character select. Read the local file, never modify the original.
-    from controller_samples import controllers
     data = replay.read_bytes()
     archive = check.convert("side-platform", data)
     record = 5466
@@ -575,13 +610,7 @@ def check_yoshi_ditto(check, replay):
     assert any(any(cue[0] == 0 for cue in b["cues"]) for b in originals)
     assert all(not any(cue[0] in (0, 1) for cue in b["cues"]) for b in easier)
 
-    # The match has chat between input polls. Rebuild the two controller
-    # tracks up to the handoff, then play the easier finish independently.
-    first, second = controllers(data)
-    prefix = bytearray(data[:400])
-    for (x, y, buttons), (tx, ty, target) in zip(first[:record], second[:record]):
-        prefix += b"\x12\x08\0" + struct.pack("<bbHbbH", y, x, buttons, ty, tx, target)
-    render_debug_route(check, "side-platform-medium", prefix, record, 0, easier[0])
+    render_debug_route(check, "side-platform-medium", replay_prefix(data, record), record, 0, easier[0])
     print("Yoshi ditto, Nair into Fair and rendered five-hit KO through Medium passed")
 
 
@@ -818,10 +847,17 @@ def main():
     parser.add_argument("--platform-chase", type=Path, metavar="RMGR")
     parser.add_argument("--late-aerial", type=Path, metavar="KREC",
                         help="Yoshi vs Jigglypuff debug export at game 1 frame 7030")
+    parser.add_argument("--nearby-timing", type=Path, metavar="KREC",
+                        help="Yoshi vs Ness at game 1 frame 888")
     parser.add_argument("--falcon", type=Path, nargs="+", metavar="KREC",
                         help="Falcon debug exports for game 1 at frame 4103 or 4535")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="combo-test-") as directory:
+        if args.nearby_timing:
+            if not args.remix:
+                parser.error("--nearby-timing requires --remix")
+            check_nearby_timing(Check(args.exe, args.remix, directory), args.nearby_timing)
+            return
         if args.late_aerial:
             if not args.remix:
                 parser.error("--late-aerial requires --remix")
@@ -844,7 +880,7 @@ def main():
             check_yoshi_ditto(Check(args.exe, args.remix, directory), args.yoshi_ditto)
             return
         if not args.us:
-            parser.error("provide --us or use --remix with --yoshi-ditto / --platform-chase / --late-aerial / --falcon")
+            parser.error("provide --us or use --remix with --yoshi-ditto / --platform-chase / --late-aerial / --nearby-timing / --falcon")
         check_us(Check(args.exe, args.us, directory))
         if args.remix:
             check = Check(args.exe, args.remix, directory)

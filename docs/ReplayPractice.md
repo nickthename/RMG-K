@@ -83,6 +83,8 @@ For follow-ups the emulator shifts a jump, attack or stick change and the inputs
 
 Two local emulator workers restore the same frame and check both fighters. One pursues the strongest routes. The other has its own budget to try simpler approaches, leave time to move the stick and favor more forgiving follow-ups.
 
+A one-frame change can put you on a different part of a platform. To explore more openings, the search normally groups nearby positions together. If the unrestricted search runs out of candidates before finding a safe KO, it uses its remaining budget to try up to one more timing at each step.
+
 The first worker also retries demanding direct combos, starting with KOs. For a difficult offstage finish it can try the same last attack after a different launch. A small change in the previous hit can give you more time to jump or turn. The finder tries its most forgiving adjustment on each candidate before refining any one of them.
 
 It can start a double jump earlier, skip it and attack on the way down, or replace a hard countersteer with a release or delayed drift. It can also give the stick time to turn and retime a landing cancel after contact. The emulator checks the new inputs against the same moves and DI settings. Hit timings can change. A confirmed safe KO has to stay a safe KO. The solver can still miss easier versions, especially for tech chases.
@@ -179,6 +181,8 @@ For the Yoshi versus Falcon recording, use `python3 Tests/Practice/combos.py --r
 For the two local Falcon debug exports, run `python3 Tests/Practice/combos.py --remix "/path/to/Remix.z64" --falcon combo-g1-f4103.krec combo-g1-f4535.krec`. Either file can also be checked alone. The first tests both throw directions, a light landing and a last-stock Falcon Dive with and without a finisher goal. The second checks three up airs into down air, plus both hits of forward air into down air with and without an intervening up air. The test replays the resulting controllers through the graphics plugin.
 
 For the Yoshi versus Jigglypuff debug export, run `python3 Tests/Practice/combos.py --remix "/path/to/Remix.z64" --late-aerial combo-g1-f7030.krec`. This checks that a default search keeps the drill KOs and finds a returning **Forward air → weak neutral air → Forward air** KO rated Medium or easier. It replays the inputs through the renderer to check the jump, the 11% hit, the platform landing and the finish.
+
+For the Yoshi versus Ness recording at game 1 frame 888, run `python3 Tests/Practice/combos.py --remix "/path/to/Remix.z64" --nearby-timing "/path/to/replay.krec"`. This checks that the search finds two safe KOs after Up tilt → Up air → Neutral air and plays both through the renderer. One continues with another neutral air and the other with down air.
 
 Run `python3 Tests/Practice/combo_debug.py "/path/to/export.krec"` to read a debug export. Add `--json` to see the complete report. With `--rom "/path/to/game.z64"` and a working OpenGL display, the script plays the recording through the renderer, checks the selected path and runs both searches from the saved position. A different build can produce different results.
 
