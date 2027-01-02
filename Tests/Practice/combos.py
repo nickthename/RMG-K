@@ -550,11 +550,18 @@ def check_us(check):
 def check_yoshi_ditto(check, replay):
     # Game 1, frame 1882 in the viewer. Record numbers include menus
     # and character select. Read the local file, never modify the original.
-    archive = check.convert("side-platform", replay.read_bytes())
+    from controller_samples import controllers
+    data = replay.read_bytes()
+    archive = check.convert("side-platform", data)
     record = 5466
     assert frames(archive, 0)[record] == (0xc7, 1, 51)
     assert frames(archive, 1)[record] == (0x36, -1, 39)
     routes = check.search(archive, record)
+    # Save room for a different first follow-up even when longer
+    # routes through up air and another up tilt already take the stock.
+    assert any(len(r) == 1 and r[0]["ko"] and r[0]["returned"] and r[0]["difficulty"] <= HARD and
+               tuple(m for m, _, _, new in r[0]["hits"] if new) == (UP_TILT, NAIR, FAIR)
+               for r in routes)
     sequence = (UP_TILT, UAIR, UAIR, BAIR, FAIR)
     winners = [r[0] for r in routes if len(r) == 1 and r[0]["returned"] and
                tuple(m for m, _, _, new in r[0]["hits"] if new) == sequence]
@@ -567,7 +574,15 @@ def check_yoshi_ditto(check, replay):
     assert {b["inputs"] for b in originals}.isdisjoint(b["inputs"] for b in easier)
     assert any(any(cue[0] == 0 for cue in b["cues"]) for b in originals)
     assert all(not any(cue[0] in (0, 1) for cue in b["cues"]) for b in easier)
-    print("Yoshi ditto, side platform, five-hit KO and safe return through Medium passed")
+
+    # The match has chat between input polls. Rebuild the two controller
+    # tracks up to the handoff, then play the easier finish independently.
+    first, second = controllers(data)
+    prefix = bytearray(data[:400])
+    for (x, y, buttons), (tx, ty, target) in zip(first[:record], second[:record]):
+        prefix += b"\x12\x08\0" + struct.pack("<bbHbbH", y, x, buttons, ty, tx, target)
+    render_debug_route(check, "side-platform-medium", prefix, record, 0, easier[0])
+    print("Yoshi ditto, Nair into Fair and rendered five-hit KO through Medium passed")
 
 
 def check_buffered_jabs(check, archive):

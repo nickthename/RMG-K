@@ -935,7 +935,7 @@ struct Search
                 example = {std::move(line),rating,rating.level(),{}};
                 if (example.line.safeKO())
                 {
-                    simplify(example,example.line,10500);
+                    simplify(example,10500);
                     // Try one release or falling aerial while this KO is
                     // fresh. Save individual edits for the ranked pass.
                     simplifyAerials(example,true);
@@ -1013,9 +1013,8 @@ struct Search
             if (practiceFrames >= 15500) break;
             if (!winningStarts.empty() && !example->line.ko && example->line.recovery != Recovery::Failed &&
                 practiceFrames >= 6500) continue;
-            if (!example->triedOriginal) simplify(*example,example->line,15500);
-            for (const auto& timing : example->timings)
-                if (example->best > Difficulty::Medium) simplify(*example,timing,15500);
+            if (!example->triedOriginal) simplify(*example,15500);
+            if (!example->timings.empty()) simplify(*example,15500,true);
         }
     }
 
@@ -1272,23 +1271,25 @@ struct Search
         }
     }
 
-    void simplify(Example& example, const Line& source, int budget)
+    void simplify(Example& example, int budget, bool alternate = false)
     {
-        if (practiceFrames >= budget) return;
-        const bool alternate = &source != &example.line;
+        if (practiceFrames >= budget || example.best <= Difficulty::Medium) return;
         if (!alternate) example.triedOriginal = true;
+        const size_t count = alternate ? example.timings.size() : 1;
         const int earlier = alternate || example.rating.times(Execution::QuickCancel) ? 3 : 0;
-        std::vector<uint32_t> previous;
+        // Try the most forgiving edit on each takeoff before spending
+        // the allowance on smaller changes to just the first one.
+        std::vector<std::vector<uint32_t>> previous(count);
         for (const auto [coast,lead] : {std::pair{4,earlier}, {4,0}, {2,earlier}, {2,0}})
-        {
-            if (practiceFrames >= budget) break;
-            auto pads = practiceInputs(source,coast,lead);
-            if (pads == previous) continue;
-            previous = std::move(pads);
-            const auto best = example.best;
-            practiceFrames += retry(example,source,previous);
-            if (example.best <= Difficulty::Medium || (alternate && example.best < best)) break;
-        }
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto& source = alternate ? example.timings[i] : example.line;
+                auto pads = practiceInputs(source,coast,lead);
+                if (pads == previous[i]) continue;
+                previous[i] = std::move(pads);
+                practiceFrames += retry(example,source,previous[i]);
+                if (practiceFrames >= budget || example.best <= Difficulty::Medium) return;
+            }
     }
 
     // One trial starts at a saved actionable frame or in a move already
@@ -1481,7 +1482,7 @@ struct Search
 
     enum class Pass { Follow, Finisher, Punish };
     void expand(const Node& root, Nodes& next, Answer* answer, int count, Pass pass,
-                std::vector<Batch>* reserve = nullptr)
+                std::vector<Batch>* reserve = nullptr, Move finisher = Any)
     {
         const bool opening = !root.moves() && !locked(root.s.d);
         // The punish starts in the live state after the shared reaction.
@@ -1493,6 +1494,7 @@ struct Search
         const auto path = forecast(root,opening,answer);
         Move required = root.moves() == 0 ? opt.first : root.moves() == 1 ? opt.second : Any;
         if (required == Continue) required = Any;
+        if (finisher != Any) required = finisher;
         if (root.moves() == maxMoves-1 && opt.finish != Any) required = opt.finish;
         // Store only unused controller plans. Widening the search later
         // should not project and count the same timings a second time.
@@ -1575,6 +1577,20 @@ struct Search
         std::stable_sort(closers.begin(),closers.end(),[](const auto& a,const auto& b) {
             return a.plans.front().pressure > b.plans.front().pressure;
         });
+        if (!practical && !winningStarts.empty() && opt.second == Any && opt.finish == Any)
+        {
+            // A short launch can set up another hit. Give one unused
+            // first follow-up a chance before stronger finishers on
+            // long routes consume the whole closing pass.
+            const auto first = std::find_if(closers.begin(),closers.end(),[&](const Batch& batch) {
+                if (size_t(batch.root.moves()) != opt.fixedPrefix()) return false;
+                const auto key = sequence(batch.root);
+                return std::any_of(batch.plans.begin(),batch.plans.end(),[&](const Plan& p) {
+                    return !winningStarts.count(key+char(p.move));
+                });
+            });
+            if (first != closers.end()) std::rotate(closers.begin(),first,first+1);
+        }
         stopAt = spent() + (practical ? 2800 : 4500);
         std::set<std::string> seen;
         Nodes launches;
@@ -1603,16 +1619,45 @@ struct Search
         tryOffstage(launches);
     }
 
+    // Give a difficult KO a second setup to simplify. Once two distinct
+    // alternatives are waiting for verification, favor other routes.
+    Move difficultFinish(const std::string& key) const
+    {
+        for (const auto& [moves,example] : examples)
+            if (moves.size() == key.size()+1 && moves.compare(0,key.size(),key) == 0 &&
+                example.line.safeKO() && example.best > Difficulty::Medium && example.timings.size() < 2)
+                return Move(moves.back());
+        return Any;
+    }
+
     // A strong launch can leave enough stun for one more hit in open
     // space. Try a few distinct setups without scheduling more closers.
     void tryOffstage(Nodes& launches)
     {
         stopAt = spent() + (practical ? 1100 : 1700);
-        for (const auto& n : beam(launches,5))
+        const auto choices = beam(launches,5);
+        for (const auto& n : choices)
         {
             if (outOfTime()) break;
             Nodes next;
             expand(n,next,nullptr,10,Pass::Finisher);
+            if (practical || outOfTime()) continue;
+
+            // The beam prioritizes distinct moves. A different contact
+            // with the same moves can leave more time to jump or turn.
+            // Try just the known finisher, within the same frame budget.
+            const auto key = sequence(n);
+            const auto finish = difficultFinish(key);
+            if (finish == Any) continue;
+            const auto alternative = [&](const Node& a) {
+                return a.line.hits.back().frame != n.line.hits.back().frame &&
+                       sequence(a) == key && bucket(a) != bucket(n);
+            };
+            if (std::any_of(choices.begin(),choices.end(),alternative)) continue;
+            // beam() sorted the full list by promise before selecting.
+            const auto other = std::find_if(launches.begin(),launches.end(),alternative);
+            if (other != launches.end())
+                expand(*other,next,nullptr,1,Pass::Finisher,nullptr,finish);
         }
     }
 
