@@ -814,7 +814,14 @@ static void lateAerialTests()
         assert(forced(Bair,41));
         s.p.character = 1; // Fox has a late forward air, too
         assert(forced(Fair,41));
-        assert(!forced(Uair,41)); // separate hits, not a fading single swing
+        // Fox's two up-air hits stay separate even at low percent
+        // where the second one projects less stun than the first.
+        for (int damage : {10,45})
+        {
+            for (auto& f : path) f.damage = damage;
+            s.d = path.front();
+            assert(!forced(Uair,41));
+        }
 
         // Picking the replay up during the same jump should still work.
         s.p.character = 6;

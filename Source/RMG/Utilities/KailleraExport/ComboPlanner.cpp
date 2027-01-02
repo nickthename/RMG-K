@@ -918,8 +918,13 @@ std::optional<Trial> Planner::lateAerial()
         int weak = 0, end = first;
         for (int k = first+1; k < first+attack.count; ++k)
         {
-            if (windows[k].first > windows[k-1].last+1) break; // separate swing
-            if (!weak && effects[k].stun < effects[first].stun) weak = windows[k].first;
+            // A fixed-knockback setup can lead directly into a new hit
+            // that scales with damage, as in Fox's up air. At low
+            // percent the second hit can project less stun.
+            const auto& prev = windows[k-1];
+            const auto& next = windows[k];
+            if (next.first > prev.last+1 || (prev.fixed && !next.fixed)) break;
+            if (!weak && effects[k].stun < effects[first].stun) weak = next.first;
             end = k;
         }
         if (!weak || lift+weak > last) continue;
